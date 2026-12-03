@@ -601,18 +601,9 @@ static RECT EditorBtnRect(int id, int w, int h) {
 static void EditorToolDraw(HDC dc, int w, int h) {
     if (w <= 0 || h <= 0) return;
     RECT bar{ 0, 0, w, h };
-    FillRect(dc, &bar, GrainBrush(1));
-
-    // Bottom fade
-    {
-        Gdiplus::Graphics gfade(dc);
-        Gdiplus::Color c0(0, 0, 0, 0);
-        Gdiplus::Color c1(0x22, 0, 0, 0);
-        float fh = (float)h;
-        Gdiplus::RectF fadeR(0.f, fh * 0.45f, (float)w, fh * 0.55f);
-        Gdiplus::LinearGradientBrush fadeBr(fadeR, c0, c1, Gdiplus::LinearGradientModeVertical);
-        gfade.FillRectangle(&fadeBr, fadeR);
-    }
+    FillRect(dc, &bar, GrainBrush(1));   // flat chrome: no fade - a gradient here
+                                         // read as a shadow band stacked on the tab
+                                         // band's own, and the two split the field
 
     SetBkMode(dc, TRANSPARENT);
     Gdiplus::Graphics gs(dc);
@@ -852,16 +843,9 @@ static int EditorTabsHitAt(POINT p, int w, int h, int& idx) {
 
 static void EditorTabsPaint(HDC dc, int w, int h) {
     RECT band{ 0, 0, w, h };
-    FillRect(dc, &band, GrainBrush(1));   // the shared dark field, like the reader's
-    {   // the foot fade (TabStripFade): transparent to 45%, #59000000 at the foot
-        Gdiplus::Graphics gfade(dc);
-        Gdiplus::Color c0((BYTE)0, (BYTE)0, (BYTE)0, (BYTE)0);
-        Gdiplus::Color c1((BYTE)0x22, (BYTE)0, (BYTE)0, (BYTE)0);
-        float fh = (float)h;
-        Gdiplus::RectF fadeR(0.f, fh * 0.45f, (float)w, fh * 0.55f);
-        Gdiplus::LinearGradientBrush fadeBr(fadeR, c0, c1, Gdiplus::LinearGradientModeVertical);
-        gfade.FillRectangle(&fadeBr, fadeR);
-    }
+    FillRect(dc, &band, GrainBrush(1));   // flat chrome: the field, no foot fade -
+                                          // the band is the same surface the toolbar
+                                          // and the card's field are, not a container
     WordTabsGeo G; EditorTabsGeo(G, w);
     auto drawX = [&](int xr, int cy, bool xhot) {
         HPEN xp = CreatePen(PS_SOLID, max(1, (int)std::lround(1.2 * g.dpi)),
