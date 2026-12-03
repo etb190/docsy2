@@ -272,7 +272,16 @@ static void AiSaveSettings() {
     if (WxReadFile(AiRootDir() + L"\\settings.json", s)) {
         crxk::JParse(s, j);
     }
-    if (j.t != 'o') j = crxk::J();
+    // the reset must land on an OBJECT: crxk::J() alone defaults to t='n'
+    // (null), and the emitter's switch answers 'n' with the literal "null" -
+    // a 4-byte settings.json no read ever parses back, so every write was
+    // lost and every read answered the default. The same tautology sat in
+    // AiSetSetting: the file missing (a fresh home) or unparseable left j at
+    // 'n', the push_back still filled j.o, and the emit wrote "null". The
+    // persist self-test caught it on a real machine: 20/20 writebacks
+    // missing, in-process. AiCacheAdd and AiAxoAppend always set their tag
+    // after a reset - this store now does too.
+    if (j.t != 'o') { j = crxk::J(); j.t = 'o'; }
     auto setS = [&](const std::string& k, const std::wstring& v) {
         std::string u = WxU(v);
         for (auto& kv : j.o) {
@@ -322,7 +331,9 @@ static void AiSetSetting(const std::string& key, const std::string& val) {
     if (WxReadFile(AiRootDir() + L"\\settings.json", s)) {
         crxk::JParse(s, j);
     }
-    if (j.t != 'o') j = crxk::J();
+    if (j.t != 'o') { j = crxk::J(); j.t = 'o'; }   // the reset lands on an OBJECT - 'n'
+                                                    // emitted the literal "null" and every
+                                                    // write died (see AiSaveSettings above)
     bool found = false;
     for (auto& kv : j.o) {
         if (kv.first == key) {

@@ -295,6 +295,13 @@ static int WxPersistTestWrite(const std::wstring& outPath) {
     int fails = 0;
     std::wstring root = AiRootDir();            // builds %LocalAppData%\Docsy2\AI on the spot
     WxPtRep(rep, L"home: %s", root.c_str());
+    // the poison probe: the store's own past failure - a "null" settings.json
+    // the old reset bug left behind - must heal on the next write, not brick
+    // the store. Every build that passes this row can never ship that death.
+    {
+        std::wstring sp = root + L"\\settings.json";
+        WxWriteFile(sp, (const unsigned char*)"null", 4);
+    }
     AiSetSetting("app.winx", "173");  AiSetSetting("app.winy", "-89");
     AiSetSetting("app.winw", "1616"); AiSetSetting("app.winh", "986");
     AiSetSetting("app.winmax", "0");
