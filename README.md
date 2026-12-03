@@ -46,8 +46,10 @@ the full Word app opens in its own native stage - same build as
 [etb190.github.io/word](https://etb190.github.io/word/) inside the app's WebView2. Word's own
 ribbon, templates, recents, docx open/save (File System Access API), print/PDF export, themes
 and its AI panel all ride the page itself; the host keeps the mode flip, the small toolbar
-(Close / Web / PDF / AI), the footer's zoom and the thumbnail rail, which photographs the live
-Word surface.
+(Web / PDF / AI), the footer's zoom and the thumbnail rail, which photographs the live
+Word surface. Documents open as tabs - the band above the ribbon is the reader's own tab
+strip: every Word document is a tab with its own title and close x, the + opens the next
+one, and a tab lives until you close it.
 
 The AI is built in, nothing to configure: the exe runs Word's fixed backend relay
 (one NVIDIA Nemotron model, key compiled in) on `127.0.0.1:8791-8799` for the whole process

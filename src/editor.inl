@@ -6,9 +6,11 @@
 // https://etb190.github.io/word/ - inside this module's own WebView2, the same
 // page Word.exe opens, with Word's own ribbon, templates, recents, AI panel
 // and docx open/save riding the page itself. The host keeps the mode flip, the
-// toolbar (Close / Web / PDF / AI), the WebView2 zoom and the rail card, and
-// runs Word's fixed AI backend relay (word_bridge.cpp) for the whole process
-// lifetime, so the page's AI chat works with nothing to configure.
+// toolbar (Web / PDF / AI - no Close: PDF is the way back), the tab band where
+// every open document is its own tab until its x closes it, the WebView2 zoom
+// and the rail card, and runs Word's fixed AI backend relay (word_bridge.cpp)
+// for the whole process lifetime, so the page's AI chat works with nothing to
+// configure.
 #pragma once
 
 // Forward declarations
@@ -16,6 +18,7 @@ static void WebToggle(bool on);
 static void LayoutMain();
 static void UpdateTitle();
 static void WebEnsureEnv();
+static void EditorToggle(bool on);   // EditorTabCloseAt's last-tab road lands here
 
 // ---- Word editor state ----
 static wrl::ComPtr<ICoreWebView2Controller> g_edCtr;
@@ -32,15 +35,17 @@ static std::wstring g_edTitle = L"Word";   // rides DocumentTitleChanged: the AI
 // them, and the footer's module is compiled before this one.
 
 // Toolbar buttons (Top Bar: navigation; Word's own ribbon owns document IO)
+// No Close button: EB_PDF is the way back to the reader (it always was - both
+// buttons ran the same EditorToggle(false)), and one button for one action.
 enum {
-    EB_CLOSE, EB_WEB, EB_PDF, EB_AI,
+    EB_WEB, EB_PDF, EB_AI,
     EB_COUNT
 };
 static const wchar_t* const EbLabel[EB_COUNT] = {
-    L"Close", L"Web", L"PDF", L"AI"
+    L"Web", L"PDF", L"AI"
 };
 static const wchar_t* const EbGlyph[EB_COUNT] = {
-    L"\uE711", L"\uE774", L"\uE8F1", L"\uE8BD"
+    L"\uE774", L"\uE8F1", L"\uE8BD"
 };   // EB_PDF rides the browser's own PDF glyph (E8F1): one icon means
      // "back to the reader" everywhere the app draws it
 
@@ -302,23 +307,112 @@ static std::wstring WordStartHtml() {
     return w;
 }
 
-static void EditorEnsureInit() {
-    if (g_edCtr || g_edBuilding) return;
+// ---- Word tabs: one document per tab, the reader's band carried over ----
+//
+// Every open Word document is its own WebView2 riding the shared environment -
+// the reader's session model (tabs.inl): the front tab's controller is the live
+// working set, switching parks the outgoing surface invisible and shows the
+// incoming one, and a tab lives until its own x closes it. The band's look is
+// the reader strip's own (tab_strip.inl): the grainy field, the muted 1px #555
+// divider between inactive tabs, the active tab marked by the green top rule,
+// the muted close x that reddens under the cursor, and the + that opens the
+// next document.
+struct WordTab {
+    wrl::ComPtr<ICoreWebView2Controller> ctr;
+    wrl::ComPtr<ICoreWebView2> web;
+    std::wstring title = L"Word";
+    double zoom = 1.0;
+};
+static std::vector<WordTab> g_wtabs;
+static int g_wact = -1;                       // the front tab
+
+static void EditorTabsInvalidate() {          // the band repaints (the window
+    if (g_etabs) InvalidateRect(g_etabs, nullptr, FALSE);   // exists from WM_CREATE)
+}
+
+// g_edCtr / g_edWeb / g_edTitle / g_edZoom stay the FRONT tab's fields
+// everywhere outside this module - the AI panel binds to g_edWeb, the footer's
+// zoom reads g_edZoom, LayoutMain bounds g_edCtr - so the tab machine keeps
+// them pointed at the active tab.
+static void EdSyncActive() {
+    if (g_wact < 0 || g_wact >= (int)g_wtabs.size()) {
+        g_edCtr = nullptr;
+        g_edWeb = nullptr;
+        g_edTitle = L"Word";
+        g_edZoom = 1.0;
+        return;
+    }
+    WordTab& t = g_wtabs[g_wact];
+    g_edCtr = t.ctr;
+    g_edWeb = t.web;
+    g_edTitle = t.title;
+    g_edZoom = t.zoom;
+}
+
+// the tab a webview/controller belongs to (the events arrive with the sender)
+static WordTab* EdTabByWeb(ICoreWebView2* w) {
+    for (auto& t : g_wtabs)
+        if (t.web.Get() == w) return &t;
+    return nullptr;
+}
+static WordTab* EdTabByCtr(ICoreWebView2Controller* c) {
+    for (auto& t : g_wtabs)
+        if (t.ctr.Get() == c) return &t;
+    return nullptr;
+}
+
+static void EditorTabActivate(int i) {
+    if (i < 0 || i >= (int)g_wtabs.size()) return;
+    bool was = i == g_wact;
+    if (!was && g_wact >= 0 && g_wact < (int)g_wtabs.size() && g_wtabs[g_wact].ctr)
+        g_wtabs[g_wact].ctr->put_IsVisible(FALSE);   // the outgoing surface parks
+    g_wact = i;
+    EdSyncActive();
+    WordTab& t = g_wtabs[i];
+    if (t.ctr) {
+        RECT r; GetClientRect(g.view, &r);
+        t.ctr->put_Bounds(r);
+        t.ctr->put_IsVisible(g_editOn ? TRUE : FALSE);
+        t.ctr->put_ZoomFactor(t.zoom > 0 ? t.zoom : 1.0);
+        if (g_editOn) t.ctr->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    }
+    StatusRepaint();
+    if (!was) EditorRailSync();       // the rail's card photographs the new front tab
+    EditorTabsInvalidate();
+}
+
+static void EditorTabOpen() {
+    if (g_edBuilding) return;
     WebEnsureEnv();
     if (!g_wvEnv) return;
     g_edBuilding = true;
+    int idx = (int)g_wtabs.size();
+    g_wtabs.push_back(WordTab{});    // the slot is reserved at once: a title must
+                                     // not outrun its own controller's callback
     g_wvEnv->CreateCoreWebView2Controller(g.view,
         Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [](HRESULT hr, ICoreWebView2Controller* c) -> HRESULT {
+            [idx](HRESULT hr, ICoreWebView2Controller* c) -> HRESULT {
                 g_edBuilding = false;
-                if (FAILED(hr) || !c) return S_OK;
-                g_edCtr = c;
-                c->get_CoreWebView2(&g_edWeb);
+                if (FAILED(hr) || !c) {
+                    if (idx < (int)g_wtabs.size()) g_wtabs.erase(g_wtabs.begin() + idx);
+                    if (idx < g_wact) g_wact--;
+                    if (g_wact >= (int)g_wtabs.size()) g_wact = (int)g_wtabs.size() - 1;
+                    EdSyncActive();
+                    EditorTabsInvalidate();
+                    return S_OK;
+                }
+                if (idx >= (int)g_wtabs.size()) {    // the world moved while this
+                    c->Close();                      // controller was in flight
+                    return S_OK;
+                }
+                WordTab& t = g_wtabs[idx];
+                t.ctr = c;
+                c->get_CoreWebView2(&t.web);
                 wrl::ComPtr<ICoreWebView2Controller2> c2;
                 if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c2))) && c2)
                     c2->put_DefaultBackgroundColor({ 255, 0xf3, 0xf2, 0xf1 });
                 EventRegistrationToken ptk;
-                g_edWeb->add_PermissionRequested(
+                t.web->add_PermissionRequested(
                     Microsoft::WRL::Callback<ICoreWebView2PermissionRequestedEventHandler>(
                         [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* a) -> HRESULT {
                             COREWEBVIEW2_PERMISSION_KIND kind =
@@ -343,42 +437,71 @@ static void EditorEnsureInit() {
                             return S_OK;
                         }).Get(), &ptk);
                 EventRegistrationToken ttm;
-                g_edWeb->add_DocumentTitleChanged(
+                t.web->add_DocumentTitleChanged(
                     Microsoft::WRL::Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
                         [](ICoreWebView2* w, IUnknown*) -> HRESULT {
-                            LPWSTR t = nullptr;
-                            if (w && SUCCEEDED(w->get_DocumentTitle(&t)) && t) {
-                                if (t[0]) { g_edTitle = t; StatusRepaint(); }
-                                CoTaskMemFree(t);
+                            WordTab* tab = EdTabByWeb(w);
+                            if (!tab) return S_OK;
+                            LPWSTR tit = nullptr;
+                            if (w && SUCCEEDED(w->get_DocumentTitle(&tit)) && tit) {
+                                if (tit[0]) tab->title = tit;
+                                CoTaskMemFree(tit);
                             }
+                            if (tab - &g_wtabs[0] == g_wact) {   // the front tab's name
+                                g_edTitle = tab->title;          // rides the footer cell
+                                StatusRepaint();
+                            }
+                            EditorTabsInvalidate();
                             EditorRailSync();       // a named document re-photographs the card
                             return S_OK;
                         }).Get(), &ttm);
-                std::wstring html = WordStartHtml();
-                if (!html.empty()) {
-                    g_edWeb->NavigateToString(html.c_str());
-                }
-                if (g_editOn) {
-                    g_edCtr->put_IsVisible(TRUE);
-                    RECT r; GetClientRect(g.view, &r);
-                    g_edCtr->put_Bounds(r);
-                    EditorRefocus();
-                } else {
-                    g_edCtr->put_IsVisible(FALSE);
-                }
                 EventRegistrationToken zkm;
-                g_edCtr->add_ZoomFactorChanged(
+                t.ctr->add_ZoomFactorChanged(
                     Microsoft::WRL::Callback<ICoreWebView2ZoomFactorChangedEventHandler>(
                         // the event's args is a bare IUnknown - the new factor rides
                         // the sender controller's own get_ZoomFactor
-                        [](ICoreWebView2Controller*, IUnknown*) -> HRESULT {
+                        [](ICoreWebView2Controller* sender, IUnknown*) -> HRESULT {
+                            WordTab* tab = sender ? EdTabByCtr(sender) : nullptr;
                             double f = 1.0;
-                            if (g_edCtr && SUCCEEDED(g_edCtr->get_ZoomFactor(&f))) g_edZoom = f;
+                            if (sender && SUCCEEDED(sender->get_ZoomFactor(&f)) && tab)
+                                tab->zoom = f;
+                            if (tab && tab - &g_wtabs[0] == g_wact) g_edZoom = f;
                             StatusRepaint();                            // the combo and the
                             return S_OK;                                // status line follow
                         }).Get(), &zkm);
+                std::wstring html = WordStartHtml();
+                if (!html.empty() && t.web) t.web->NavigateToString(html.c_str());
+                EditorTabActivate(idx);   // the new tab takes the stage at once
                 return S_OK;
             }).Get());
+}
+
+static void EditorEnsureInit() {
+    if (!g_wtabs.empty() || g_edBuilding) return;   // the mode IS its front
+    EditorTabOpen();                                // document: ensure one tab
+}
+
+static void EditorTabCloseAt(int i) {
+    if (i < 0 || i >= (int)g_wtabs.size()) return;
+    bool wasActive = i == g_wact;
+    if (g_wtabs[i].ctr) {
+        g_wtabs[i].ctr->put_IsVisible(FALSE);
+        g_wtabs[i].ctr->Close();     // ends the surface; the tab's own state dies
+    }
+    g_wtabs.erase(g_wtabs.begin() + i);
+    if (g_wtabs.empty()) {
+        g_wact = -1;
+        EdSyncActive();
+        EditorToggle(false);         // the last tab closed: the reader owns the stage
+        return;
+    }
+    if (wasActive) {
+        g_wact = -1;                 // the neighbor takes the slot: activate re-syncs
+        EditorTabActivate(min(i, (int)g_wtabs.size() - 1));
+    } else if (i < g_wact) {
+        g_wact--;                    // a tab ahead of the front one left: reindex
+    }
+    EditorTabsInvalidate();
 }
 
 static void EditorToggle(bool on) {
@@ -398,14 +521,16 @@ static void EditorToggle(bool on) {
         if (g_wstrip) ShowWindow(g_wstrip, SW_HIDE);
         if (g_wtool) ShowWindow(g_wtool, SW_HIDE);
         if (g_etool) ShowWindow(g_etool, SW_SHOWNOACTIVATE);
-        EditorEnsureInit();
+        if (g_etabs) ShowWindow(g_etabs, SW_SHOWNOACTIVATE);   // Word's tab band rides
+        EditorEnsureInit();                                    // the toolbar's row
     } else {
         g.sideOn = g_edSide;
         // Word keeps its own state (its recents, its autosave, its ribbon's
-        // save road); the page rides hidden in this controller, so switching
-        // back to the reader costs nothing and the document survives.
+        // save road); every tab rides hidden in its controller, so switching
+        // back to the reader costs nothing and the documents survive.
         if (g_edCtr) g_edCtr->put_IsVisible(FALSE);
         if (g_etool) ShowWindow(g_etool, SW_HIDE);
+        if (g_etabs) ShowWindow(g_etabs, SW_HIDE);
         if (!g_webOn) {
             if (g.bar) ShowWindow(g.bar, SW_SHOWNOACTIVATE);
             if (g.status && !g.full) ShowWindow(g.status, SW_SHOWNOACTIVATE);
@@ -554,7 +679,6 @@ static void EditorToolDraw(HDC dc, int w, int h) {
 
 static void EditorClick(int id, HWND h, const RECT& r) {
     switch (id) {
-    case EB_CLOSE:
     case EB_PDF:
         EditorToggle(false);
         break;
@@ -671,6 +795,233 @@ static LRESULT CALLBACK EditorToolProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                     SetCursor(LoadCursorW(nullptr, IDC_HAND));
                     return TRUE;
                 }
+            }
+        }
+        break;
+    }
+    return DefWindowProcW(h, m, wp, lp);
+}
+
+// ---- the band: the reader strip's own look, Word's documents in the seats ----
+//
+// Geometry is the reader band's, at the window's DPI: cells between a 24px
+// readability floor and the 260px ceiling (TabCeilingWidth), the + hugging the
+// right edge in its own 22px cell, the 3px-in faces with the 1px #555 divider
+// between inactive tabs, the active tab carrying the green top rule (the
+// reader's PrimaryBrush stripe) and the brighter label, the close x owning its
+// own 24px zone at the cell's right. No chevron and no drag ghost: word
+// documents are few, and the cells shrink so every tab always fits.
+static const int WTB_CEIL = 260, WTB_BTN = 22;   // TabCeilingWidth / the + and x cell
+static int WTB(int v) { return (int)(v * g.dpi); }
+
+static int EditorTabsHot = -1, EditorTabsHotBtn = 0;   // hovered slot / 1 x, 2 plus
+static int EditorTabsDown = -1, EditorTabsDownBtn = 0;
+
+struct WordTabsGeo {
+    int x0, cell, n, faceTop, faceH, plusL, btnR;
+};
+static void EditorTabsGeo(WordTabsGeo& G, int w) {
+    G.n = (int)g_wtabs.size();
+    G.x0 = WTB(4);
+    G.btnR = max(G.x0, w - WTB(4));
+    G.plusL = max(G.x0, G.btnR - WTB(WTB_BTN));
+    G.faceTop = WTB(3);
+    G.faceH = WTB(29);
+    int avail = max(0, G.plusL - WTB(4) - G.x0);
+    G.cell = G.n > 0 ? max(WTB(24), min(WTB(WTB_CEIL), avail / G.n)) : 0;
+}
+
+// 0 field, 1 tab face, 2 close x, 3 the + - the paint's own geometry
+static int EditorTabsHitAt(POINT p, int w, int h, int& idx) {
+    idx = -1;
+    WordTabsGeo G; EditorTabsGeo(G, w);
+    if (p.x >= G.plusL && p.x < G.btnR && p.y >= WTB(4) && p.y < WTB(24)) return 3;
+    for (int i = 0; i < G.n; i++) {
+        int x = G.x0 + i * G.cell;
+        if (p.x >= x && p.x < x + G.cell && p.y >= G.faceTop && p.y < G.faceTop + G.faceH) {
+            idx = i;
+            int xr = x + G.cell - WTB(2);
+            if (p.x >= xr - WTB(24) && p.x < xr &&
+                p.y >= G.faceTop + WTB(2) && p.y < G.faceTop + G.faceH - WTB(2))
+                return 2;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void EditorTabsPaint(HDC dc, int w, int h) {
+    RECT band{ 0, 0, w, h };
+    FillRect(dc, &band, GrainBrush(1));   // the shared dark field, like the reader's
+    {   // the foot fade (TabStripFade): transparent to 45%, #59000000 at the foot
+        Gdiplus::Graphics gfade(dc);
+        Gdiplus::Color c0((BYTE)0, (BYTE)0, (BYTE)0, (BYTE)0);
+        Gdiplus::Color c1((BYTE)0x22, (BYTE)0, (BYTE)0, (BYTE)0);
+        float fh = (float)h;
+        Gdiplus::RectF fadeR(0.f, fh * 0.45f, (float)w, fh * 0.55f);
+        Gdiplus::LinearGradientBrush fadeBr(fadeR, c0, c1, Gdiplus::LinearGradientModeVertical);
+        gfade.FillRectangle(&fadeBr, fadeR);
+    }
+    WordTabsGeo G; EditorTabsGeo(G, w);
+    auto drawX = [&](int xr, int cy, bool xhot) {
+        HPEN xp = CreatePen(PS_SOLID, max(1, (int)std::lround(1.2 * g.dpi)),
+                            xhot ? RGB(0xE0, 0x44, 0x44) : RGB(0xa3, 0xa3, 0xa3));
+        HGDIOBJ op = SelectObject(dc, xp);
+        int g2 = WTB(4);                        // the 8px cross inside the 24px zone
+        MoveToEx(dc, xr - g2, cy - g2, nullptr); LineTo(dc, xr + g2, cy + g2);
+        MoveToEx(dc, xr + g2, cy - g2, nullptr); LineTo(dc, xr - g2, cy + g2);
+        SelectObject(dc, op);
+        DeleteObject(xp);
+    };
+    for (int i = 0; i < G.n; i++) {
+        int x = G.x0 + i * G.cell;
+        RECT r{ x, G.faceTop, x + G.cell, G.faceTop + G.faceH };
+        bool act = (i == g_wact);
+        Gdiplus::Graphics gs(dc);
+        if (act) {
+            // the front tab: the green rule along the top edge, the mark of
+            // the document the app is in (the reader's own stripe)
+            Gdiplus::SolidBrush acc(Gdiplus::Color((BYTE)255, 0x22, 0xbb, 0x56));
+            gs.FillRectangle(&acc, Gdiplus::RectF((float)r.left, (float)G.faceTop,
+                                                  (float)(r.right - r.left),
+                                                  (float)max(1, WTB(1))));
+        } else {
+            // the inactive divider: a 1px #555 right border, the strip's rule
+            Gdiplus::SolidBrush db(Gdiplus::Color((BYTE)255, 0x55, 0x55, 0x55));
+            gs.FillRectangle(&db, Gdiplus::RectF((float)r.right - 1.f, (float)G.faceTop,
+                                                 1.f, (float)G.faceH));
+        }
+        // the label (the document's own name), ellipsized before the close x
+        RECT tr{ r.left + WTB(10), G.faceTop, r.right - WTB(24) - WTB(6), G.faceTop + G.faceH };
+        TabLabel(dc, g_wtabs[i].title, tr, act ? RGB(0xe0, 0xe0, 0xe0) : RGB(0xa3, 0xa3, 0xa3));
+        int xr = r.right - WTB(2) - WTB(12), cy = G.faceTop + G.faceH / 2;
+        drawX(xr, cy, EditorTabsHot == i && EditorTabsHotBtn == 1);
+    }
+    // the + (NewTabBtn): the next Word document, RowHover under the cursor
+    bool plusHot = EditorTabsHotBtn == 2;
+    if (plusHot) {
+        Gdiplus::Graphics gs(dc);
+        gs.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::SolidBrush hb(Gdiplus::Color((BYTE)255, 0x40, 0x40, 0x40));   // RowHoverBrush
+        Gdiplus::GraphicsPath hp;
+        float hr = (float)WTB(3);
+        hp.AddArc((float)G.plusL, (float)WTB(4), 2 * hr, 2 * hr, 180, 90);
+        hp.AddArc((float)G.plusL + WTB(WTB_BTN) - 2 * hr, (float)WTB(4), 2 * hr, 2 * hr, 270, 90);
+        hp.AddArc((float)G.plusL + WTB(WTB_BTN) - 2 * hr, (float)WTB(24) - 2 * hr, 2 * hr, 2 * hr, 0, 90);
+        hp.AddArc((float)G.plusL, (float)WTB(24) - 2 * hr, 2 * hr, 2 * hr, 90, 90);
+        hp.CloseFigure();
+        gs.FillPath(&hb, &hp);
+    }
+    {
+        int cx = G.plusL + WTB(WTB_BTN) / 2, cy = (WTB(4) + WTB(24)) / 2;
+        int g2 = WTB(5);                        // the 11px plus glyph
+        HPEN xp = CreatePen(PS_SOLID, 1, plusHot ? RGB(0xe0, 0xe0, 0xe0) : RGB(0xa3, 0xa3, 0xa3));
+        HGDIOBJ op = SelectObject(dc, xp);
+        MoveToEx(dc, cx - g2, cy, nullptr); LineTo(dc, cx + g2, cy);
+        MoveToEx(dc, cx, cy - g2, nullptr); LineTo(dc, cx, cy + g2);
+        SelectObject(dc, op);
+        DeleteObject(xp);
+    }
+}
+
+static HDC g_wtabsdc = nullptr;
+static HBITMAP g_wtabsbm = nullptr;
+static int g_wtabsw = 0, g_wtabsh = 0;
+
+static void EnsureEditorTabsBack(HDC ref, int w, int h) {
+    if (g_wtabsdc && g_wtabsbm && g_wtabsw == w && g_wtabsh == h) return;
+    if (g_wtabsbm) DeleteObject(g_wtabsbm);
+    if (!g_wtabsdc) g_wtabsdc = CreateCompatibleDC(ref);
+    g_wtabsbm = CreateCompatibleBitmap(ref, max(1, w), max(1, h));
+    SelectObject(g_wtabsdc, g_wtabsbm);
+    g_wtabsw = w; g_wtabsh = h;
+}
+
+static LRESULT CALLBACK EditorTabsProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_ERASEBKGND: return 1;
+    case WM_SIZE: InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
+        RECT r; GetClientRect(h, &r);
+        if (r.right > 0 && r.bottom > 0) {
+            EnsureEditorTabsBack(dc, r.right, r.bottom);
+            POINT po{ 0, 0 }; MapWindowPoints(h, g.main, &po, 1);
+            SetBrushOrgEx(g_wtabsdc, -po.x, -po.y, nullptr);
+            EditorTabsPaint(g_wtabsdc, r.right, r.bottom);
+            BitBlt(dc, 0, 0, r.right, r.bottom, g_wtabsdc, 0, 0, SRCCOPY);
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_PRINTCLIENT: {
+        RECT r; GetClientRect(h, &r);
+        POINT po{ 0, 0 }; MapWindowPoints(h, g.main, &po, 1);
+        SetBrushOrgEx((HDC)wp, -po.x, -po.y, nullptr);
+        EditorTabsPaint((HDC)wp, r.right, r.bottom);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        POINT p{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        RECT cl; GetClientRect(h, &cl);
+        int idx = -1;
+        int hit = EditorTabsHitAt(p, cl.right, cl.bottom, idx);
+        int hot = hit == 1 ? idx : -1;
+        int hotBtn = (hit == 2) ? 1 : (hit == 3 ? 2 : 0);
+        if (hot != EditorTabsHot || hotBtn != EditorTabsHotBtn) {
+            EditorTabsHot = hot;
+            EditorTabsHotBtn = hotBtn;
+            if (hot >= 0 || hotBtn) TrackLeave(h);
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (EditorTabsHot >= 0 || EditorTabsHotBtn) {
+            EditorTabsHot = -1;
+            EditorTabsHotBtn = 0;
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN: {
+        POINT p{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        RECT cl; GetClientRect(h, &cl);
+        int idx = -1;
+        int hit = EditorTabsHitAt(p, cl.right, cl.bottom, idx);
+        EditorTabsDown = hit == 1 ? idx : -1;
+        EditorTabsDownBtn = (hit == 2) ? 1 : (hit == 3 ? 2 : 0);
+        if (EditorTabsDown >= 0 || EditorTabsDownBtn) SetCapture(h);
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        if (EditorTabsDown < 0 && !EditorTabsDownBtn) return 0;
+        int down = EditorTabsDown, downBtn = EditorTabsDownBtn;
+        EditorTabsDown = -1; EditorTabsDownBtn = 0;
+        if (GetCapture() == h) ReleaseCapture();
+        POINT p{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        RECT cl; GetClientRect(h, &cl);
+        int idx = -1;
+        int hit = EditorTabsHitAt(p, cl.right, cl.bottom, idx);
+        int btn = (hit == 2) ? 1 : (hit == 3 ? 2 : 0);
+        if (hit == 1 && down >= 0 && idx == down) EditorTabActivate(idx);
+        else if (btn && downBtn == btn) {
+            if (btn == 1 && idx >= 0) EditorTabCloseAt(idx);
+            else if (btn == 2) EditorTabOpen();
+        }
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        EditorTabsDown = -1; EditorTabsDownBtn = 0;
+        return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            POINT p; GetCursorPos(&p); ScreenToClient(h, &p);
+            RECT cl; GetClientRect(h, &cl);
+            int idx = -1;
+            int hit = EditorTabsHitAt(p, cl.right, cl.bottom, idx);
+            if (hit) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
             }
         }
         break;

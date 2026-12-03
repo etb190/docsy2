@@ -28,7 +28,7 @@ static void LayoutMain() {
     // owns it (the parent for whatever no child covers). The strips are thin
     // bands - a layout pass moves edges, never documents - so this stays a
     // few InvalidateRects, not a repaint.
-    struct Kid { HWND w; RECT was; } kids[8] = { { g.bar, {} }, { g_wtool, {} }, { g_etool, {} }, { g_wstrip, {} }, { g.side, {} }, { g.rail, {} }, { g.view, {} }, { g.status, {} } };
+    struct Kid { HWND w; RECT was; } kids[9] = { { g.bar, {} }, { g_wtool, {} }, { g_etool, {} }, { g_etabs, {} }, { g_wstrip, {} }, { g.side, {} }, { g.rail, {} }, { g.view, {} }, { g.status, {} } };
     for (auto& k : kids)
         if (k.w) {
             GetWindowRect(k.w, &k.was);
@@ -38,8 +38,10 @@ static void LayoutMain() {
     int cap0 = CAP();
     if (g_editOn) {
         int th = EDITOR_TOOL_H();
+        int bh = g.full ? 0 : TBH();             // Word's tab band row: the reader
+                                                 // band's own height, hidden fullscreen
         int sh = g.full ? 0 : SBH();             // the footer rides again under the editor
-        int ch = max(0, h - cap0 - th - sh);
+        int ch = max(0, h - cap0 - th - bh - sh);
         int sw = (g_edSide && !g.full) ? SW() : 0;
         int rw = RW();
         int aw = (g_aiOn && !g.full) ? AiDockWidth(w - sw - rw) : 0;   // the AI column
@@ -58,17 +60,21 @@ static void LayoutMain() {
                                              // pixels the panel's strip gives back)
         int vw = max(0, w - sw - rw - aw + seam);
         if (g_etool) MoveWindow(g_etool, 0, cap0, w, th, TRUE);
+        if (g_etabs) {
+            MoveWindow(g_etabs, 0, cap0 + th, w, bh, TRUE);
+            ShowWindow(g_etabs, bh > 0 ? SW_SHOWNOACTIVATE : SW_HIDE);
+        }
         if (g.side) {
-            MoveWindow(g.side, 0, cap0 + th, sw, ch, TRUE);
+            MoveWindow(g.side, 0, cap0 + th + bh, sw, ch, TRUE);
             sd.cw = sw; sd.ch = ch;
             ShowWindow(g.side, (g_edSide && !g.full) ? SW_SHOWNOACTIVATE : SW_HIDE);
         }
         if (g.rail) {
-            MoveWindow(g.rail, sw, cap0 + th, rw, ch, TRUE);
+            MoveWindow(g.rail, sw, cap0 + th + bh, rw, ch, TRUE);
             ShowWindow(g.rail, SW_SHOWNOACTIVATE);
         }
-        MoveWindow(g.view, sw + rw, cap0 + th, vw, ch, TRUE);
-        if (g.status) MoveWindow(g.status, 0, cap0 + th + ch, w, sh, TRUE);
+        MoveWindow(g.view, sw + rw, cap0 + th + bh, vw, ch, TRUE);
+        if (g.status) MoveWindow(g.status, 0, cap0 + th + bh + ch, w, sh, TRUE);
         if (g_edCtr) {
             RECT vr{ 0, 0, vw, ch };
             g_edCtr->put_Bounds(vr);
@@ -341,6 +347,8 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                                   WS_CHILD, 0, 0, 0, 0, h, nullptr, g.hinst, nullptr);
         g_etool = CreateWindowExW(0, L"DocsyEditorTool", nullptr,  // text editor toolbar
                                   WS_CHILD, 0, 0, 0, 0, h, nullptr, g.hinst, nullptr);
+        g_etabs = CreateWindowExW(0, L"DocsyWordTabs", nullptr,    // Word's tab band:
+                                  WS_CHILD, 0, 0, 0, 0, h, nullptr, g.hinst, nullptr);   // one doc per tab
         g_wstrip = CreateWindowExW(0, L"DocsyWebStrip", nullptr,   // the browser's Safari toolbar,
                                    WS_CHILD, 0, 0, 0, 0, h, nullptr, g.hinst, nullptr);   // hidden until Web
         DragAcceptFiles(h, TRUE); DragAcceptFiles(g.view, TRUE); DragAcceptFiles(g.side, TRUE);

@@ -1117,6 +1117,7 @@ static int WebBarH();                    // the bar's height (bookmarks.inl)
 static int WEBSTRIPH() { return g_webOn ? (int)(44 * g.dpi) + WebBarH() : 0; }   // the toolbar band (Safari)
 static HWND g_wtool = nullptr;           // the reader's own top toolbar, carried into browser mode
 static HWND g_etool = nullptr;           // the text editor toolbar
+static HWND g_etabs = nullptr;           // Word's tab band: one document per tab
 static int EDITOR_TOOL_H() { return TBH(); } // compact ribbon matching Avalanche
 static int WEBTOOLH() { return g_webOn ? TBH() : 0; }   // ...with one button: back to the PDF reader
 static int WEBTABH() { return (int)(34 * g.dpi); }   // the tab band: the reader's 3px inset + 29px face + 1px foot

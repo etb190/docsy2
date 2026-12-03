@@ -251,6 +251,13 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     etc.lpszClassName = L"DocsyEditorTool";
     RegisterClassExW(&etc);
 
+    WNDCLASSEXW wtb{ sizeof wtb };                  // Word's tab band: one open
+    wtb.style = CS_DBLCLKS;                         // document per tab, the +
+    wtb.lpfnWndProc = EditorTabsProc; wtb.hInstance = hi;   // that opens the next
+    wtb.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wtb.lpszClassName = L"DocsyWordTabs";
+    RegisterClassExW(&wtb);
+
     WNDCLASSEXW xpc{ sizeof xpc };                  // an extension's popup window
     xpc.style = CS_DROPSHADOW;
     xpc.lpfnWndProc = WxPopProc; xpc.hInstance = hi;
