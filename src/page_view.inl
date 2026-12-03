@@ -625,6 +625,11 @@ static void Draw(HDC dc, int w, int h, int xoff, DocState& D, HRGN extra = nullp
         return;
     }
     HDC m = CreateCompatibleDC(dc);
+    if (D.px.empty() || D.top.empty() || D.rh.empty()) {   // an un-laid-out document must not
+        if (clip) { SelectClipRgn(dc, nullptr); DeleteObject(clip); }   // reach the geometry: the
+        DeleteDC(m);                                       // rows/pages reads below index these
+        return;                                            // vectors directly (the word-last
+    }                                                      // reopen crash's second read)
     int offx = DocOffX(D, cw);           // the shared centering/scroll term: the v-bar's
                                          // reserved column keeps pages clear of the thumb
     bool selOn = D.selRange || (D.selArm && D.selDrag);   // quads paint live during the drag

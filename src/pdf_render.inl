@@ -1184,6 +1184,13 @@ static bool ViewToPageAt(DocState& D, POINT v, int w, int h, int sx, int sy, int
     int best = -1; float bestD = FLT_MAX;
     for (int k = 0; k < cnt; k++) {
         int i = RowPage(D, r, k);
+        if (i < 0 || i >= D.n || i >= (int)D.px.size()) continue;   // vm 1 rides cur, which a
+                                                                    // stale restore can park past
+                                                                    // the page count - and an
+                                                                    // un-laid-out document's px
+                                                                    // is empty: neither may reach
+                                                                    // the vector (the word-last
+                                                                    // reopen crash's own read)
         int x0 = offx + D.px[i], x1 = x0 + PW(D, i);
         float d = v.x < x0 ? (float)(x0 - v.x) : v.x > x1 ? (float)(v.x - x1) : 0;
         if (d < bestD) { bestD = d; best = i; }
@@ -1232,6 +1239,12 @@ static void Layout(DocState& D, bool b) {   // one pane's document at the pane's
     D.gap = Gap();                          // metrics: two panes hold two documents, so
     int per = PerRow(D);                    // two layouts - each reflows at its own card
     int rows = RowCount(D);                 // width and clamps at its own scroll range
+    // single mode's row IS the current page, and a fresh open parks cur at -1
+    // (the change signal UpdateTitle reads) until the restore seats a page:
+    // the clamp keeps that state layout-safe instead of letting pw[-1] feed
+    // the row height and px[-1] take a write - corruption one slot before the
+    // buffer, invisible until the heap frees it
+    int cur0 = D.vm == 1 ? std::clamp(D.cur, 0, max(0, D.n - 1)) : 0;
     D.top.assign((size_t)rows + 1, 0);
     D.px.assign((size_t)max(D.n, 1), 0);
     D.rh.assign((size_t)max(rows, 1), 0);
@@ -1240,7 +1253,7 @@ static void Layout(DocState& D, bool b) {   // one pane's document at the pane's
                                                 // the covered strip scrolls under the opaque band,
                                                 // which is the same clip the ScrollViewer row draws
     for (int r = 0; r < rows; r++) {                 // pass 1: row heights and the widest row
-        int i0 = D.vm == 1 ? D.cur : r * per;
+        int i0 = D.vm == 1 ? cur0 : r * per;
         int cnt = D.vm == 1 ? 1 : min(per, D.n - r * per);
         int wsum = 0, hmax = 0;
         for (int k = 0; k < cnt; k++) { wsum += PW(D, i0 + k); hmax = max(hmax, PH(D, i0 + k)); }
@@ -1252,7 +1265,7 @@ static void Layout(DocState& D, bool b) {   // one pane's document at the pane's
     D.docH = rows ? y : 0;
     D.docW = rows ? D.maxw + 2 * D.gap : 0;
     for (int r = 0; r < rows; r++) {                 // pass 2: each row centred on the widest one
-        int i0 = D.vm == 1 ? D.cur : r * per;
+        int i0 = D.vm == 1 ? cur0 : r * per;
         int cnt = D.vm == 1 ? 1 : min(per, D.n - r * per);
         int wsum = 0;
         for (int k = 0; k < cnt; k++) wsum += PW(D, i0 + k);
@@ -1469,6 +1482,22 @@ static bool Open(DocState& D, const std::wstring& p) {   // opens into ONE pane:
             if (g.side) ShowWindow(g.side, SW_SHOWNOACTIVATE);
             NotesRefresh();                          // the notes seat re-reads its document
         }
+        // the document must be LAID OUT the moment it lands - no matter which
+        // stage is up. The refit that builds px/top/rh lives in LayoutMain's
+        // reader branch, and a PDF opened while Word owns the stage never
+        // walks it: at 100% zoom (fitMode 2) no ApplyFit follows, and with no
+        // remembered page PdfRestorePage bows out too - the document sat with
+        // n>0 and EMPTY layout vectors, and the first mouse event over the
+        // view walked ViewToPageAt into an empty px[] and the app died. That
+        // was the word-last reopen crash: close with Word last, reopen, and
+        // the session's PDF tabs load behind the editor with no layout at
+        // all. CI's editor-reopen self-test caught it on a real machine
+        // (edreopen.txt carries the stack). Layout here, pane-aware, before
+        // anything can read the geometry: ApplyFit re-layouts at its own
+        // width when a fit mode asks, and the reader's refit takes over when
+        // the stage comes back - an extra pass costs nothing, a missing one
+        // costs the process.
+        if (D.n > 0 && D.px.empty()) Layout(D, &D == &g.dB);
         LayoutMain();
         if (g.view) InvalidateRect(g.view, nullptr, FALSE);   // the new document is the card now:
                                                               // WS_CLIPCHILDREN keeps the main
