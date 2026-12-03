@@ -295,6 +295,7 @@ static int WxPersistTestWrite(const std::wstring& outPath) {
     int fails = 0;
     std::wstring root = AiRootDir();            // builds %LocalAppData%\Docsy2\AI on the spot
     WxPtRep(rep, L"home: %s", root.c_str());
+    WxPtRep(rep, L"build: %s", WX_BUILD_TAG);
     // the poison probe: the store's own past failure - a "null" settings.json
     // the old reset bug left behind - must heal on the next write, not brick
     // the store. Every build that passes this row can never ship that death.
@@ -343,6 +344,7 @@ static int WxPersistTestRead(const std::wstring& outPath) {
     std::wstring rep;
     int fails = 0, ok = 0;
     WxPtRep(rep, L"home: %s", AiRootDir().c_str());
+    WxPtRep(rep, L"build: %s", WX_BUILD_TAG);
     for (const PtChk& c : g_ptKeys) {
         std::string got = AiGetSetting(c.k, "<missing>");
         if (got != c.want) { fails++; WxPtRep(rep, L"FAIL %S got=%S want=%S", c.k, got.c_str(), c.want); }

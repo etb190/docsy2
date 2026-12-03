@@ -7,9 +7,14 @@
 #ifndef WX_BUILD_NUM
 #define WX_BUILD_NUM 0
 #endif
+#define WXSTR_(x) #x
+#define WXSTR(x) WXSTR_(x)
 #define WXTAG_(a, b) a##b
 #define WXTAG(a, b) WXTAG_(a, b)
-#define WX_BUILD_TAG WXTAG(L, WX_BUILD_NUM)
+// the number is stringized first ("10"), then the L prefix pastes onto the
+// literal - L##10 pastes onto the bare token and builds the identifier L10,
+// which no compiler accepts (run 10's error C2065)
+#define WX_BUILD_TAG WXTAG(L, WXSTR(WX_BUILD_NUM))
 // Docsy - minimal, fast, native Win32 PDF reader.
 // Uses the PDF engine built into Windows (Windows.Data.Pdf): no bundled renderer.
 // The main window hosts two children: the page view (right) and the thumbnail
