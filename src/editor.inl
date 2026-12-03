@@ -253,6 +253,21 @@ static void EditorRefocus() {
     }
 }
 
+// The page's own seat: the editor element takes keyboard focus again - the
+// host-side half of the caret-comes-back law (the page installs the same road
+// on its window focus event; this covers the activation that never re-fired
+// it). A field the page already parked the focus in (a dialog's input, the AI
+// composer) is left alone.
+static void EdFocusFrontPage() {
+    if (!g_edWeb) return;
+    g_edWeb->ExecuteScript(
+        L"(function(){try{var pm=document.querySelector('.ProseMirror');"
+        L"var a=document.activeElement;"
+        L"if(pm&&(!a||(!pm.contains(a)&&!/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))))"
+        L"pm.focus({preventScroll:true})}catch(e){}})()",
+        nullptr);
+}
+
 // The sidebar's card: the document page, lifted out of the live webview by
 // EditorRailSync's script probe + CapturePreview crop (the page no longer
 // rasterizes its own thumbnails - the old Quill page's 'thumbs' road is gone
@@ -451,29 +466,45 @@ static int g_wact = -1;                       // the front tab
 // the APP closing keeps them, so the tabs have to come back to carry it.
 // Written on every open/close/activate, so even a hard death loses nothing.
 static std::vector<unsigned> g_wpend;   // a session's ids waiting for their controllers
+static std::vector<double> g_wpendZoom; // each pending tab's saved zoom (index-aligned)
 static unsigned g_wnextid = 0;          // the mint: never reissues a live id
 static int g_wrestoreAct = -1;          // the session's front tab, activated when the chain lands
+static bool g_wdeckLoaded = false;      // the deck rides in exactly once per process
 
 static void WordSessionSave() {
     std::string deck;
-    for (auto& t : g_wtabs) deck += std::to_string((unsigned long long)t.id) + "\n";
+    for (auto& t : g_wtabs)
+        deck += std::to_string((unsigned long long)t.id) + " " +
+                std::to_string(t.zoom > 0 ? t.zoom : 1.0) + "\n";
     AiSetSetting("word.deck", deck);
     AiSetSetting("word.act", std::to_string(g_wact));
     AiSetSetting("word.nextid", std::to_string((unsigned long long)g_wnextid));
 }
 
+// the deck rides in ONCE per process: at startup (a launch that restores into
+// the editor view) or at the first flip into Word (a launch that restored the
+// reader instead - the saved tabs must still come back, not one blank one),
+// never both (a re-read would re-arm wrestoreAct and re-mint nextid).
 static void EditorRestoreDeck() {
+    if (g_wdeckLoaded) return;             // the startup road or the first
+    g_wdeckLoaded = true;                  // EditorToggle(true) owns the read
     std::string deck = AiGetSetting("word.deck", "");
     g_wnextid = (unsigned)strtoul(AiGetSetting("word.nextid", "0").c_str(), nullptr, 10);
     g_wrestoreAct = atoi(AiGetSetting("word.act", "-1").c_str());
     g_wpend.clear();
+    g_wpendZoom.clear();
     for (size_t i = 0; i < deck.size();) {
         size_t e = deck.find('\n', i);
         if (e == std::string::npos) e = deck.size();
-        unsigned id = (unsigned)strtoul(deck.substr(i, e - i).c_str(), nullptr, 10);
+        std::string line = deck.substr(i, e - i);
         i = e + 1;
+        size_t sp = line.find(' ');
+        std::string idTok = sp == std::string::npos ? line : line.substr(0, sp);
+        double zoom = sp == std::string::npos ? 1.0 : strtod(line.c_str() + sp + 1, nullptr);
+        unsigned id = (unsigned)strtoul(idTok.c_str(), nullptr, 10);
         if (id) {
             g_wpend.push_back(id);
+            g_wpendZoom.push_back(zoom > 0.05 && zoom < 6.0 ? zoom : 1.0);
             if (id > g_wnextid) g_wnextid = id;
         }
     }
@@ -481,17 +512,23 @@ static void EditorRestoreDeck() {
 
 // the tab's draft dies with the tab: the page clears its own storage seat
 // (its law: closing the document IS getting rid of it), and only then the
-// surface closes - the script's completed callback owns the Close() call, so
-// the clear always lands (or fails) before the webview is gone. The fallback
-// in the script covers a page whose module never got to install its hook.
+// surface closes - the script RETURNS a promise (both roads do: the hook's
+// own and the fallback's), so ExecuteScript completes only after the delete
+// has actually landed, and the completed callback's Close() can never kill
+// the clear mid-write. The fallback covers a page whose module never got to
+// install its hook.
 static std::wstring WordClearDraftJsFor(unsigned id) {
     std::wstring key = L"draft:" + std::to_wstring((unsigned long long)id);
     std::wstring js =
-        L"(function(){try{if(window.__wordHostClosed){window.__wordHostClosed();return}"
-        L"var r=indexedDB.open('wordweb',1);"
-        L"r.onupgradeneeded=function(){r.result.createObjectStore('kv')};"
-        L"r.onsuccess=function(){r.result.transaction('kv','readwrite')"
-        L".objectStore('kv').delete('__DK__')}}catch(e){}})()";
+        L"(function(){try{if(window.__wordHostClosed)return window.__wordHostClosed();"
+        L"return new Promise(function(res){var r=indexedDB.open('wordweb',1);"
+        L"r.onupgradeneeded=function(){if(!r.result.objectStoreNames.contains('kv'))"
+        L"r.result.createObjectStore('kv')};"
+        L"r.onsuccess=function(){var tx=r.result.transaction('kv','readwrite');"
+        L"tx.objectStore('kv').delete('__DK__');"
+        L"tx.oncomplete=function(){res()};tx.onerror=function(){res()};"
+        L"tx.onabort=function(){res()}};"
+        L"r.onerror=function(){res()}})}catch(e){return Promise.resolve()}})()";
     size_t p = js.find(L"__DK__");
     if (p != std::wstring::npos) js.replace(p, 6, key);
     return js;
@@ -561,9 +598,16 @@ static void EditorTabOpen() {
     // the tab's seat: a session's pending id first (the restore's chain),
     // otherwise a fresh one from the mint - never a reissue of a live id
     unsigned id = 0;
+    double zoom = 1.0;
     if (!g_wpend.empty()) {
         id = g_wpend.front();
         g_wpend.erase(g_wpend.begin());
+        // the saved zoom rides with its own id (index-aligned; a deck written
+        // by an older build has no zoom and reads 1.0)
+        if (!g_wpendZoom.empty()) {
+            zoom = g_wpendZoom.front();
+            g_wpendZoom.erase(g_wpendZoom.begin());
+        }
     }
     if (!id) id = ++g_wnextid;
     else if (id > g_wnextid) g_wnextid = id;
@@ -571,6 +615,8 @@ static void EditorTabOpen() {
     g_wtabs.push_back(WordTab{});    // the slot is reserved at once: a title must
                                      // not outrun its own controller's callback
     g_wtabs.back().id = id;
+    g_wtabs.back().zoom = zoom;      // the restored stand: the controller applies
+                                     // it the moment its creation callback lands
     WordSessionSave();               // the deck remembers the tab the moment it exists
     g_wvEnv->CreateCoreWebView2Controller(g.view,
         Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
@@ -731,6 +777,10 @@ static void EditorToggle(bool on) {
         if (g_wtool) ShowWindow(g_wtool, SW_HIDE);
         if (g_etool) ShowWindow(g_etool, SW_SHOWNOACTIVATE);
         if (g_etabs) ShowWindow(g_etabs, SW_SHOWNOACTIVATE);   // Word's tab band rides
+        // a launch that restored the reader still owes Word its tabs: the deck
+        // rides in here (once per process), and EditorEnsureInit's open chain
+        // carries every saved tab back - not one blank one
+        if (g_wtabs.empty()) EditorRestoreDeck();
         EditorEnsureInit();                                    // the toolbar's row
     } else {
         g.sideOn = g_edSide;

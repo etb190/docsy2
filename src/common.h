@@ -1146,6 +1146,7 @@ static void AiChatToggle();               // the AI panel's on/off
 static void NotesSideShow(bool on);       // the side band's Pages|Notes face
 static void SessionSaveAll();             // view + doc + panels ride out at the switches
 static void SessionRestore();             // ...and back in at startup (no CLI file)
+static void WinStandSave();               // the window's size/spot into the session keys
 static void WebSideSync();
 static void WebSideDraw(HDC dc, int w, int h);
 static void EditorSideDraw(HDC dc, int w, int h);

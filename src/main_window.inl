@@ -370,6 +370,12 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         SumOwnerMoved();   // the frame dragged: the summary popup rides along,
                            // and its clamp keeps it inside the frame it belongs to
         return 0;
+    case WM_EXITSIZEMOVE:
+        // the drag/resize ended: the stand rides out NOW, not only at the
+        // destroy - a kill mid-session still finds the last geometry on disk
+        // (the original docsy's window remembered its stand the same way)
+        WinStandSave();
+        return 0;
     case WM_PAINT: {   // the custom caption row; the children paint their own areas
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
         RECT r; GetClientRect(h, &r);
@@ -409,6 +415,11 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // chrome (toolbar, tab band, footer) runs with focus already ours and
         // never lands here, and the click's own focus target wins after.
         if (LOWORD(wp) != WA_INACTIVE && g_editOn && !GetFocus()) EditorRefocus();
+        // the delayed nudge: even when the activation hands the keyboard
+        // straight to the webview child (the road above never fires), the
+        // page's editor element takes the focus again a beat later - typing
+        // resumes at the caret the user left, whatever path the focus took
+        if (LOWORD(wp) != WA_INACTIVE && g_editOn) SetTimer(g.main, 4741, 120, nullptr);
         break;
     case WM_NCCALCSIZE: {
         // KillerPDF's frame: keep the real OS side and bottom borders, give the
@@ -728,6 +739,14 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_TIMER:
         if (wp == 3) { InvalidateCap(h); return 0; }   // hovered-button keepalive repaint
+        if (wp == 4741) {                              // the activation's focus nudge:
+            KillTimer(h, 4741);                        // one shot, 120ms after the window
+            if (g_editOn) {                            // came active - the webview and
+                EditorRefocus();                       // the page's editor element both
+                EdFocusFrontPage();                    // take the keyboard back
+            }
+            return 0;
+        }
         if (wp == 7) { WebCaptureTick(); return 0; }   // the web thumbs' capture pump
         if (wp == 4735) {                              // the tab switch's sidebar beat: the
             KillTimer(h, 4735);                        // rail's highlight lands with the view's

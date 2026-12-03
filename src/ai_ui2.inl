@@ -3238,15 +3238,7 @@ static void SessionSaveAll() {
         // (GetWindowPlacement keeps the true geometry under a minimize, and
         // under the fullscreen's takeover) plus the maximized flag, so the
         // next launch opens at the size and spot this one was left at
-        WINDOWPLACEMENT wp{ sizeof wp };
-        if (g.main && GetWindowPlacement(g.main, &wp)) {
-            const RECT& r = wp.rcNormalPosition;
-            AiSetSetting("app.winx", std::to_string(r.left));
-            AiSetSetting("app.winy", std::to_string(r.top));
-            AiSetSetting("app.winw", std::to_string(r.right - r.left));
-            AiSetSetting("app.winh", std::to_string(r.bottom - r.top));
-            AiSetSetting("app.winmax", wp.showCmd == SW_SHOWMAXIMIZED ? "1" : "0");
-        }
+        WinStandSave();
     }
     {   // the whole tab set rides out, pane by pane in strip order: the live
         // front slot reads the working set, the parked slots their own state,
@@ -3280,6 +3272,22 @@ static void SessionSaveAll() {
         AiSetSetting("app.vm", std::to_string(g.prefVm));
         AiSetSetting("app.fit", std::to_string(g.prefFit));
         AiSetSetting("app.zoom", std::to_string(g.prefZoom));
+    }
+}
+// The window's own stand out: size, position and maximized flag into the
+// session's keys. SessionSaveAll walks it out at the switches and at the
+// destroy, and WM_EXITSIZEMOVE calls it on every drag/resize end - a kill
+// mid-session loses nothing of the geometry, the way the original docsy's
+// window remembered its stand.
+static void WinStandSave() {
+    WINDOWPLACEMENT wp{ sizeof wp };
+    if (g.main && GetWindowPlacement(g.main, &wp)) {
+        const RECT& r = wp.rcNormalPosition;
+        AiSetSetting("app.winx", std::to_string(r.left));
+        AiSetSetting("app.winy", std::to_string(r.top));
+        AiSetSetting("app.winw", std::to_string(r.right - r.left));
+        AiSetSetting("app.winh", std::to_string(r.bottom - r.top));
+        AiSetSetting("app.winmax", wp.showCmd == SW_SHOWMAXIMIZED ? "1" : "0");
     }
 }
 // The window's own stand back: size, position and maximized flag from the
