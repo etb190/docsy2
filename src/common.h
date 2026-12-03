@@ -1,9 +1,15 @@
 #pragma once
-// The build's own mark: stamped into the caption after the wordmark and
-// printed by the persist self-test's report. One glance (or one persist-r.txt
-// line) names the binary a state report came from - the user's Downloads
-// folder collects several builds and the fixes must be tested on the right one.
-#define WX_BUILD_TAG L"8"
+// The build's own mark: stamped into the caption after the wordmark. One
+// glance names the binary a state report came from - the user's Downloads
+// folder collects several builds and the fixes must be tested on the right
+// one. CI defines WX_BUILD_NUM from the run number (build.yml's cl line);
+// a local build without the define wears 0.
+#ifndef WX_BUILD_NUM
+#define WX_BUILD_NUM 0
+#endif
+#define WXTAG_(a, b) a##b
+#define WXTAG(a, b) WXTAG_(a, b)
+#define WX_BUILD_TAG WXTAG(L, WX_BUILD_NUM)
 // Docsy - minimal, fast, native Win32 PDF reader.
 // Uses the PDF engine built into Windows (Windows.Data.Pdf): no bundled renderer.
 // The main window hosts two children: the page view (right) and the thumbnail

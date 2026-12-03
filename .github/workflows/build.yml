@@ -33,12 +33,13 @@ jobs:
           > src\pdfium_embed.rc echo 501 RCDATA "pdfium.dll"
       - name: Build
         shell: cmd
-        run: rc /nologo /fo src\docsy.res src\docsy.rc && rc /nologo /fo src\pdfium.res src\pdfium_embed.rc && cl /nologo /std:c++20 /utf-8 /EHsc /O1 /GS- /GL /MT /DNDEBUG /DUNICODE /D_UNICODE /I"wv2\build\native\include" /Fe:docsy2.exe src\main.cpp src\word_bridge.cpp src\docsy.res src\pdfium.res /link /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /LTCG /FILEALIGN:512 /NODEFAULTLIB:libucrt.lib /MANIFEST:EMBED /MANIFESTINPUT:src\app.manifest /LIBPATH:"wv2\build\native\x64" WebView2LoaderStatic.lib advapi32.lib winmm.lib ws2_32.lib winhttp.lib ucrt.lib > build.log 2>&1
+        run: rc /nologo /fo src\docsy.res src\docsy.rc && rc /nologo /fo src\pdfium.res src\pdfium_embed.rc && cl /nologo /std:c++20 /utf-8 /EHsc /O1 /GS- /GL /MT /DNDEBUG /DUNICODE /D_UNICODE /D WX_BUILD_NUM=%GITHUB_RUN_NUMBER% /I"wv2\build\native\include" /Fe:docsy2.exe src\main.cpp src\word_bridge.cpp src\docsy.res src\pdfium.res /link /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /LTCG /FILEALIGN:512 /NODEFAULTLIB:libucrt.lib /MANIFEST:EMBED /MANIFESTINPUT:src\app.manifest /LIBPATH:"wv2\build\native\x64" WebView2LoaderStatic.lib advapi32.lib winmm.lib ws2_32.lib winhttp.lib ucrt.lib > build.log 2>&1
       - name: Show build log
         if: always()
         shell: bash
         run: cat build.log || true; ls -l docsy2.exe 2>/dev/null || true
       - name: Persistence self-test (writer, then a fresh process reads it back)
+        id: persist
         if: always()
         shell: pwsh
         run: |
@@ -134,7 +135,7 @@ jobs:
           "saved.pdf still good: $((Get-Item "$PWD\saved.pdf").Length -gt 100000)" | Tee-Object -Append shot.log
           if (!(Test-Path preview.png)) { exit 1 }
       - name: Publish
-        if: always()
+        if: always() && steps.persist.conclusion == 'success'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
