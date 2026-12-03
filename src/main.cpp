@@ -104,6 +104,24 @@ static void CrashTerminate() {
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     SetUnhandledExceptionFilter(CrashFilter);
     std::set_terminate(CrashTerminate);
+    // the persistence self-test runs before anything else - no bridge, no
+    // apartment, no window: two headless phases, a writer and a fresh
+    // process that reads what the writer left. CI chains them, and a green
+    // persist-r.txt in the release is the proof the store round-trips a
+    // process boundary on a real machine (see ext_selftest.inl's tail).
+    {
+        int pargc = 0; wchar_t** pargv = CommandLineToArgvW(GetCommandLineW(), &pargc);
+        const wchar_t* pmode = (pargc >= 2) ? pargv[1] : nullptr;
+        bool writer = pmode && !lstrcmpW(pmode, L"--persisttest");
+        bool reader = pmode && !lstrcmpW(pmode, L"--persisttest2");
+        if (writer || reader) {
+            std::wstring pout;
+            for (int a = 2; a < pargc; a++) if (wcsncmp(pargv[a], L"out=", 4) == 0) pout = pargv[a] + 4;
+            LocalFree(pargv);
+            return writer ? WxPersistTestWrite(pout) : WxPersistTestRead(pout);
+        }
+        if (pargv) LocalFree(pargv);
+    }
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     Gdiplus::GdiplusStartupInput gi; ULONG_PTR tok;
     Gdiplus::GdiplusStartup(&tok, &gi, nullptr);

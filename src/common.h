@@ -1,4 +1,9 @@
 #pragma once
+// The build's own mark: stamped into the caption after the wordmark and
+// printed by the persist self-test's report. One glance (or one persist-r.txt
+// line) names the binary a state report came from - the user's Downloads
+// folder collects several builds and the fixes must be tested on the right one.
+#define WX_BUILD_TAG L"8"
 // Docsy - minimal, fast, native Win32 PDF reader.
 // Uses the PDF engine built into Windows (Windows.Data.Pdf): no bundled renderer.
 // The main window hosts two children: the page view (right) and the thumbnail
@@ -881,6 +886,17 @@ static void DrawCaptionBar(HDC dc, int w) {
     RECT wr{ tx, 0, tx + (int)(96 * g.dpi), CAP() };
     SetTextColor(dc, RGB(0xe0, 0xe0, 0xe0));                  // one flat light tone - the
     DrawTextW(dc, L"Docsy", -1, &wr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+    {   // the build's own mark, riding the wordmark's measured tail: one
+        // glance answers "which exe am I running?" - the user's Downloads
+        // folder holds several builds and the state reports must name the
+        // binary they came from. The tone dims back before the glyphs draw.
+        SIZE tsz{ 0, 0 };
+        GetTextExtentPoint32W(dc, L"Docsy", 5, &tsz);
+        RECT vr{ tx + tsz.cx + (int)(7 * g.dpi), 0, tx + tsz.cx + (int)(56 * g.dpi), CAP() };
+        SetTextColor(dc, RGB(0x8f, 0x8f, 0x8f));
+        DrawTextW(dc, WX_BUILD_TAG, -1, &vr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+        SetTextColor(dc, RGB(0xe0, 0xe0, 0xe0));
+    }
     }
     // two-tone AccentLogo colouring (KillerPDF's green "sy") was dropped
 

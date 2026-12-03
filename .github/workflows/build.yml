@@ -38,6 +38,21 @@ jobs:
         if: always()
         shell: bash
         run: cat build.log || true; ls -l docsy2.exe 2>/dev/null || true
+      - name: Persistence self-test (writer, then a fresh process reads it back)
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not (Test-Path .\docsy2.exe)) { "docsy2.exe missing - the build failed" | Out-File persist-r.txt; exit 1 }
+          $w = Start-Process .\docsy2.exe -ArgumentList '--persisttest','out=persist-w.txt' -PassThru
+          if (-not $w.WaitForExit(60000)) { Stop-Process -Id $w.Id -Force -ErrorAction SilentlyContinue; "writer: killed at 60s" | Out-File persist-w.txt; exit 1 }
+          "writer exit code: $($w.ExitCode)" | Out-File persist-w.txt -Append
+          Get-Content persist-w.txt
+          if ($w.ExitCode -ne 0) { exit 1 }
+          $r = Start-Process .\docsy2.exe -ArgumentList '--persisttest2','out=persist-r.txt' -PassThru
+          if (-not $r.WaitForExit(60000)) { Stop-Process -Id $r.Id -Force -ErrorAction SilentlyContinue; "reader: killed at 60s" | Out-File persist-r.txt; exit 1 }
+          "reader exit code: $($r.ExitCode)" | Out-File persist-r.txt -Append
+          Get-Content persist-r.txt
+          if ($r.ExitCode -ne 0) { exit 1 }
       - name: Extension self-test
         if: always()
         shell: pwsh
@@ -125,9 +140,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           files=""
-          for f in docsy2.exe pdfium.dll pdfium-PDFIUM-LICENSE.txt preview.png preview-default.png preview-empty.png preview-split.png preview-info.png preview-tools.png preview-textbar.png preview-shapebar.png preview-hlbar.png preview-ask.png preview-split2.png preview-tabs.png preview-web.png preview-save.png preview-reopen.png saved.pdf preview-big.png preview-big-reopen.png saved-big.pdf preview-locked.png build.log shot.log sample.pdf extlog.txt exttest-ubolite.txt exttest-tampermonkey.txt extcheck.txt extcheck-mv2.txt; do if [ -s "$f" ]; then files="$files $f"; fi; done
+          for f in docsy2.exe pdfium.dll pdfium-PDFIUM-LICENSE.txt preview.png preview-default.png preview-empty.png preview-split.png preview-info.png preview-tools.png preview-textbar.png preview-shapebar.png preview-hlbar.png preview-ask.png preview-split2.png preview-tabs.png preview-web.png preview-save.png preview-reopen.png saved.pdf preview-big.png preview-big-reopen.png saved-big.pdf preview-locked.png build.log shot.log sample.pdf extlog.txt exttest-ubolite.txt exttest-tampermonkey.txt extcheck.txt extcheck-mv2.txt persist-w.txt persist-r.txt; do if [ -s "$f" ]; then files="$files $f"; fi; done
           set +e
-          gh release create "build-$GITHUB_RUN_NUMBER" $files --target "$GITHUB_SHA" --latest --title "Docsy2 build $GITHUB_RUN_NUMBER" --notes "Portable exe. The PDF reader renders through PDFium (Chrome's engine), and the renderer's dll is embedded inside the exe - extracted to %LocalAppData%\\docsy2\\ on first use, no extra file to download. The loose pdfium.dll still ships: a copy placed beside the exe overrides the embedded one. The editor is Word: the Word button opens the AI docs engine (served from etb190.github.io/word) inside the app's own window, with its fixed NVIDIA AI backend relayed by the built-in loopback bridge (ports 8791-8799) - the AI chat works with nothing to configure." > release.log 2>&1
+          gh release create "build-$GITHUB_RUN_NUMBER" $files --target "$GITHUB_SHA" --latest --title "Docsy2 build $GITHUB_RUN_NUMBER" --notes "Portable exe. The PDF reader renders through PDFium (Chrome's engine), and the renderer's dll is embedded inside the exe - extracted to %LocalAppData%\\docsy2\\ on first use, no extra file to download. The loose pdfium.dll still ships: a copy placed beside the exe overrides the embedded one. The editor is Word: the Word button opens the AI docs engine (served from etb190.github.io/word) inside the app's own window, with its fixed NVIDIA AI backend relayed by the built-in loopback bridge (ports 8791-8799) - the AI chat works with nothing to configure. Every store remembers: window stand, the summarizer card (spot, size, digest, settings per document and per web page), the reader and browser tab decks, bookmarks, the AI sidechat history - persisted under %LocalAppData%\\Docsy2, and the CI persistence self-test (persist-r.txt) proves the store round-trips a process boundary on a real machine." > release.log 2>&1
           echo "release exit: $?" >> release.log
           mkdir dist && cp $files release.log dist/ && cd dist
           git init -q -b dist && git config user.name ci && git config user.email ci@users.noreply.github.com

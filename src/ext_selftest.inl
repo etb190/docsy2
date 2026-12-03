@@ -236,3 +236,133 @@ static int WxExtTestMain(const std::wstring& spec, const std::wstring& out) {
     return g_xt.exitCode;
 }
 
+
+// ---------------------------------------------------------------------------
+// Headless persistence self-test: docsy --persisttest  [out=path]  (writer)
+//                            docsy --persisttest2 [out=path]  (reader, a fresh process)
+// The writer plants known values through the app's own save machinery - the
+// settings keys the window stand, the summarizer's card, the reader's tab
+// deck and the browser's session ride - plus one chat conversation through
+// AiHistUpsert and one bookmark row through BmSave, then reads them back in
+// the same process. The reader is a SEPARATE process started after the
+// writer is gone: it reads every value through the app's own load machinery
+// and verifies each byte. CI chains the two on a real Windows machine, so
+// "the app forgets" stops being one desktop's word: a green persist-r.txt in
+// the release proves the whole chain - the folder, the JSON store, the chat
+// history, the bookmarks - round-trips a process boundary. No window, no
+// engine, no network: pure file work.
+// ---------------------------------------------------------------------------
+static std::wstring WxPtOut(const std::wstring& out) {
+    return out.empty() ? (WxAppDataDir() + L"\\persist.txt") : out;
+}
+static void WxPtRep(std::wstring& rep, const wchar_t* fmt, ...) {
+    wchar_t msg[512]; va_list ap; va_start(ap, fmt);
+    _vsnwprintf_s(msg, _TRUNCATE, fmt, ap); va_end(ap);
+    rep += msg; rep += L"\r\n";
+}
+static void WxPtFinish(const std::wstring& outPath, const std::wstring& rep) {
+    std::wstring p = WxPtOut(outPath);
+    size_t sl = p.find_last_of(L'\\');
+    if (sl != std::wstring::npos) WxMkdirs(p.substr(0, sl));
+    std::string u8 = WxU(rep);
+    std::vector<unsigned char> d; const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
+    d.insert(d.end(), bom, bom + 3); d.insert(d.end(), u8.begin(), u8.end());
+    WxWriteFile(p, d.data(), d.size());
+}
+
+// the planted values, one table for both phases: the writer sets them, the
+// fresh process expects them, and the reader walks the same rows
+struct PtChk { const char* k; const char* want; };
+static const PtChk g_ptKeys[] = {
+    { "app.winx", "173" },   { "app.winy", "-89" },   { "app.winw", "1616" },
+    { "app.winh", "986" },   { "app.winmax", "0" },
+    { "summary.win.w", "561" },      { "summary.win.h", "631" },
+    { "summary.win.relx", "88" },    { "summary.win.rely", "44" },
+    { "summary.win.web.w", "482" },  { "summary.win.web.h", "540" },
+    { "summary.win.web.relx", "12" },{ "summary.win.web.rely", "33" },
+    { "summary.lang", "Esperanto" }, { "summary.words", "777" },
+    { "app.actA", "1" },     { "web.session.cur", "1" },
+};
+static const char* PT_TABS = "C:\\persist-a.pdf\nC:\\persist-b.pdf\n";
+static const char* PT_URLS = "[\"https://example.com/persist\",\"https://www.google.com/\"]";
+static const wchar_t* PT_DIGEST =
+    L"Persist probe digest: the summarizer's card must carry this exact text "
+    L"across the process boundary - one, two, three.";
+static const char* PT_DOCREF = "C:\\p.pdf";
+
+static int WxPersistTestWrite(const std::wstring& outPath) {
+    std::wstring rep;
+    int fails = 0;
+    std::wstring root = AiRootDir();            // builds %LocalAppData%\Docsy2\AI on the spot
+    WxPtRep(rep, L"home: %s", root.c_str());
+    AiSetSetting("app.winx", "173");  AiSetSetting("app.winy", "-89");
+    AiSetSetting("app.winw", "1616"); AiSetSetting("app.winh", "986");
+    AiSetSetting("app.winmax", "0");
+    AiSetSetting("summary.win.w", "561");       AiSetSetting("summary.win.h", "631");
+    AiSetSetting("summary.win.relx", "88");     AiSetSetting("summary.win.rely", "44");
+    AiSetSetting("summary.win.web.w", "482");   AiSetSetting("summary.win.web.h", "540");
+    AiSetSetting("summary.win.web.relx", "12"); AiSetSetting("summary.win.web.rely", "33");
+    AiSetSetting("summary.lang", "Esperanto");  AiSetSetting("summary.words", "777");
+    AiSetSetting("app.tabsA", PT_TABS);         AiSetSetting("app.actA", "1");
+    AiSetSetting("web.session.urls", PT_URLS);  AiSetSetting("web.session.cur", "1");
+    AiSetSetting("summary.digest." + AiDocSessionKey(WxW(PT_DOCREF)), WxU(PT_DIGEST));
+    {   std::vector<AiChatMsg> msgs;
+        AiChatMsg q; q.role = 0; q.content = "persist question one"; msgs.push_back(q);
+        AiChatMsg a; a.role = 1; a.content = "persist answer two"; msgs.push_back(a);
+        AiHistUpsert("persist-conv", "doc", PT_DOCREF, "Persist Title", msgs);
+    }
+    {   g_bm.clear();
+        Bm b; b.url = L"https://example.com/persist"; b.title = L"Persist Page";
+        g_bm.push_back(b);
+        BmSave();
+    }
+    int same = 0;
+    for (const PtChk& c : g_ptKeys) {
+        std::string got = AiGetSetting(c.k, "<missing>");
+        if (got != c.want) { fails++; WxPtRep(rep, L"FAIL writeback %S got=%S", c.k, got.c_str()); }
+        else same++;
+    }
+    if (AiGetSetting("app.tabsA", "") != PT_TABS) { fails++; WxPtRep(rep, L"FAIL writeback app.tabsA"); } else same++;
+    if (AiGetSetting("web.session.urls", "") != PT_URLS) { fails++; WxPtRep(rep, L"FAIL writeback web.session.urls"); } else same++;
+    if (AiGetSetting("summary.digest." + AiDocSessionKey(WxW(PT_DOCREF)), "") != WxU(PT_DIGEST))
+        { fails++; WxPtRep(rep, L"FAIL writeback digest"); } else same++;
+    WxPtRep(rep, L"same-process readback: %d ok, %d failed", same, fails);
+    WxPtRep(rep, L"write phase %s", fails ? L"FAILED" : L"PASSED");
+    WxPtFinish(outPath, rep);
+    return fails ? 1 : 0;
+}
+
+static int WxPersistTestRead(const std::wstring& outPath) {
+    std::wstring rep;
+    int fails = 0, ok = 0;
+    WxPtRep(rep, L"home: %s", AiRootDir().c_str());
+    for (const PtChk& c : g_ptKeys) {
+        std::string got = AiGetSetting(c.k, "<missing>");
+        if (got != c.want) { fails++; WxPtRep(rep, L"FAIL %S got=%S want=%S", c.k, got.c_str(), c.want); }
+        else { ok++; WxPtRep(rep, L"PASS %S", c.k); }
+    }
+    if (AiGetSetting("app.tabsA", "") != PT_TABS) { fails++; WxPtRep(rep, L"FAIL app.tabsA"); }
+    else { ok++; WxPtRep(rep, L"PASS app.tabsA"); }
+    if (AiGetSetting("web.session.urls", "") != PT_URLS) { fails++; WxPtRep(rep, L"FAIL web.session.urls"); }
+    else { ok++; WxPtRep(rep, L"PASS web.session.urls"); }
+    if (AiGetSetting("summary.digest." + AiDocSessionKey(WxW(PT_DOCREF)), "") != WxU(PT_DIGEST))
+        { fails++; WxPtRep(rep, L"FAIL digest"); }
+    else { ok++; WxPtRep(rep, L"PASS digest"); }
+    AiHistLoad();
+    AiConv* cv = AiHistLatest("doc", PT_DOCREF);
+    if (!cv || cv->msgs.size() != 2 || cv->msgs[0].content != "persist question one" ||
+        cv->msgs[1].content != "persist answer two")
+        { fails++; WxPtRep(rep, L"FAIL chat history (rows=%d)", cv ? (int)cv->msgs.size() : -1); }
+    else { ok++; WxPtRep(rep, L"PASS chat history"); }
+    g_bmLoaded = false; g_bm.clear();
+    BmLoad();
+    bool bmOk = false;
+    for (const Bm& b : g_bm)
+        if (b.url == L"https://example.com/persist" && b.title == L"Persist Page") bmOk = true;
+    if (!bmOk) { fails++; WxPtRep(rep, L"FAIL bookmarks (rows=%d)", (int)g_bm.size()); }
+    else { ok++; WxPtRep(rep, L"PASS bookmarks"); }
+    WxPtRep(rep, L"cross-process readback: %d ok, %d failed", ok, fails);
+    WxPtRep(rep, L"read phase %s", fails ? L"FAILED" : L"PASSED");
+    WxPtFinish(outPath, rep);
+    return fails ? 1 : 0;
+}
