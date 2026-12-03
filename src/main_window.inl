@@ -225,6 +225,9 @@ static void ToggleSide() {
         EditorRailSync();                        // the page's raster gate follows the rail
         RailRepaint();
         LayoutMain();
+        if (g_etool) InvalidateRect(g_etool, nullptr, FALSE);   // the Pages button lights and dims
+        AiSetSetting("app.edside", g_edSide ? "1" : "0");   // the stand rides the store:
+                                                            // a collapsed rail comes back collapsed
         return;
     }
     if (g_webOn) {

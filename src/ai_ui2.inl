@@ -3223,6 +3223,9 @@ static void SessionSaveAll() {
     AiSetSetting("app.notes", g_sideNotes ? "1" : "0");
     AiSetSetting("app.sideon", g.sideOn ? "1" : "0");
     AiSetSetting("app.webside", g_webSide ? "1" : "0");
+    AiSetSetting("app.edside", g_edSide ? "1" : "0");   // Word's thumbnails stand:
+                                                         // the Pages button's answer
+                                                         // rides out with the session
     // the navigator's stand rides out with the session - written HERE, at the
     // door, not on every open and fold. The click that closes the app is
     // itself an outside click: it folds the card a heartbeat before WM_CLOSE
@@ -3388,6 +3391,15 @@ static void SessionRestore(const wchar_t* cli) {
         std::string edoc = AiGetSetting("app.edoc", "");
         if (!edoc.empty() && WxFileExists(WxW(edoc).c_str())) EditorOpenFile(WxW(edoc));
         EditorRefocus();                       // the caret, not the first click
+        if (AiGetSetting("app.edside", "1") != "1" && g_edSide) {
+            g_edSide = false;                  // the Pages button's own stand: a sidebar
+                                               // collapsed when the app closed stays
+                                               // collapsed on the road back in
+            if (g.side) ShowWindow(g.side, SW_HIDE);
+            RailRepaint();
+            LayoutMain();
+            if (g_etool) InvalidateRect(g_etool, nullptr, FALSE);
+        }
     } else {
         std::string notes = AiGetSetting("app.notes", "0");
         if (notes == "1") NotesSideShow(true);

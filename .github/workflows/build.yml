@@ -134,6 +134,29 @@ jobs:
           $lock.Close()
           "saved.pdf still good: $((Get-Item "$PWD\saved.pdf").Length -gt 100000)" | Tee-Object -Append shot.log
           if (!(Test-Path preview.png)) { exit 1 }
+      - name: Editor reopen self-test (the word-last relaunch)
+        shell: pwsh
+        run: |
+          "editor reopen self-test: plant a word-last session, relaunch plain, the window must survive" | Out-File edreopen.txt
+          $cl = "$env:LOCALAPPDATA\Docsy2\AI\crash.log"
+          if (Test-Path $cl) { Remove-Item $cl -Force }
+          $seed = Start-Process .\docsy2.exe -ArgumentList '--edseed',"tabs=$PWD\sample.pdf" -Wait -PassThru
+          "seed exit: $($seed.ExitCode)" | Out-File -Append edreopen.txt
+          if ($seed.ExitCode -ne 0) { Get-Content edreopen.txt; exit 1 }
+          $g = Start-Process .\docsy2.exe -PassThru
+          Start-Sleep -Seconds 30
+          if ($g.HasExited) {
+            "launch DIED: exit code $($g.ExitCode) (0x$('{0:X8}' -f $g.ExitCode))" | Out-File -Append edreopen.txt
+            if (Test-Path $cl) { "----- crash.log -----" | Out-File -Append edreopen.txt; Get-Content $cl | Out-File -Append edreopen.txt }
+            else { "no crash.log written" | Out-File -Append edreopen.txt }
+            Get-Content edreopen.txt
+            exit 1
+          }
+          "launch alive after 30s (no crash)" | Out-File -Append edreopen.txt
+          Stop-Process -Id $g.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          if (Test-Path $cl) { "----- crash.log -----" | Out-File -Append edreopen.txt; Get-Content $cl | Out-File -Append edreopen.txt }
+          Get-Content edreopen.txt
       - name: Publish
         if: always() && steps.persist.conclusion == 'success'
         shell: bash
@@ -141,7 +164,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           files=""
-          for f in docsy2.exe pdfium.dll pdfium-PDFIUM-LICENSE.txt preview.png preview-default.png preview-empty.png preview-split.png preview-info.png preview-tools.png preview-textbar.png preview-shapebar.png preview-hlbar.png preview-ask.png preview-split2.png preview-tabs.png preview-web.png preview-save.png preview-reopen.png saved.pdf preview-big.png preview-big-reopen.png saved-big.pdf preview-locked.png build.log shot.log sample.pdf extlog.txt exttest-ubolite.txt exttest-tampermonkey.txt extcheck.txt extcheck-mv2.txt persist-w.txt persist-r.txt; do if [ -s "$f" ]; then files="$files $f"; fi; done
+          for f in docsy2.exe pdfium.dll pdfium-PDFIUM-LICENSE.txt preview.png preview-default.png preview-empty.png preview-split.png preview-info.png preview-tools.png preview-textbar.png preview-shapebar.png preview-hlbar.png preview-ask.png preview-split2.png preview-tabs.png preview-web.png preview-save.png preview-reopen.png saved.pdf preview-big.png preview-big-reopen.png saved-big.pdf preview-locked.png build.log shot.log sample.pdf extlog.txt exttest-ubolite.txt exttest-tampermonkey.txt extcheck.txt extcheck-mv2.txt persist-w.txt persist-r.txt edreopen.txt; do if [ -s "$f" ]; then files="$files $f"; fi; done
           set +e
           gh release create "build-$GITHUB_RUN_NUMBER" $files --target "$GITHUB_SHA" --latest --title "Docsy2 build $GITHUB_RUN_NUMBER" --notes "Portable exe. The PDF reader renders through PDFium (Chrome's engine), and the renderer's dll is embedded inside the exe - extracted to %LocalAppData%\\docsy2\\ on first use, no extra file to download. The loose pdfium.dll still ships: a copy placed beside the exe overrides the embedded one. The editor is Word: the Word button opens the AI docs engine (served from etb190.github.io/word) inside the app's own window, with its fixed NVIDIA AI backend relayed by the built-in loopback bridge (ports 8791-8799) - the AI chat works with nothing to configure. Every store remembers: window stand, the summarizer card (spot, size, digest, settings per document and per web page), the reader and browser tab decks, bookmarks, the AI sidechat history - persisted under %LocalAppData%\\Docsy2, and the CI persistence self-test (persist-r.txt) proves the store round-trips a process boundary on a real machine." > release.log 2>&1
           echo "release exit: $?" >> release.log

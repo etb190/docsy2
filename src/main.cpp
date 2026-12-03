@@ -120,6 +120,40 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
             LocalFree(pargv);
             return writer ? WxPersistTestWrite(pout) : WxPersistTestRead(pout);
         }
+        // --edseed [tabs=<path>]: plants the exact state a close-with-Word-last
+        // leaves - the editor view on stage, Word's deck holding two tabs with
+        // their zooms, the reader's strip carrying one document, the AI panel
+        // open - through the store's own road (AiSetSetting flushes to disk
+        // every call), then exits before any window exists. A plain relaunch
+        // afterwards walks the user's own reopen road; CI chains exactly that
+        // and a death there lands in crash.log with the faulting frame.
+        if (pmode && !lstrcmpW(pmode, L"--edseed")) {
+            std::wstring tabs;
+            for (int a = 2; a < pargc; a++) if (wcsncmp(pargv[a], L"tabs=", 5) == 0) tabs = pargv[a] + 5;
+            LocalFree(pargv);
+            AiSetSetting("app.view", "editor");
+            AiSetSetting("word.deck", "5 1.0\n6 1.25\n");
+            AiSetSetting("word.act", "0");
+            AiSetSetting("word.nextid", "6");
+            AiSetSetting("app.aion", "1");
+            AiSetSetting("app.notes", "0");
+            AiSetSetting("app.sideon", "1");
+            AiSetSetting("app.webside", "0");
+            AiSetSetting("app.split", "0");
+            AiSetSetting("app.focusB", "0");
+            if (!tabs.empty()) {
+                AiSetSetting("app.tabsA", WxU(tabs) + "\n");
+                AiSetSetting("app.actA", "0");
+                AiSetSetting("app.doc", WxU(tabs));
+            } else {
+                AiSetSetting("app.tabsA", "");
+                AiSetSetting("app.actA", "-1");
+                AiSetSetting("app.doc", "");
+            }
+            AiSetSetting("app.tabsB", "");
+            AiSetSetting("app.actB", "-1");
+            return 0;
+        }
         if (pargv) LocalFree(pargv);
     }
     winrt::init_apartment(winrt::apartment_type::single_threaded);
