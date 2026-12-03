@@ -97,18 +97,99 @@ static void EditorStatusHoldInfo() {
 static void EditorNotifyFull() {
 }
 
-// The rail's card rides the page now: the card photographs the LIVE webview
-// itself - CapturePreview of the Word surface, whatever the document shows -
-// so the rail reads as one app, not a stub. EditorToggle, ToggleSide and
-// ToggleFull all land here.
+// The rail's card rides the page now: the card photographs the LIVE webview,
+// but only the document page, never the screen around it. CapturePreview grabs
+// the whole Word surface - ribbon, canvas, panels - so the host first asks the
+// page where the paper sits (EdPageRectJs: the most visible page's band) and
+// crops the capture down to that rect, its pixel scale calibrated against the
+// viewport size the page itself reports. The rail reads as a page thumb, the
+// same card the reader draws for a PDF page; before Word's app has loaded
+// (start card, error card) no paper exists and the capture stays whole.
+// EditorToggle, ToggleSide and ToggleFull all land here.
 static HBITMAP g_edThumbBmp = nullptr;
 static int g_edThumbW = 0, g_edThumbH = 0;
 static bool g_edCapturing = false;
+static int g_edCropX = 0, g_edCropY = 0, g_edCropW = 0, g_edCropH = 0;
+static int g_edCropVw = 0, g_edCropVh = 0;
+static bool g_edCropOk = false;
+
+static void EditorRailCapture();   // the script's answer lands here
+
+// Where is the page? The page itself answers. The .page-wrap IS the paper
+// width on screen; every .page-gap (carries excluded) is the seam between two
+// papers, so the gap's center line splits one page from the next - no zoom
+// math, the rects are already where the screen shows them. The probe lists
+// each page's band and hands back the one most visible in the viewport, the
+// same card the reader draws for a PDF page.
+static const wchar_t* const EdPageRectJs =
+    L"(function(){try{"
+    L"var d=document,vw=d.documentElement.clientWidth,vh=d.documentElement.clientHeight;"
+    L"var wrap=d.querySelector('.page-wrap');"
+    L"if(!wrap)return JSON.stringify({ok:false});"
+    L"var wr=wrap.getBoundingClientRect();"
+    L"if(wr.width<8||wr.height<8)return JSON.stringify({ok:false});"
+    L"var bounds=[wr.top];"
+    L"var gs=wrap.querySelectorAll('.page-gap:not(.page-gap-carry)');"
+    L"for(var i=0;i<gs.length;i++){var r=gs[i].getBoundingClientRect();"
+    L"if(r.height>0&&r.top>wr.top&&r.bottom<wr.bottom)bounds.push((r.top+r.bottom)/2);}"
+    L"bounds.push(wr.bottom);"
+    L"var pick=-1,bestA=0;"
+    L"for(var i=0;i+1<bounds.length;i++){"
+    L"var t=Math.max(bounds[i],0),b=Math.min(bounds[i+1],vh);"
+    L"if(b-t>bestA){bestA=b-t;pick=i;}}"
+    L"if(pick<0)return JSON.stringify({ok:false});"
+    L"var y0=Math.max(bounds[pick],0),y1=Math.min(bounds[pick+1],vh);"
+    L"if(y1-y0<8)return JSON.stringify({ok:false});"
+    L"return JSON.stringify({ok:true,x:wr.left,y:y0,w:wr.width,h:y1-y0,vw:vw,vh:vh});"
+    L"}catch(e){return JSON.stringify({ok:false});}})()";
 
 static void EditorRailSync() {
     if (!g_edWeb || g_edCapturing) return;
     if (!(g_editOn && g_edSide && !g.full)) return;
     g_edCapturing = true;
+    g_edCropOk = false;
+    g_edWeb->ExecuteScript(EdPageRectJs,
+        Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [](HRESULT hr, LPCWSTR result) -> HRESULT {
+                if (SUCCEEDED(hr) && result) {
+                    crxk::J j;
+                    std::string outer = WxU(result);
+                    // the engine hands the script's own string back JSON-quoted:
+                    // both the double-encoded and the direct shape are accepted
+                    crxk::J inner;
+                    if (crxk::JParse(outer, j) && j.t == 's') {
+                        if (crxk::JParse(j.s, inner) && inner.t == 'o') j = inner;
+                    } else if (crxk::JParse(outer, j) && j.t == 'o') {}
+                    if (j.t == 'o') {
+                        const crxk::J* ok = j.get("ok");
+                        const crxk::J* x = j.get("x");
+                        const crxk::J* y = j.get("y");
+                        const crxk::J* w = j.get("w");
+                        const crxk::J* h = j.get("h");
+                        const crxk::J* vw = j.get("vw");
+                        const crxk::J* vh = j.get("vh");
+                        if (ok && ok->t == 'b' && ok->b &&
+                            x && y && w && h && vw && vh &&
+                            x->t == 'd' && y->t == 'd' && w->t == 'd' && h->t == 'd' &&
+                            vw->t == 'd' && vh->t == 'd' &&
+                            w->d >= 8 && h->d >= 8 && vw->d > 0 && vh->d > 0) {
+                            g_edCropX = (int)(x->d + 0.5);
+                            g_edCropY = (int)(y->d + 0.5);
+                            g_edCropW = (int)(w->d + 0.5);
+                            g_edCropH = (int)(h->d + 0.5);
+                            g_edCropVw = (int)(vw->d + 0.5);
+                            g_edCropVh = (int)(vh->d + 0.5);
+                            g_edCropOk = true;
+                        }
+                    }
+                }
+                EditorRailCapture();
+                return S_OK;
+            }).Get());
+}
+
+static void EditorRailCapture() {
+    if (!g_edWeb) { g_edCapturing = false; return; }
     wrl::ComPtr<IStream> stream;
     if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || !stream) {
         g_edCapturing = false;
@@ -122,13 +203,42 @@ static void EditorRailSync() {
                     LARGE_INTEGER zero{}; stream->Seek(zero, STREAM_SEEK_SET, nullptr);
                     Gdiplus::Bitmap bmp(stream.Get());
                     if (bmp.GetLastStatus() == Gdiplus::Ok) {
+                        int bw = (int)bmp.GetWidth(), bh = (int)bmp.GetHeight();
+                        int cx = 0, cy = 0, cw = bw, ch = bh;
+                        if (g_edCropOk && bw > 0 && bh > 0 && g_edCropVw > 0 && g_edCropVh > 0) {
+                            // Calibrate against the capture itself: the rect came
+                            // back in CSS pixels, the capture is that viewport at
+                            // whatever DPI/zoom the webview renders
+                            double sx = (double)bw / (double)g_edCropVw;
+                            double sy = (double)bh / (double)g_edCropVh;
+                            cx = (int)(g_edCropX * sx + 0.5);
+                            cy = (int)(g_edCropY * sy + 0.5);
+                            cw = (int)(g_edCropW * sx + 0.5);
+                            ch = (int)(g_edCropH * sy + 0.5);
+                            if (cx < 0) cx = 0;
+                            if (cy < 0) cy = 0;
+                            if (cx + cw > bw) cw = bw - cx;
+                            if (cy + ch > bh) ch = bh - cy;
+                            if (cw < 4 || ch < 4) { cx = 0; cy = 0; cw = bw; ch = bh; }
+                        }
                         HBITMAP hbm = nullptr;
-                        bmp.GetHBITMAP(Gdiplus::Color(255, 255, 255, 255), &hbm);
+                        if (cw > 0 && ch > 0 && (cw != bw || ch != bh || cx != 0 || cy != 0)) {
+                            // the crop: the page alone, lifted off the surface
+                            Gdiplus::Bitmap crop(cw, ch);
+                            Gdiplus::Graphics gx(&crop);
+                            gx.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+                            gx.DrawImage(&bmp, Gdiplus::Rect(0, 0, cw, ch),
+                                         cx, cy, cw, ch, Gdiplus::UnitPixel);
+                            if (crop.GetLastStatus() == Gdiplus::Ok)
+                                crop.GetHBITMAP(Gdiplus::Color(255, 255, 255, 255), &hbm);
+                        } else {
+                            bmp.GetHBITMAP(Gdiplus::Color(255, 255, 255, 255), &hbm);
+                        }
                         if (hbm) {
                             if (g_edThumbBmp) DeleteObject(g_edThumbBmp);
                             g_edThumbBmp = hbm;
-                            g_edThumbW = (int)bmp.GetWidth();
-                            g_edThumbH = (int)bmp.GetHeight();
+                            g_edThumbW = cw;
+                            g_edThumbH = ch;
                             if (g.side) InvalidateRect(g.side, nullptr, FALSE);
                         }
                     }
@@ -143,10 +253,11 @@ static void EditorRefocus() {
     }
 }
 
-// The sidebar's card: Word's own surface, photographed by EditorRailSync's
-// CapturePreview (the page no longer rasterizes its own thumbnails - the old
-// Quill page's 'thumbs' road is gone with it). Before the first capture lands
-// the card reads as a fresh page - which is exactly what a new Word document is.
+// The sidebar's card: the document page, lifted out of the live webview by
+// EditorRailSync's script probe + CapturePreview crop (the page no longer
+// rasterizes its own thumbnails - the old Quill page's 'thumbs' road is gone
+// with it). Before the first capture lands the card reads as a fresh page -
+// which is exactly what a new Word document is.
 static void EditorSideDraw(HDC dc, int w, int h) {
     RECT r{ 0, 0, w, h };
     FillRect(dc, &r, GrainBrush(1)); // the shared dark chrome
