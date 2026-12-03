@@ -73,23 +73,15 @@ static std::string AiClipUtf8(const std::string& s, size_t maxBytes) {
     return s.substr(0, n);
 }
 
-// ---- the paths: %LocalAppData%\docsy\AI\ ----
+// ---- the paths: %LocalAppData%\Docsy2\AI\ ----
+// WxAppDataDir builds the home (and every level under it) - the fork's own
+// literal here had mangled into a RELATIVE "docsy2AI" that chased the launch's
+// working directory, and every restart from another folder met an empty store:
+// settings.json, the chat history and the prompt deck were strangers again.
 static std::wstring AiRootDir() {
     static std::wstring root;
     if (root.empty()) {
-        PWSTR la = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) {
-            root = std::wstring(la) + L"\docsy2\AI";
-            CoTaskMemFree(la);
-        }
-        // CreateDirectoryW makes ONE level: on a machine without
-        // %LocalAppData%\docsy yet, the one-shot create of docsy\AI failed,
-        // every save failed silently with it, and every session re-embedded.
-        // Walk the chain; "already exists" is success too.
-        size_t ds = root.rfind(L"\\docsy");
-        if (ds != std::wstring::npos)
-            CreateDirectoryW(root.substr(0, ds + 6).c_str(), nullptr);
-        CreateDirectoryW(root.c_str(), nullptr);
+        root = WxAppDataDir(L"AI");
         CreateDirectoryW((root + L"\\index").c_str(), nullptr);
     }
     return root;

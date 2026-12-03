@@ -141,6 +141,38 @@ using winrt::Windows::Storage::StorageFile;
 using winrt::Windows::Storage::Streams::InMemoryRandomAccessStream;
 using winrt::Windows::Storage::Streams::DataWriter;
 
+// ---- the app's own data home: %LocalAppData%\Docsy2\ ----
+// ONE builder for every persistent path (settings.json, the chat history, the
+// bookmarks, the reading history, the WebView2 profile, the extensions, the
+// crash log). The fork had written these with SINGLE backslashes in the wide
+// literals - and backslash-D, backslash-W, backslash-d, backslash-A are not
+// escapes a C++ compiler keeps: each backslash silently dropped, so every path
+// became a RELATIVE one ("Docsy2bookmarks.txt", "docsy2AI", "Docsy2WebView2")
+// that landed in whatever directory the launch happened to start in - the exe
+// folder on a double-click, the PDF's folder on an "Open with", System32 under
+// an elevated shell. Every launch from somewhere else met an empty store: the
+// window forgot its stand, the bookmarks vanished, the summarizer's card
+// forgot its spot and its digest, and the sidechat's history was strangers
+// again. Every path rides this builder now, so the whole store is exactly one
+// folder, wherever the exe starts from.
+static std::wstring WxAppDataDir(const wchar_t* sub = nullptr) {
+    std::wstring r;
+    PWSTR la = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) {
+        r = std::wstring(la) + L"\\Docsy2";
+        CoTaskMemFree(la);
+    } else {
+        r = L".\\Docsy2";                    // no LocalAppData: beside the exe, still stable
+    }
+    CreateDirectoryW(r.c_str(), nullptr);    // "already exists" is success too
+    if (sub && *sub) {
+        r += L"\\";
+        r += sub;
+        CreateDirectoryW(r.c_str(), nullptr);
+    }
+    return r;
+}
+
 struct Ent { HBITMAP b; int w, h; int rot = 0; unsigned long long t; };   // rot: the Transform
                                            // quarter-turns + flip bits baked in
 

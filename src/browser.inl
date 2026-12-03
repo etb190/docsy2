@@ -1864,10 +1864,14 @@ static void WebEnsureEnv() {
     if (!g_webAvail) { g_webFail = true; WebRepaintChrome(); if (g.view) InvalidateRect(g.view, nullptr, FALSE); return; }
     WxLogOtherDocsy();                 // a second docsy.exe may have built this profile's engine
     WxLogPolicies();                   // Extension*/Experiment* policies refuse installs machine-wide
-    PWSTR la = nullptr;
-    SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la);
-    std::wstring udf = (la ? std::wstring(la) : std::wstring(L".")) + L"\Docsy2\WebView2";
-    if (la) CoTaskMemFree(la);
+    std::wstring udf = WxAppDataDir(L"WebView2");   // the profile's home - absolute, one folder,
+                                                    // wherever this launch started from (the fork's
+                                                    // literal here mangled into a RELATIVE
+                                                    // "Docsy2WebView2" that chased the working
+                                                    // directory: cookies and site data scattered
+                                                    // across every folder a launch began in, and
+                                                    // each new CWD wiped the profile for the
+                                                    // first-run marker it could not find)
     g_wvEnv = nullptr;
     auto envOpts = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();   // extensions on
     bool extOn = false;                                     // did the switch actually land?

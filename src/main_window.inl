@@ -275,6 +275,8 @@ static bool NudgeSel(WPARAM wp, bool shift) {
 // checkpoint lands per page as each write finishes.
 static bool g_svFail = false;      // a save failed since the quit's wait began
 static bool g_svQuitting = false;  // the quit's wait is pumping - further closes ignore
+static int g_nudgeShot = 0;        // the activation focus ladder's rung counter: 4 rungs
+                                   // after every activation while Word owns the stage
 static void SvDrain() {
     std::vector<SvSnap> done;
     { std::lock_guard<std::mutex> lk(g_svM); done.swap(g_svDone); }
@@ -415,11 +417,21 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // chrome (toolbar, tab band, footer) runs with focus already ours and
         // never lands here, and the click's own focus target wins after.
         if (LOWORD(wp) != WA_INACTIVE && g_editOn && !GetFocus()) EditorRefocus();
-        // the delayed nudge: even when the activation hands the keyboard
-        // straight to the webview child (the road above never fires), the
-        // page's editor element takes the focus again a beat later - typing
-        // resumes at the caret the user left, whatever path the focus took
-        if (LOWORD(wp) != WA_INACTIVE && g_editOn) SetTimer(g.main, 4741, 120, nullptr);
+        // the activation's focus LADDER: one nudge at a fixed beat kept losing
+        // races - the OS re-focuses the webview's own Chrome window AFTER our
+        // MoveFocus lands (and that hand-back can park the page's focus on
+        // body), a webview that hid mid-activation refuses the first call, a
+        // slow foreground transition swallows the early ones. The ladder walks
+        // 120/300/600/1000ms after the window came active, each rung pointing
+        // the webview AND the page's editor element at the keyboard again;
+        // every rung is a no-op once the caret truly stands. Typing starts
+        // with no click, however the activation actually landed.
+        if (LOWORD(wp) != WA_INACTIVE && g_editOn) {
+            g_nudgeShot = 0;
+            SetTimer(g.main, 4741, 120, nullptr);
+        } else if (LOWORD(wp) == WA_INACTIVE) {
+            KillTimer(g.main, 4741);   // tabbing away mid-ladder: the rungs stop
+        }
         break;
     case WM_NCCALCSIZE: {
         // KillerPDF's frame: keep the real OS side and bottom borders, give the
@@ -739,11 +751,14 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_TIMER:
         if (wp == 3) { InvalidateCap(h); return 0; }   // hovered-button keepalive repaint
-        if (wp == 4741) {                              // the activation's focus nudge:
-            KillTimer(h, 4741);                        // one shot, 120ms after the window
-            if (g_editOn) {                            // came active - the webview and
-                EditorRefocus();                       // the page's editor element both
-                EdFocusFrontPage();                    // take the keyboard back
+        if (wp == 4741) {                              // the activation's focus LADDER: one rung
+            KillTimer(h, 4741);                        // per beat, 120/300/600/1000ms after the
+            if (g_editOn && g_nudgeShot < 4) {         // window came active - the webview and
+                static const int kNudge[4] = { 300, 600, 1000, 1000 };   // the page's editor element
+                int rung = g_nudgeShot++;              // both take the keyboard back; every rung
+                EditorRefocus();                       // is a no-op once the caret truly stands,
+                EdFocusFrontPage();                    // so the ladder can only help, never steal
+                SetTimer(h, 4741, kNudge[rung], nullptr);
             }
             return 0;
         }

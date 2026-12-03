@@ -110,11 +110,24 @@ static std::wstring BmWide(const std::string& s) {         // the file is UTF-8,
 // ---- storage ------------------------------------------------------------
 
 static std::wstring BmFilePath() {
-    PWSTR la = nullptr;
-    SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la);
-    std::wstring r = (la ? std::wstring(la) : std::wstring(L".")) + L"\Docsy2\bookmarks.txt";
-    if (la) CoTaskMemFree(la);
-    return r;
+    // the list's home is %LocalAppData%\Docsy2\bookmarks.txt - the fork's own
+    // literal had mangled into a RELATIVE "Docsy2bookmarks.txt" that landed in
+    // whatever directory the launch started from, so every new launch folder
+    // met an empty bar. The original docsy's list imports once, so the reader
+    // who comes over finds the bookmarks already standing.
+    std::wstring p = WxAppDataDir() + L"\\bookmarks.txt";
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fa) &&
+        (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+        return p;                                 // our own list exists - it wins
+    PWSTR la = nullptr;                           // the one-time import: docsy's list,
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) {
+        std::wstring old = std::wstring(la) + L"\\Docsy\\bookmarks.txt";
+        CoTaskMemFree(la);
+        if (CopyFileW(old.c_str(), (p + L".tmp").c_str(), FALSE))   // the import copies to a temp first:
+            MoveFileExW((p + L".tmp").c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING);   // one move, atomic
+    }
+    return p;
 }
 static void BmSave() {
     std::string txt = "docsy-bookmarks 1\n";
@@ -230,11 +243,7 @@ static void BmUpsert(unsigned long long id, const std::wstring& url, const std::
 static std::unordered_map<std::wstring, Gdiplus::Bitmap*> g_favCache;
 
 static std::wstring BmFavDir() {
-    PWSTR la = nullptr;
-    SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la);
-    std::wstring r = (la ? std::wstring(la) : std::wstring(L".")) + L"\Docsy2\Favicons";
-    if (la) CoTaskMemFree(la);
-    return r;
+    return WxAppDataDir(L"Favicons");            // the cache's own folder, created on the spot
 }
 static std::wstring BmFavPath(const std::wstring& host) {
     unsigned char h[32];

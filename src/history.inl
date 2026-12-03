@@ -19,11 +19,23 @@ static bool g_histLoaded = false;
 static unsigned long long g_histNextId = 1;
 
 static std::wstring HistFilePath() {
+    // %LocalAppData%\Docsy2\history.txt - the fork had kept riding the original
+    // docsy's own folder; the reader's past lives in the app's own home now.
+    // The first run imports the old file, so the history the user built in
+    // docsy is standing here when they arrive.
+    std::wstring p = WxAppDataDir() + L"\\history.txt";
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fa) &&
+        (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+        return p;                                 // our own list exists - it wins
     PWSTR la = nullptr;
-    SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la);
-    std::wstring r = (la ? std::wstring(la) : std::wstring(L".")) + L"\\Docsy\\history.txt";
-    if (la) CoTaskMemFree(la);
-    return r;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) {
+        std::wstring old = std::wstring(la) + L"\\Docsy\\history.txt";
+        CoTaskMemFree(la);
+        if (CopyFileW(old.c_str(), (p + L".tmp").c_str(), FALSE))
+            MoveFileExW((p + L".tmp").c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+    return p;
 }
 
 static void HistSave() {

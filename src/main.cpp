@@ -47,16 +47,10 @@ void StartWordBridge();
 // a user's "it crashes" report carries the faulting frame instead of a guess.
 // Stack-buffer + WriteFile only: the heap may be the thing that is broken.
 static void CrashLogWrite(const char* kind, void* addr, unsigned long code) {
-    wchar_t root[MAX_PATH];
-    DWORD rl = GetEnvironmentVariableW(L"LOCALAPPDATA", root, MAX_PATH);
-    if (!rl || rl >= MAX_PATH - 40) return;
-    wchar_t dir[MAX_PATH];
-    lstrcpyW(dir, root); lstrcatW(dir, L"\\docsy\\AI");
-    CreateDirectoryW(root, nullptr);
-    CreateDirectoryW((std::wstring(root) + L"\\docsy").c_str(), nullptr);
-    CreateDirectoryW(dir, nullptr);
+    std::wstring root = WxAppDataDir(L"AI");   // the app's own home - the crash record lives
+                                               // beside the settings it may be needed to explain
     wchar_t path[MAX_PATH];
-    lstrcpyW(path, dir); lstrcatW(path, L"\\crash.log");
+    lstrcpyW(path, root.c_str()); lstrcatW(path, L"\\crash.log");
     char lines[4096];
     int n = 0;
     auto put = [&](const char* fmt, ...) {

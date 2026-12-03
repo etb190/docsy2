@@ -41,12 +41,9 @@ static void WxTestFinish(int code) {
     g_xt.exitCode = code;
     {   wchar_t n[64]; swprintf_s(n, L"exit code: %d\r\n", code); g_xt.report += n; }
     std::string raw;                                    // the fetch/download steps speak
-    PWSTR la = nullptr;                                 // only in webext.log: the tail rides along
-    SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la);
-    if (la) {
-        WxReadFile((std::wstring(la) + L"\Docsy2\webext.log"), raw);
-        std::wstring p = g_xt.outPath.empty() ? (std::wstring(la) + L"\Docsy2\exttest.txt") : g_xt.outPath;
-        CoTaskMemFree(la);
+    {                                                   // only in webext.log: the tail rides along
+        WxReadFile(WxAppDataDir() + L"\\webext.log", raw);
+        std::wstring p = g_xt.outPath.empty() ? (WxAppDataDir() + L"\\exttest.txt") : g_xt.outPath;
         if (raw.size() > 1) {
             size_t n = raw.size() / 2, from = n > 5000 ? n - 5000 : 0;    // UTF-16LE tail
             g_xt.report += L"\r\n---- webext.log (tail) ----\r\n";
@@ -176,9 +173,7 @@ static int WxExtTestMain(const std::wstring& spec, const std::wstring& out) {
     WxTestRep(L"runtime: %s", g_webVer.empty() ? L"(none - the WebView2 runtime is missing)" : g_webVer.c_str());
     if (g_webVer.empty()) { WxTestFinish(1); }
     else {
-        PWSTR la = nullptr; SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la);
-        std::wstring udf = (la ? std::wstring(la) : std::wstring(L".")) + L"\Docsy2\WebView2";
-        if (la) CoTaskMemFree(la);
+        std::wstring udf = WxAppDataDir(L"WebView2");   // the same home the app itself uses
         WxTestRep(L"user data folder: %s", udf.c_str());
         auto envOpts = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
         bool extOn = false;

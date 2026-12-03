@@ -67,12 +67,8 @@ static std::string WxU(const std::wstring& w) {
     return s;
 }
 static std::wstring WxRoot() {
-    PWSTR la = nullptr;
-    SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la);
-    std::wstring r = (la ? std::wstring(la) : std::wstring(L".")) + L"\Docsy2\Extensions";
-    if (la) CoTaskMemFree(la);
-    return r;
-}
+    return WxAppDataDir(L"Extensions");          // the unpacked packages' home - absolute,
+}                                                // one folder, wherever the launch began
 static void WxMkdirs(const std::wstring& p) {
     for (size_t i = 3; i <= p.size(); i++)
         if (i == p.size() || p[i] == L'\\') CreateDirectoryW(p.substr(0, i).c_str(), nullptr);
@@ -110,12 +106,9 @@ static void WxLogf(const wchar_t* fmt, ...) {
     wchar_t line[760];
     _snwprintf_s(line, _TRUNCATE, L"[%02u-%02u %02u:%02u:%02u.%03u] %s\r\n",
                  st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, msg);
-    PWSTR la = nullptr;
-    SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la);
-    std::wstring p = (la ? std::wstring(la) : std::wstring(L".")) + L"\Docsy2\webext.log";
-    if (la) CoTaskMemFree(la);
-    HANDLE h = CreateFileW(p.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    std::wstring p = WxAppDataDir() + L"\\webext.log";   // the home is built (and created) here too:
+    HANDLE h = CreateFileW(p.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,   // an early log
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);              // never dies on a missing folder
     if (h == INVALID_HANDLE_VALUE) { dead = true; return; }
     DWORD wrote = 0;
     WriteFile(h, line, (DWORD)(wcslen(line) * sizeof(wchar_t)), &wrote, nullptr);
@@ -800,6 +793,37 @@ static void WxAdoptLive(const std::wstring& dir, const std::wstring& id) {
 static void WxLoadDisk() {
     if (!g_wx.empty()) return;
     std::wstring root = WxRoot();
+    // the one-time import: the original docsy's unpacked packages move into
+    // this app's own home, so the extensions the reader installed over there
+    // ride the fork from its first launch (the engine re-adds each folder at
+    // startup; the profile's own registration is theirs to rebuild)
+    WIN32_FIND_DATAW fe;
+    HANDLE he = FindFirstFileW((root + L"\\*").c_str(), &fe);
+    if (he != INVALID_HANDLE_VALUE) FindClose(he);   // any entry at all means the home is live
+    else {
+        PWSTR la = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) {
+            std::wstring old = std::wstring(la) + L"\\Docsy\\Extensions";
+            CoTaskMemFree(la);
+            WIN32_FIND_DATAW fo;
+            HANDLE ho = FindFirstFileW((old + L"\\*").c_str(), &fo);
+            if (ho != INVALID_HANDLE_VALUE) {
+                FindClose(ho);
+                SHFILEOPSTRUCTW op{};
+                op.hwnd = nullptr;
+                op.wFunc = FO_COPY;
+                std::wstring from = old + L"\\*";                        // the folder's CONTENTS: the
+                from.resize(from.size() + 2);                           // destination exists, so a bare
+                std::wstring to = root;                                 // folder copy would nest - each
+                to.resize(to.size() + 2);                               // package lands in root itself
+                op.pFrom = from.c_str();
+                op.pTo = to.c_str();
+                op.fFlags = FOF_NO_UI | FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI;
+                SHFileOperationW(&op);
+                WxLogf(L"import: docsy's extension packages moved into Docsy2's home");
+            }
+        }
+    }
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((root + L"\\*").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
@@ -1116,7 +1140,7 @@ static void CALLBACK WxEngineRestartTimer(HWND, UINT, UINT_PTR id, DWORD) {
     {   PWSTR la = nullptr;                // the GPU shader caches go too: a poisoned GPUCache or
         SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la);   // DawnCache is the classic
         if (la) {                          // every-frame-fails-on-this-machine cause, and caches
-            std::wstring base = std::wstring(la) + L"\\Docsy\\WebView2";   // regenerate on the spot
+            std::wstring base = std::wstring(la) + L"\\Docsy2\\WebView2";   // regenerate on the spot
             CoTaskMemFree(la);
             for (const wchar_t* d : { L"\\GPUCache", L"\\DawnCache", L"\\DawnGraphiteCache", L"\\DawnWebGPUCache",
                                       L"\\GrShaderCache", L"\\ShaderCache", L"\\Default\\GPUCache",
@@ -1620,8 +1644,7 @@ static void WxCopyDiag() {
              (e.ext ? L"" : L"  NOT LOADED") + L"\r\n";
     r += L"\r\n---- webext.log (tail) ----\r\n";
     std::string raw;
-    {   PWSTR la = nullptr; SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la);
-        if (la) { WxReadFile((std::wstring(la) + L"\Docsy2\webext.log"), raw); CoTaskMemFree(la); } }
+    WxReadFile(WxAppDataDir() + L"\\webext.log", raw);   // the same folder the log wrote to
     if (raw.size() > 1) {
         size_t n = raw.size() / 2, from = n > 4000 ? n - 4000 : 0;   // UTF-16LE, tail only
         for (size_t i = from; i < n; i++)
