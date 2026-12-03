@@ -1,0 +1,5 @@
+# build artifacts (the workflow rebuilds everything)
+wv2/
+pdfium/
+*.obj
+dist/

@@ -1,0 +1,1030 @@
+// ---------------- docsy AI: the panel, the chat VM and the workers ----------------
+// The 380px overlay (Avalanche's AiChatOverlay) hosting ai_page.html, the
+// per-context chat state machine (AiChatViewModel's context handling, send
+// flow, streaming, citation resolution, history persistence) and the index /
+// semantic / notes / summary workers. The network rides std::threads; the UI
+// learns through a hidden message window's WM_APP pump, so the WebView2 and
+// the GDI stay on the one thread they were born on.
+#pragma once
+
+// forward decls the earlier modules already call
+static void AiChatToggle();
+static void AiOverlayLayout(bool early);   // the default rides common.h's prototype
+static void AiPaintPage(HDC dc, const DocState& D, int page, int px, int py);
+static void AiModeChanged();          // browser/editor/reader flips rebind the context
+static void AiPanelMessage(const wchar_t* json);   // defined in ai_ui2.inl
+static void AiHandleEvent(AiEv* e);                // defined in ai_ui3.inl
+static void AiIndexKickoff(const std::wstring& path);   // defined in ai_ui2.inl
+
+// ---- the panel ----
+static wrl::ComPtr<ICoreWebView2Controller> g_aiCtr;
+static wrl::ComPtr<ICoreWebView2> g_aiWeb;
+static bool g_aiBuilding = false, g_aiReady = false;
+// g_aiOn lives in common.h: the layout reads it to reserve the strip
+
+// ---- the per-context state (AiChatViewModel's world, one map) ----
+struct AiCtxState {
+    std::string key;                     // doc_ / wt_ / ed_ session key
+    int mode = 0;                        // 0 doc, 1 web, 2 editor
+    std::wstring title;                  // ContextTitle
+    std::wstring pathOrRef;              // book path / page URL / editor title
+    std::vector<AiChatMsg> msgs;         // the live transcript (no error/loading rows)
+    std::string convId;
+    std::string pendingInput;            // queued behind the index build
+    bool loadingBubble = false;          // the thinking box is on screen
+    std::string streamingRaw;            // the reply's raw accumulation
+    std::atomic<bool> cancel{ false };
+    bool inflight = false;
+    unsigned long long gen = 0;
+    // web sidechat
+    std::string pageTitle, pageUrl;
+};
+static std::map<std::string, AiCtxState> g_aiCtx;
+static std::string g_aiCurKey;
+static std::mutex g_aiMtx;               // guards the ctx map's structural edits
+
+// ---- the document index lives here (one active book) ----
+static AiDocIndex g_aiIndex;
+static std::mutex g_aiIdxMtx;            // guards the index's STRUCTURE (reset,
+                                         // replace, chunks-move, vector merge):
+                                         // the reply thread reads the whole
+                                         // index while the UI thread rebuilds
+                                         // it - the unguarded reads were a
+                                         // use-after-free class that fired
+                                         // exactly while a reply was in flight
+                                         // and the build's end landed
+static bool g_aiIndexReady = false;
+static bool g_aiIndexing = false;
+static int g_aiIdxPage = 0;
+static int g_aiIdxEmpty = 0;             // pages that contributed zero words this build
+static std::string g_aiIdxKey;
+static std::wstring g_aiIdxPath;
+static AiChunker* g_aiIdxChunk = nullptr;
+static std::wstring g_aiSemStatus;       // the current doc's semantic line
+static bool g_aiSemActive = false, g_aiSemReadyFlag = false;
+static std::atomic<bool> g_aiSemCancel{ false };
+static std::atomic<bool> g_aiSemRestart{ false };   // the second press during a drain
+                                                    // pre-books the rebuild - the pump
+                                                    // starts it when the pass lands
+static bool g_aiSemWant = false;         // a beaker press DURING the chunk build
+                                         // pre-books the pass: the landing starts it
+static std::thread g_aiSemThread;
+static std::set<std::string> g_aiSemRequested;
+static std::string g_aiSemProbeKey;      // model|url the warm-up call already woke
+                                         // this session - a rebuild that follows a
+                                         // fresh wake skips the 10-second probe
+
+// the reply thread
+static std::thread g_aiReplyThread;
+static unsigned long long g_aiReplyGen = 0;
+
+// the notes / range extraction pump
+static std::thread g_aiNotesThread;
+static std::atomic<bool> g_aiNotesCancel{ false };
+static bool g_aiNotesBusy = false;
+static std::vector<AiNoteCard> g_aiNotesCards;
+static std::wstring g_aiNotesDocPath;
+
+// the summarizer windows: TWO seats, one per surface. Seat 0 is the reader's
+// document navigator (the open PDF's pages); seat 1 is the browser's web
+// navigator (the live page's own text). Two separate windows with two separate
+// runs: summarizing a web page never folds or overwrites the book's digest,
+// and both can stand open side by side.
+enum { SUM_DOC = 0, SUM_WEB = 1, SUM_SEATS = 2 };
+static bool g_sumShown[SUM_SEATS] = {};   // each seat's fold state - the popup is an
+                                          // overlay of the main frame, not a window
+                                          // of its own, so there is no HWND to ask
+static RECT g_sumRect[SUM_SEATS] = {};    // each seat's card in the frame's CLIENT
+                                          // coords (the overlay moves with the frame;
+                                          // a resize just clamps it back inside)
+static int g_sumDragMode[SUM_SEATS] = {}; // 0 still, 1 move, 2 resize - the low-level
+                                          // hook carries the gesture, the pump applies
+static std::vector<HWND> g_sumPre[SUM_SEATS];   // the frame's children before a seat's
+                                                // build - static, not a stack local: the
+                                                // completion is allowed to land long after
+                                                // the builder returned, and a by-reference
+                                                // capture of a stack vector is how a click
+                                                // turns into a crash (build-245's lesson)
+static HWND g_sumHwnd[SUM_SEATS] = {};    // each overlay's own surface window, caught at
+                                          // controller birth - the frame's later webviews
+                                          // (tabs, the editor) stack ABOVE a sibling born
+                                          // earlier, so the unfold raises the card to the
+                                          // top of the sibling order or the page buries it
+static POINT g_sumDragOff[SUM_SEATS] = {}; // the grab's cursor offset from the card
+static unsigned g_sumDragEdge[SUM_SEATS] = {};  // the grabbed resize edge(s): bit 1 N,
+                                                // 2 S, 4 E, 8 W - the page's rim strip
+                                                // names the edge, the tick moves only
+                                                // those
+static RECT g_sumDragRect[SUM_SEATS] = {}; // the card's rect when the resize began - every
+                                           // edge delta rides the gesture's start, so a
+                                           // mid-drag clamp never compounds into a runaway
+static wrl::ComPtr<ICoreWebView2Controller> g_sumCtr[SUM_SEATS];
+static wrl::ComPtr<ICoreWebView2> g_sumWeb[SUM_SEATS];
+static bool g_sumBuilding[SUM_SEATS] = {}, g_sumReady[SUM_SEATS] = {};
+static int g_sumMode[SUM_SEATS] = { 0, 1 };          // seat 0 doc, seat 1 web - fixed per seat
+static std::wstring g_sumDocPath;
+static int g_sumPageCount = 0, g_sumStart = 1, g_sumRange = 20;
+static unsigned long long g_sumGen[SUM_SEATS] = {};  // per seat: the gen the page's last
+                                                     // accepted start rode - a completion
+                                                     // whose gen differs is stale and only
+                                                     // its display is gen-gated away
+static unsigned long long g_sumRun[SUM_SEATS] = {};  // bumped by every accepted start: the
+                                                     // owner of the busy flag. A superseded
+                                                     // run's dying thread sees its own run
+                                                     // number gone and stands down instead of
+                                                     // un-busying the run that replaced it
+static unsigned long long g_sumWebPending = 0;       // the web seat waiting on its extraction
+static std::string g_sumWebDocId;                    // the web seat's current page key: the
+                                                     // digest settings ride the page's url
+// the web seat's own dropdown ride: the start message's words/lang/genre are
+// parked here for the extraction's landing - the old road dropped them and
+// the thread below ran hardcoded English/1000/nonfiction no matter what the
+// web card's selects said
+static int g_sumWebWords = 1000;
+static std::string g_sumWebLang = "English", g_sumWebGenre = "nonfiction_classic";
+static std::shared_ptr<std::atomic<bool>> g_sumCancel[SUM_SEATS];
+static bool g_sumBusy[SUM_SEATS] = {};
+static std::wstring g_sumOwnerPanePath;  // the pane whose pages the window follows
+// the web seat's gens live in their own numbering, so every completion finds
+// its owner by the gen alone: seat 0 counts from 1, seat 1 from a base far
+// above anything a document run could ever reach
+static const unsigned long long kSumWebGenBase = 1000000000ULL;
+static int SumOwnerOf(unsigned long long gen) {
+    return gen >= kSumWebGenBase ? SUM_WEB : SUM_DOC;
+}
+static unsigned long long g_webAiCb = 0;   // the sidechat's extraction callback
+                                          // token - an opaque id of its own,
+                                          // never a summary run's gen
+
+// editor text (the aitext round trip)
+static std::string g_edAiText;
+static bool g_edAiTextPending = false;
+static std::string g_edAiPendingInput;
+
+// web page text
+static std::string g_webAiText;
+static bool g_webAiTextPending = false;
+static std::string g_webAiPendingInput;
+
+// ---- small pushers (UI thread -> panel) ----
+static void AiPanelPost(const std::wstring& json) {
+    if (g_aiWeb) g_aiWeb->PostWebMessageAsJson(json.c_str());
+}
+static void AiPanelSend(const std::string& utf8json) {
+    AiPanelPost(WxW(utf8json));
+}
+static void AiPanelSend(const std::wstring& json) {          // the already-wide frames
+    AiPanelPost(json);
+}
+static std::string AiStatusJson(const char* cmd) {
+    // the status row block every paint carries
+    std::string j = std::string("{\"cmd\":\"") + cmd + "\",\"indexing\":{\"on\":";
+    j += g_aiIndexing ? "true" : "false";
+    j += ",\"status\":" + WxJsonStr(g_aiIndexing ? std::wstring(L"Preparing document…")
+                                       : (g_aiIndexReady ? std::wstring(L"Ready") : std::wstring()));
+    j += ",\"progress\":" + std::to_string(g_aiIndexing && g_aiIndex.pageCount > 0
+              ? (double)g_aiIdxPage / (double)g_aiIndex.pageCount : (g_aiIndexReady ? 1.0 : 0.0));
+    j += "},\"semantic\":" + WxJsonStr(g_aiSemStatus);
+    j += ",\"semActive\":" + std::string(g_aiSemActive ? "true" : "false");
+    j += ",\"semReady\":" + std::string(g_aiSemReadyFlag ? "true" : "false");
+    // semBuilt: the live seat actually holds a finished embedding deck - the
+    // page's beaker reads it to ask before a rebuild discards the saved index
+    bool semBuilt = false;
+    {
+        std::lock_guard<std::mutex> lk(g_aiIdxMtx);
+        semBuilt = g_aiIndex.semComplete && !g_aiIndex.vectors.empty();
+    }
+    j += ",\"semBuilt\":" + std::string(semBuilt ? "true" : "false");
+    j += "}";
+    return j;
+}
+static std::string AiSettingsJson() {
+    std::string j = "{";
+    j += "\"baseUrl\":" + WxJsonStr(g_aiCfg.baseUrl);
+    j += ",\"apiKey\":" + WxJsonStr(g_aiCfg.apiKey);
+    j += ",\"model\":" + WxJsonStr(g_aiCfg.model);
+    j += ",\"temperature\":" + std::to_string(g_aiCfg.temperature);
+    j += ",\"maxTokens\":" + std::to_string(g_aiCfg.maxTokens);
+    j += ",\"topP\":" + std::to_string(g_aiCfg.topP);
+    j += ",\"reasoningEffort\":" + WxJsonStr(g_aiCfg.reasoningEffort);
+    j += ",\"embeddingModel\":" + WxJsonStr(g_aiCfg.embeddingModel);
+    j += ",\"topK\":" + std::to_string(g_aiCfg.topK);
+    j += ",\"evidenceBudget\":" + std::to_string(g_aiCfg.evidenceBudget);
+    j += ",\"maxHistory\":" + std::to_string(g_aiCfg.maxHistory);
+    j += "}";
+    return j;
+}
+
+// ---- the prompt blocks (the exact dialects the reference speaks) ----
+static std::string AiSidechatSystem(const std::vector<AiRetrieved>& ev) {
+    std::string s = PromptFirstBody("sidechat");
+    s += "\n\nEVIDENCE FORMAT:\n[SOURCE_1] Page 147 (section: ...)\n<text>\n\nRETRIEVED EVIDENCE:\n\n";
+    for (size_t i = 0; i < ev.size(); i++) {
+        char b[64];
+        int pg = ev[i].chunk->pages.empty() ? 0 : ev[i].chunk->pages.front().page + 1;
+        snprintf(b, sizeof b, "[SOURCE_%zu] Page %d", i + 1, pg);
+        s += b;
+        if (!ev[i].chunk->heading.empty())
+            s += " (section: " + ev[i].chunk->heading + ")";
+        s += "\n";
+        s += ev[i].chunk->text;
+        s += "\n\n";
+    }
+    s += "INSTRUCTIONS:\n"
+         "1. Answer based ONLY on the provided sources above.\n"
+         "2. If sources don't contain the answer, say: 'The document does not contain information about this.'\n"
+         // the sidechat rides the prose door (wantJson=false): demanding JSON
+         // here while no grammar enforces it made literal-minded models
+         // (nemotron) either wrap a broken JSON shell the parser must salvage
+         // or drift into prose with NO structured sources at all - and doc
+         // mode's resolver had no marker backfill then, so every inline chip
+         // rendered dead. The contract is prose-first now: markers ARE the
+         // citation record; a model that still wraps JSON parses as before
+         // (AiParseStructured keeps unwrapping it, backward compatible).
+         "3. Write the answer as plain prose (markdown allowed). Do NOT wrap it in JSON.\n"
+         "4. Every claim needs its citation marker: right after that claim, append the supporting source's marker in the exact form [SOURCE_n] using the SOURCE_n IDs above. An answer without [SOURCE_n] markers is an incomplete answer.\n"
+         "5. Use the EXACT SOURCE_n IDs from the evidence (e.g., 'SOURCE_1', 'SOURCE_2'); never invent IDs or page numbers.\n"
+         "6. Distinguish the document's claims from your explanation.\n"
+         "7. CRITICAL CITATION MANDATE - IMMEDIATE INLINE PLACEMENT: every factual claim, date, name, statistic, or finding carries its [SOURCE_n] marker IMMEDIATELY after that clause or sentence; NEVER cluster citations at the end of a sentence, paragraph, or answer.\n"
+         "   If citing multiple sources for one statement, write separate markers like [SOURCE_1] [SOURCE_2]; NEVER write combined brackets like [SOURCE_1, SOURCE_2] or [ , ].\n"
+         "Example: 'The trial lasted twelve weeks. [SOURCE_2] The double-blind arm ran eight weeks. [SOURCE_1]'.";
+    return s;
+}
+static std::string AiWebSystem(const std::string& pageText, const std::string& title,
+                               const std::string& url, bool article, bool truncated) {
+    std::string s = PromptFirstBody("websidechat");
+    s += "\n\nPAGE:\nTITLE: " + (title.empty() ? "(untitled)" : title) + "\n";
+    s += "URL: " + (url.empty() ? "(unknown)" : url) + "\n";
+    if (!article) s += "NOTE: the page resisted article extraction, so the text below is everything visible on it (navigations and chrome included).\n";
+    if (truncated) s += "NOTE: the page is long; only its beginning and end are shown.\n";
+    s += "\nPAGE EVIDENCE:\n\n";
+    std::vector<std::string> segs = AiSplitPageSegments(pageText);
+    for (size_t i = 0; i < segs.size(); i++) {
+        s += "[SOURCE_" + std::to_string(i + 1) + "]\n" + segs[i] + "\n\n";
+    }
+    s += "Return ONLY a JSON object in this exact shape:\n";
+    s += "{\"answer\": \"<your full answer with inline [SOURCE_n] markers>\", \"sources\": [{\"sourceId\": \"SOURCE_1\", \"quote\": \"<exact text copied from that segment>\", \"reason\": \"<why it supports the answer>\"}]}\n";
+    s += "The 'quote' must be a short exact excerpt (up to ~300 characters) copied verbatim from the cited segment - it is used to find the passage on the live page.\n";
+    s += "CRITICAL CITATION MANDATE - IMMEDIATE INLINE PLACEMENT: every factual claim, date, name, statistic, or finding carries its [SOURCE_n] marker IMMEDIATELY after that clause or sentence; NEVER cluster citations at the end of a sentence, paragraph, or answer.\n";
+    s += "If citing multiple sources for one statement, write separate markers like [SOURCE_1] [SOURCE_2]. NEVER write combined brackets like [SOURCE_1, SOURCE_2] or [ , ].";
+    return s;
+}
+static std::string AiEditorSystem(const std::string& title, const std::string& text) {
+    std::string s = PromptFirstBody("editorsidechat");
+    s += "\n\nDOCUMENT TITLE: " + (title.empty() ? "Untitled Document" : title) + "\n";
+    s += "DOCUMENT CONTENT:\n";
+    s += text.empty() ? "(The document is currently empty.)" : text;
+    return s;
+}
+
+// ---- source id parsing + resolution (ResolveSources) ----
+static int AiParseSourceId(const std::string& s) {
+    // SOURCE_3 / source 3 / [3] / bare digits
+    std::string low;
+    for (char c : s) low += (char)tolower((unsigned char)c);
+    size_t p = low.find("source");
+    if (p != std::string::npos) {
+        size_t d = low.find_first_of("0123456789", p);
+        if (d != std::string::npos) return atoi(low.c_str() + d);
+    }
+    size_t d0 = low.find_first_of("0123456789");
+    if (d0 != std::string::npos) return atoi(low.c_str() + d0);
+    return -1;
+}
+static std::vector<AiSource> AiResolveDocSources(const std::vector<AiModelSource>& in,
+                                                 const std::string& answer,
+                                                 const std::vector<AiRetrieved>& ev) {
+    std::vector<AiSource> out;
+    if (ev.empty()) return out;
+    // 0-based shift: every id in range and at least one == 0
+    int offset = 0;
+    std::vector<int> ids;
+    bool allInRange = !in.empty(), sawZero = false;
+    for (auto& s : in) {
+        int n = AiParseSourceId(s.id);
+        ids.push_back(n);
+        if (n < 0 || n >= (int)ev.size()) allInRange = false;
+        if (n == 0) sawZero = true;
+    }
+    if (allInRange && sawZero) offset = 1;
+    std::set<int> seen;
+    for (size_t i = 0; i < in.size(); i++) {
+        int n = ids[i] + offset;
+        if (n < 1 || n > (int)ev.size()) continue;
+        if (seen.count(n)) continue;
+        seen.insert(n);
+        const AiChunk& ch = *ev[n - 1].chunk;
+        AiSource src;
+        src.id = in[i].id.empty() ? ("SOURCE_" + std::to_string(n - offset)) : in[i].id;
+        src.quote = in[i].quote;
+        src.reason = in[i].reason;
+        size_t ws = 0, we = 0;
+        AiQuoteHit hit = AiLocateInText(ch.text, src.quote, ws, we);
+        src.location = hit == AQH_EXACT ? AQL_EXACT : hit == AQH_APPROX ? AQL_APPROX : AQL_UNLOCATED;
+        src.verified = hit != AQH_NONE || AiQuotePlausible(src.quote, ch.text);
+        // the page whose span carries the located words (chunk-relative)
+        int pageIdx = ch.pages.empty() ? -1 : ch.pages.front().page;
+        if (hit != AQH_NONE) {
+            for (auto& sp : ch.pages) {
+                if (ws >= (size_t)sp.wordStart && we <= (size_t)sp.wordEnd) {
+                    pageIdx = sp.page;
+                    src.rects.push_back({ sp.l, sp.t, sp.r - sp.l, sp.b - sp.t });
+                    break;
+                }
+            }
+        }
+        // the cited page's span box rides even when the quote never located:
+        // the highlight's geometric floor reads it (the span's own words on
+        // the page), so a quote the model reshaped past every matcher still
+        // has its chunk's words to light
+        if (src.rects.empty())
+            for (auto& sp : ch.pages)
+                if (sp.page == pageIdx) {
+                    src.rects.push_back({ sp.l, sp.t, sp.r - sp.l, sp.b - sp.t });
+                    break;
+                }
+        src.pageIndex = pageIdx;
+        src.page = pageIdx + 1;
+        // the cited chunk's own words per page: the highlight's primary needle
+        // - the whole passage the answer drew from, sliced per page so a chunk
+        // that walks over a break lights both halves word-accurately
+        for (auto& sp : ch.pages)
+            src.passages.push_back({ sp.page, AiSliceWords(ch.text, sp.wordStart, sp.wordEnd) });
+        out.push_back(std::move(src));
+    }
+    // marker backfill: the sidechat rides prose (no json grammar), and a
+    // model that answers in prose with inline [SOURCE_n] markers but skips
+    // the structured sources array resolved to NOTHING - every chip in the
+    // answer rendered dead and unclickable (the nemotron report). Web mode
+    // has carried this backfill since its own dead-chip report; doc mode
+    // gets the same door: every SOURCE_n (or bare [n]) marker the answer
+    // text carries resolves against the retrieved evidence, quote filled
+    // from the chunk head, verified by construction (the text IS the chunk's).
+    std::regex rx("SOURCE[\\s_\\-]*(\\d{1,3})|\\[(\\d{1,3})\\](?!\\s*\\()",
+                  std::regex_constants::icase);
+    auto begin = std::sregex_iterator(answer.begin(), answer.end(), rx);
+    for (auto it = begin; it != std::sregex_iterator(); ++it) {
+        std::string digits = (*it)[1].matched ? (*it)[1].str() : (*it)[2].str();
+        int n = atoi(digits.c_str()) + offset;
+        if (n < 1 || n > (int)ev.size()) continue;
+        if (seen.count(n)) continue;
+        seen.insert(n);
+        const AiChunk& ch = *ev[n - 1].chunk;
+        AiSource src;
+        src.id = "SOURCE_" + digits;
+        src.quote = AiSegmentHead(ch.text);
+        src.location = AQL_EXACT;
+        src.verified = true;
+        int pageIdx = ch.pages.empty() ? -1 : ch.pages.front().page;
+        src.pageIndex = pageIdx;
+        src.page = pageIdx + 1;
+        // the cited page's span box: the geometric floor's geometry (the
+        // chunk's own words on the page), same as the structured path above
+        for (auto& sp : ch.pages)
+            if (sp.page == pageIdx) {
+                src.rects.push_back({ sp.l, sp.t, sp.r - sp.l, sp.b - sp.t });
+                break;
+            }
+        // the chunk's own words per page, same as the structured path: the
+        // backfilled quote is the 120-byte head, and the head's words light
+        // only a fragment - the full passage is what the reader came for
+        for (auto& sp : ch.pages)
+            src.passages.push_back({ sp.page, AiSliceWords(ch.text, sp.wordStart, sp.wordEnd) });
+        out.push_back(std::move(src));
+    }
+    return out;
+}
+static std::vector<AiSource> AiResolveWebSources(const std::vector<AiModelSource>& in,
+                                                 const std::string& answer,
+                                                 const std::vector<std::string>& segs,
+                                                 const std::string& pageText) {
+    std::vector<AiSource> out;
+    if (segs.empty()) return out;
+    std::string pageNorm = AiNormalizeForMatch(pageText);
+    int offset = 0;
+    std::vector<int> ids;
+    bool allInRange = !in.empty(), sawZero = false;
+    for (auto& s : in) {
+        int n = AiParseSourceId(s.id);
+        ids.push_back(n);
+        if (n < 0 || n >= (int)segs.size()) allInRange = false;
+        if (n == 0) sawZero = true;
+    }
+    if (allInRange && sawZero) offset = 1;
+    std::set<int> seen;
+    auto keep = [&](int n, const std::string& id, const std::string& quote, const std::string& reason) {
+        if (n < 1 || n > (int)segs.size()) return;
+        if (seen.count(n)) return;
+        seen.insert(n);
+        AiSource src;
+        src.id = id.empty() ? ("SOURCE_" + std::to_string(n - offset)) : id;
+        src.reason = reason;
+        src.pageIndex = -1;
+        src.page = 0;
+        std::string q = AiNormalizeForMatch(quote);
+        if (q.size() >= 3 && !pageNorm.empty() && pageNorm.find(q) != std::string::npos) {
+            src.quote = quote;
+            src.verified = true;
+            src.location = AQL_EXACT;
+        } else {
+            src.quote = AiSegmentHead(segs[n - 1]);
+            src.verified = true;
+            src.location = AQL_APPROX;
+        }
+        out.push_back(std::move(src));
+    };
+    for (size_t i = 0; i < in.size(); i++)
+        keep(ids[i] + offset, in[i].id, in[i].quote, in[i].reason);
+    // marker backfill: inline SOURCE_n the sources list never carried
+    std::regex rx("SOURCE[\\s_\\-]*(\\d{1,3})", std::regex_constants::icase);
+    auto begin = std::sregex_iterator(answer.begin(), answer.end(), rx);
+    for (auto it = begin; it != std::sregex_iterator(); ++it) {
+        int n = atoi(it->str(1).c_str()) + offset;
+        keep(n, "SOURCE_" + it->str(1), "", "");
+    }
+    return out;
+}
+
+// ---- the reply thread's body (GenerateReplyAsync) ----
+static void AiPushHistoryWindow(std::vector<std::pair<std::string, std::string>>& hist,
+                                const std::vector<AiChatMsg>& msgs, size_t maxN) {
+    // roles != system, no loading/errored rows; assistant content stripped of markers
+    std::vector<std::pair<std::string, std::string>> all;
+    for (auto& m : msgs) {
+        std::string c = m.content;
+        // StripCitationMarkers: drop SOURCE_n tokens and empty brackets
+        c = std::regex_replace(c, std::regex(R"([\[(]\s*SOURCE\s*_\s*\d+\s*[\])])",
+                                              std::regex_constants::icase), "");
+        c = std::regex_replace(c, std::regex("\\[\u005cs*(,\u005cs*)*\\]"), "");
+        all.push_back({ m.role == 0 ? "user" : "assistant", c });
+    }
+    // the current input was already appended by the caller
+    size_t n = min(maxN, all.size() > 0 ? all.size() - 1 : 0);
+    for (size_t i = all.size() - 1 - n; i < all.size() - 1; i++) hist.push_back(all[i]);
+}
+static bool AiLooksLikeFollowUp(const std::string& input) {
+    static const char* openers[] = { "it","its","that","this","these","those","they","them",
+        "their","he","she","his","her","so","and","but","because","then","also","more",
+        "else","explain","continue" };
+    std::string first;
+    for (char c : input) {
+        if (isspace((unsigned char)c)) break;
+        if (isalpha((unsigned char)c)) first += (char)tolower((unsigned char)c);
+    }
+    for (const char* o : openers) if (first == o) return true;
+    std::vector<std::string> terms;
+    AiQueryTerms(input, terms);
+    return terms.size() < 3;
+}
+static std::string AiBuildRetrievalQuery(const std::string& input,
+                                         const std::vector<AiChatMsg>& msgs) {
+    // the last User message before this input
+    std::string prev;
+    for (auto it = msgs.rbegin(); it != msgs.rend(); ++it)
+        if (it->role == 0 && it->content != input) { prev = it->content; break; }
+    if (prev.empty() || prev == input || !AiLooksLikeFollowUp(input)) return input;
+    if (prev.size() > 200) prev.resize(200);
+    std::string combined = prev + " " + input;
+    while (combined.size() > 400 && prev.size() > 32) {
+        prev.resize(prev.size() - 32);
+        combined = prev + " " + input;
+    }
+    return combined;
+}
+static std::string AiFormatDuration(DWORD ms) {
+    DWORD s = (ms + 999) / 1000;
+    wchar_t b[64];
+    if (s < 60) _snwprintf_s(b, _TRUNCATE, L"%us", s);
+    else if (s % 60 == 0) _snwprintf_s(b, _TRUNCATE, L"%dm", s / 60);
+    else _snwprintf_s(b, _TRUNCATE, L"%dm %us", s / 60, s % 60);
+    return WxU(b);
+}
+static void AiStartReplyThread(const std::string& key, const std::string& input);
+
+static void AiRunReply(const std::string& key, const std::string& input) {
+    AiCtxState* st = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_aiMtx);
+        auto it = g_aiCtx.find(key);
+        if (it == g_aiCtx.end()) return;
+        st = &it->second;
+        st->inflight = true;
+        st->streamingRaw.clear();
+        st->cancel = false;
+        st->gen++;
+        g_aiReplyGen = st->gen;
+    }
+    unsigned long long gen = g_aiReplyGen;
+    DWORD t0 = GetTickCount();
+    AiCfg cfg = g_aiCfg;
+    AiError err;
+    std::string raw, system;
+    std::vector<std::pair<std::string, std::string>> hist;
+    std::vector<AiRetrieved> ev;
+    std::vector<std::string> webSegs;
+    std::string webPageText, webTitle, webUrl;
+    std::vector<AiModelSource> msources;
+    bool ok = false, delivered = false;
+    int mode = 0;
+    std::vector<AiChatMsg> msgsSnapshot;
+    AiDocIndex snap;                     // the retrieval's private index copy -
+                                         // ev's chunk pointers land inside it, so
+                                         // it must outlive the block and die with
+                                         // the function (finalize's source
+                                         // resolution reads through those pointers)
+    {
+        std::lock_guard<std::mutex> lk(g_aiMtx);
+        msgsSnapshot = st->msgs;
+        mode = st->mode;
+        webTitle = WxU(st->pageTitle);
+        webUrl = WxU(st->pageUrl);
+    }
+    do {
+        if (mode == 2) {   // editor: the document IS the evidence
+            std::string docText, title;
+            {
+                std::lock_guard<std::mutex> lk(g_aiMtx);
+                docText = g_edAiText;
+                title = WxU(st->title);
+            }
+            system = AiEditorSystem(title, docText);
+            break;
+        }
+        if (mode == 1) {   // web: the page snapshot from the browser
+            std::string snap;
+            bool readable = false;
+            {
+                std::lock_guard<std::mutex> lk(g_aiMtx);
+                snap = g_webAiText;
+            }
+            // the snapshot's own truth: an unreadable page answers with the
+            // reference's "no page" line, not an HTTP error
+            crxk::J sj;
+            if (crxk::JParse(snap, sj) && sj.t == 'o') {
+                const crxk::J* okj = sj.get("ok");
+                const crxk::J* tx = sj.get("text");
+                readable = okj && okj->b && tx && tx->t == 's' && !tx->s.empty();
+            }
+            if (!readable) {
+                AiEv* e = AiEvMake(AIEV_ERROR);
+                e->key = key; e->a = WxU("I can't read a page here. Open a web page in the browser tab and ask again.");
+                AiPost(e);
+                ok = true; delivered = true;
+                break;
+            }
+            std::string title, url, mode2;
+            bool article = true;
+            crxk::J sj2;
+            if (crxk::JParse(snap, sj2) && sj2.t == 'o') {
+                const crxk::J* p;
+                if ((p = sj2.get("title")) && p->t == 's') title = p->s;
+                if ((p = sj2.get("url"))) {
+                    if (p->t == 's') url = p->s;
+                }
+                if ((p = sj2.get("mode")) && p->t == 's') { mode2 = p->s; article = (mode2 == "readability"); }
+            }
+            (void)mode2;
+            const crxk::J* tx = sj2.get("text");
+            bool tr = false;
+            webPageText = AiClampPageText(tx && tx->t == 's' ? tx->s : std::string(), tr);
+            // the page evidence rides EVERY turn (v1.19.95: endpoints are stateless)
+            system = AiWebSystem(webPageText, title, url, article, tr);
+            break;
+        }
+        // document: retrieval
+        ev.clear();
+        {
+            // the index rides a SNAPSHOT: the reply thread must never read the
+            // live g_aiIndex across a network call - a kickoff's reset, a
+            // build's end move or a merge landing while the query embedding
+            // flies would free the chunks under the retriever's feet (the
+            // "send, then the app dies" crash). One copy per send, then every
+            // read below touches the snapshot only.
+            {
+                std::lock_guard<std::mutex> lk(g_aiIdxMtx);
+                snap = g_aiIndex;
+            }
+            // the query embedding rides the same thread (network is free here)
+            std::vector<float> qvec;
+            std::string q = AiBuildRetrievalQuery(input, msgsSnapshot);
+            // the query rides raw on the NIM dialect (input_type names the
+            // side); Google's task prefix only fits Google's own door
+            std::vector<std::string> one = {
+                WxU(AiEmbIsNimModel(cfg.embeddingModel) ? std::wstring() : cfg.embQueryPrefix) +
+                AiClipUtf8(q, 1200) };
+            std::vector<std::vector<float>> vecs;
+            AiError e2;
+            if (snap.dim > 0 && snap.vectors.size() == snap.chunks.size() &&
+                AiEmbedBatch(cfg, one, true, vecs, e2, nullptr) && vecs.size() == 1)
+                qvec = vecs[0];
+            ev = AiRetrieve(snap, q, qvec.empty() ? nullptr : &qvec,
+                            cfg.topK, cfg.evidenceBudget);
+        }
+        if (ev.empty()) {
+            AiEv* e = AiEvMake(AIEV_ERROR);
+            e->key = key; e->a = WxU("I couldn't find any relevant passages in the document for your question.");
+            AiPost(e);
+            ok = true; delivered = true;   // delivered as its own message; no error surface
+            raw = "";
+        } else {
+            system = AiSidechatSystem(ev);
+        }
+    } while (false);
+    if (!ok && !system.empty()) {
+        AiPushHistoryWindow(hist, msgsSnapshot, (size_t)max(2, cfg.maxHistory));
+        std::string full;
+        // wantJson=false: the sidechat prompt asks for prose with [SOURCE_n]
+        // markers - a json grammar here fights the prompt and, on a
+        // thinking-default template, chokes the reply to a reasoning stub
+        ok = AiChatStream(cfg, system, hist, input, 0, nullptr, false,
+                          [&](const std::string& piece) {
+                              raw += piece;
+                              AiEv* e = AiEvMake(AIEV_DELTA);
+                              e->key = key; e->gen = gen;
+                              e->a = WxU(AiExtractStreamingAnswer(raw));
+                              AiPost(e);
+                          }, full, err, &st->cancel, false);
+        raw = full;
+        if (ok) msources = AiParseStructured(AiStripThinkSpans(raw)).sources;
+    }
+    DWORD elapsed = GetTickCount() - t0;
+    // finalize
+    bool cancelled = st->cancel.load();
+    if (cancelled) {
+        AiEv* e = AiEvMake(AIEV_CANCEL);
+        e->key = key; e->gen = gen;
+        AiPost(e);
+    } else if (ok && !raw.empty()) {
+        std::string clean = AiStripThinkSpans(raw);
+        AiModelReply parsed = AiParseStructured(clean);
+        std::vector<AiSource> sources;
+        if (mode == 1) {
+            webSegs = AiSplitPageSegments(webPageText);
+            sources = AiResolveWebSources(parsed.sources, parsed.answer, webSegs, webPageText);
+        } else if (mode == 0 && !ev.empty()) {
+            sources = AiResolveDocSources(parsed.sources, parsed.answer.empty() ? clean : parsed.answer, ev);
+        }
+        AiEv* e = AiEvMake(AIEV_DONE);
+        e->key = key; e->gen = gen;
+        e->a = WxU(parsed.answer.empty() ? clean : parsed.answer);
+        // sources blob
+        std::string sb = "[";
+        for (size_t i = 0; i < sources.size(); i++) {
+            if (i) sb += ",";
+            sb += "{\"id\":" + WxJsonStr(WxU(sources[i].id)) +
+                  ",\"page\":" + std::to_string(sources[i].page) +
+                  ",\"pageIndex\":" + std::to_string(sources[i].pageIndex) +
+                  ",\"quote\":" + WxJsonStr(WxU(sources[i].quote)) +
+                  ",\"reason\":" + WxJsonStr(WxU(sources[i].reason)) +
+                  ",\"verified\":" + (sources[i].verified ? "true" : "false") +
+                  ",\"location\":" + std::to_string(sources[i].location) +
+                  ",\"rects\":[";
+            for (size_t k = 0; k < sources[i].rects.size(); k++) {
+                const FRect& r = sources[i].rects[k];
+                if (k) sb += ",";
+                sb += "[" + std::to_string(r.x) + "," + std::to_string(r.y) + "," +
+                      std::to_string(r.w) + "," + std::to_string(r.h) + "]";
+            }
+            sb += "]";
+            // the cited chunk's own words per page: the click's primary
+            // highlight needle (the full passage, not the quote head) - rides
+            // the answer blob into the transcript and the persisted history
+            sb += ",\"passages\":[";
+            for (size_t k = 0; k < sources[i].passages.size(); k++) {
+                if (k) sb += ",";
+                sb += "[" + std::to_string(sources[i].passages[k].first) + "," +
+                      WxJsonStr(WxU(sources[i].passages[k].second)) + "]";
+            }
+            sb += "]";
+            sb += "]}";
+        }
+        sb += "]";
+        e->b = sb;
+        e->d = (double)elapsed;
+        AiPost(e);
+    } else if (!ok) {
+        if (!delivered) {
+            AiEv* e = AiEvMake(AIEV_ERROR);
+            e->key = key; e->gen = gen;
+            e->a = WxU(err.Friendly());
+            AiPost(e);
+        }
+    } else {
+        if (!delivered) {          // empty reply, no error: a bad response
+            AiEv* e = AiEvMake(AIEV_ERROR);
+            e->key = key; e->gen = gen;
+            e->a = WxU(AiError{ AI_ERR_BAD_RESPONSE }.Friendly());
+            AiPost(e);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_aiMtx);
+        st->inflight = false;
+        st->loadingBubble = false;
+    }
+}
+static void AiStartReplyThread(const std::string& key, const std::string& input) {
+    // detached: a background conversation's late finish must never hold the UI
+    // thread hostage (the reply's state lives in the context map, the events
+    // find their own way through the pump). The guard is the rule for every AI
+    // worker: an uncaught exception on a detached thread is std::terminate -
+    // the whole app dying five seconds after the user pressed send, with the
+    // thinking box still spinning. The catch clears the flight's flags and
+    // speaks through the pump, so the panel shows the failure instead of dying.
+    std::thread([key, input]() {
+        try {
+            AiRunReply(key, input);
+        } catch (...) {
+            {
+                std::lock_guard<std::mutex> lk(g_aiMtx);
+                auto it = g_aiCtx.find(key);
+                if (it != g_aiCtx.end()) {
+                    it->second.inflight = false;
+                    it->second.loadingBubble = false;
+                }
+            }
+            AiEv* e = AiEvMake(AIEV_ERROR);
+            e->key = key;
+            e->a = WxU(L"The reply hit an internal error and was stopped. "
+                       L"Nothing was harmed - ask again.");
+            AiPost(e);
+        }
+    }).detach();
+}
+
+// ---- the AI panel HTML (resources 401) ----
+static std::wstring AiPanelHtml() {
+    HRSRC hs = FindResourceW(g.hinst, MAKEINTRESOURCEW(401), (LPCWSTR)RT_RCDATA);
+    if (!hs) return L"";
+    HGLOBAL hg = LoadResource(g.hinst, hs);
+    if (!hg) return L"";
+    const unsigned char* data = (const unsigned char*)LockResource(hg);
+    DWORD len = SizeofResource(g.hinst, hs);
+    if (!data || !len) return L"";
+    std::vector<unsigned char> out;
+    if (crxk::Inflate(data, len, out, 4 * 1024 * 1024) && !out.empty())
+        return WxW(std::string((const char*)out.data(), out.size()));
+    return WxW(std::string((const char*)data, len));
+}
+static std::wstring AiSumHtml() {
+    HRSRC hs = FindResourceW(g.hinst, MAKEINTRESOURCEW(402), (LPCWSTR)RT_RCDATA);
+    if (!hs) return L"";
+    HGLOBAL hg = LoadResource(g.hinst, hs);
+    if (!hg) return L"";
+    const unsigned char* data = (const unsigned char*)LockResource(hg);
+    DWORD len = SizeofResource(g.hinst, hs);
+    if (!data || !len) return L"";
+    std::vector<unsigned char> out;
+    if (crxk::Inflate(data, len, out, 4 * 1024 * 1024) && !out.empty())
+        return WxW(std::string((const char*)out.data(), out.size()));
+    return WxW(std::string((const char*)data, len));
+}
+
+// ---- context binding (OpenAiChat's priority: editor, web, book) ----
+static void AiSendSnapshot(AiCtxState& st) {
+    // the transcript lands as one msgs frame
+    std::string j = "{\"cmd\":\"msgs\",\"msgs\":[";
+    for (size_t i = 0; i < st.msgs.size(); i++) {
+        auto& m = st.msgs[i];
+        if (i) j += ",";
+        j += "{\"role\":" + std::string(m.role == 0 ? "\"user\"" : "\"bot\"") +
+             ",\"content\":" + WxJsonStr(WxU(m.content)) +
+             ",\"durMs\":" + std::to_string(m.durMs);
+        // the sources ride the snapshot too: the old frame carried only role
+        // and content, so a restored conversation's chips were all dead - the
+        // page's chip map stayed empty, the click gate swallowed every cite,
+        // and the jump-to-page promise died with the reopen
+        if (!m.sources.empty()) {
+            j += ",\"sources\":[";
+            for (size_t s = 0; s < m.sources.size(); s++) {
+                auto& src = m.sources[s];
+                if (s) j += ",";
+                j += "{\"id\":" + WxJsonStr(WxU(src.id)) +
+                     ",\"page\":" + std::to_string(src.page) +
+                     ",\"pageIndex\":" + std::to_string(src.pageIndex) +
+                     ",\"quote\":" + WxJsonStr(WxU(src.quote)) +
+                     ",\"reason\":" + WxJsonStr(WxU(src.reason)) +
+                     ",\"verified\":" + (src.verified ? "true" : "false") +
+                     ",\"location\":" + std::to_string(src.location) + "}";
+            }
+            j += "]";
+        }
+        j += "}";
+    }
+    j += "]}";
+    AiPanelSend(j);
+}
+static void AiSendCtxFrame(AiCtxState& st) {
+    const char* mode = st.mode == 2 ? "editor" : st.mode == 1 ? "web" : "doc";
+    std::string j = std::string("{\"cmd\":\"ctx\",\"mode\":\"") + mode + "\",\"title\":" +
+                    WxJsonStr(st.title) + "}";
+    AiPanelSend(j);
+    AiSendSnapshot(st);
+    if (st.loadingBubble) AiPanelSend("{\"cmd\":\"loading\"}");
+    AiPanelSend(WxW(AiStatusJson("status")));
+}
+static void AiBindContext() {
+    std::string key;
+    int mode = 0;
+    std::wstring title, ref;
+    if (g_editOn) {
+        mode = 2;
+        std::wstring id = !g_edPath.empty() ? g_edPath
+                          : (g_edTitle.empty() ? L"untitled" : g_edTitle);   // Word binds by the
+                                                                             // document's own name
+        key = AiEditorSessionKey(id);
+        title = g_edTitle.empty() ? L"Document" : g_edTitle;
+        ref = title.empty() ? L"Document" : g_edTitle;
+    } else if (g_webOn) {
+        mode = 1;
+        WebTab* t = (g_wtCur >= 0 && g_wtCur < (int)g_wt.size()) ? &g_wt[g_wtCur] : nullptr;
+        if (!t) return;
+        wchar_t tb[32];
+        _snwprintf_s(tb, _TRUNCATE, L"%llu", t->id);
+        key = AiWebSessionKey(tb);
+        title = t->title.empty() ? WebHostOf(t->url) : t->title;
+        ref = t->url;
+        std::lock_guard<std::mutex> lk(g_aiMtx);
+        auto& st = g_aiCtx[key];
+        st.pageTitle = WxU(t->title); st.pageUrl = WxU(t->url);
+    } else {
+        DocState& D = DVF();
+        if (D.path.empty()) {
+            // no book: the panel still opens (the VM answers "open a PDF first")
+            key = "";
+        } else {
+            mode = 0;
+            key = AiDocSessionKey(D.path);
+            title = D.name;
+            ref = D.path;
+        }
+    }
+    // same key: the title may have drifted (a tab's load finished) but the
+    // conversation must NOT reset - only the title line repaints
+    if (key == g_aiCurKey && !key.empty()) {
+        std::lock_guard<std::mutex> lk(g_aiMtx);
+        auto it = g_aiCtx.find(key);
+        if (it != g_aiCtx.end()) {
+            it->second.title = title;
+            AiPanelSend("{\"cmd\":\"title\",\"title\":" + WxJsonStr(title) + "}");
+        }
+        return;
+    }
+    g_aiCurKey = key;
+    if (key.empty()) {
+        AiPanelSend("{\"cmd\":\"ctx\",\"mode\":\"doc\",\"title\":\"\"}");
+        AiPanelSend(WxW(AiStatusJson("status")));
+        return;
+    }
+    AiCtxState* st = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_aiMtx);
+        st = &g_aiCtx[key];
+        if (st->key.empty()) {
+            st->key = key;
+            st->mode = mode;
+            st->title = title;
+            st->pathOrRef = ref;
+            // restore the newest conversation for this source (memory wins)
+            AiConv* cv = AiHistLatest(mode == 2 ? "editor" : mode == 1 ? "web" : "doc",
+                                      WxU(st->pathOrRef));
+            if (cv) { st->convId = cv->id; st->msgs = cv->msgs; }
+        } else {
+            st->mode = mode;
+            st->title = title;
+            if (mode == 0) st->pathOrRef = ref;
+        }
+        AiSendCtxFrame(*st);
+    }
+    // the document's index: load or start the build
+    if (mode == 0 && !g_aiIndexReady && !g_aiIndexing)
+        AiIndexKickoff(DVF().path);
+}
+static void AiIndexKickoff(const std::wstring& path);   // defined with the pump
+
+// ---- the panel window host ----
+// The panel is a DOCKED column, not an overlay: it parents on the main frame
+// and lives in its own strip right of g.view (LayoutMain reserves the width),
+// the same seat Avalanche's AiChatOverlay holds - the top edge under the
+// toolbar row, the document pushed narrower instead of covered. The page
+// paints its own opaque #1c1c1c sheet (the chrome tone): the earlier
+// grain-through-transparent read broke in practice - a webview seat that
+// moved onto pixels the book last painted showed those stale pixels straight
+// through its transparent body.
+static void AiPanelEnsure() {
+    if (g_aiCtr || g_aiBuilding) return;
+    WebEnsureEnv();
+    if (!g_wvEnv) {
+        // the engine warms up asynchronously: a silent bail here left the
+        // panel's strip permanently empty (the dock reserved the width, the
+        // parent's grain painted behind a webview that never came). The
+        // summary's own cold-start knock (4722) covers its seat - this one
+        // rings the panel's, and stands down the moment the runtime is
+        // declared absent.
+        if (!g_webFail && g.main) SetTimer(g.main, 4723, 250, nullptr);
+        return;
+    }
+    if (g.main) KillTimer(g.main, 4723);
+    g_aiBuilding = true;
+    g_wvEnv->CreateCoreWebView2Controller(
+        g.main,
+        Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            [](HRESULT hr, ICoreWebView2Controller* c) -> HRESULT {
+                g_aiBuilding = false;
+                if (FAILED(hr) || !c) return S_OK;
+                g_aiCtr = c;
+                c->get_CoreWebView2(&g_aiWeb);
+                wrl::ComPtr<ICoreWebView2Controller2> c2;
+                if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c2))) && c2)
+                    c2->put_DefaultBackgroundColor({ 255, 0, 0, 0 });   // opaque: the
+                                             // alpha-0 panel let whatever sat behind
+                                             // the strip's pixels speak - a seat the
+                                             // webview moved onto still carried the
+                                             // book's last frame there, and the page's
+                                             // own transparent body let it straight
+                                             // through ("the background shows the
+                                             // book and the app's background"). The
+                                             // page paints its own #1c1c1c now; the
+                                             // opaque handback only covers the load
+                                             // flash
+                EventRegistrationToken tk;
+                g_aiWeb->add_WebMessageReceived(
+                    Microsoft::WRL::Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                        [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* a) -> HRESULT {
+                            LPWSTR msg = nullptr;
+                            if (SUCCEEDED(a->get_WebMessageAsJson(&msg)) && msg) {
+                                AiPanelMessage(msg);
+                                CoTaskMemFree(msg);
+                            }
+                            return S_OK;
+                        }).Get(), &tk);
+                std::wstring html = AiPanelHtml();
+                if (!html.empty()) g_aiWeb->NavigateToString(html.c_str());
+                AiOverlayLayout();
+                c->put_IsVisible(g_aiOn ? TRUE : FALSE);
+                return S_OK;
+            }).Get());
+}
+// the dock width the layout reserved this pass (LayoutMain owns the number;
+// the panel just reads it, so every mode agrees on one strip)
+static RECT g_aiLastBounds{ -1, -1, -1, -1 };
+static void AiOverlayLayout(bool early) {   // the default rides common.h's prototype - a
+                                            // default may be specified exactly once per scope
+    if (!g.main || !g.view) return;
+    if (!g_aiCtr) return;                    // the creation callback lays it out
+    RECT vr; GetWindowRect(g.view, &vr);
+    ScreenToClient(g.main, (POINT*)&vr);
+    ScreenToClient(g.main, ((POINT*)&vr) + 1);
+    RECT b{ 0, 0, 0, 0 };
+    bool seat = g_aiDockW > 0 && vr.right > 0;
+    if (seat) {
+        // the right edge pins to the window, not to vr.right + dockW: the
+        // view's own width grew by the card-gutter seam (LayoutMain), so the
+        // panel's strip now carries those pixels - its left border pushes
+        // right of the card's gutter, the page card's rounded corners draw
+        // into the field, and the panel ends exactly at the window edge
+        RECT mr; GetClientRect(g.main, &mr);
+        b = { vr.right, vr.top, mr.right, vr.bottom };
+    }
+    // Hide before a move: a visible strip clips its own old rect out of every
+    // repaint around it, and a moved strip would leave those holes stale
+    // forever. A resize-drag only reseats when the strip actually moved, so
+    // the steady drag stays flicker-free.
+    if (early) {
+        // LayoutMain's PRE-move call: the strip's final rect is not knowable
+        // yet (the view has not moved), so all it does is hide - a visible
+        // strip clips its own old rect out of the vacated-strip handout below.
+        // The old code ran the full hide-move-show dance HERE, and Direct-
+        // Composition ignores the flip's LockWindowUpdate: the panel visibly
+        // jumped to a wrong intermediate rect, then again to the final one -
+        // its own pace, the thing the flip lock was built to kill. The final
+        // call (post-move) parks the real rect and shows.
+        if (g_aiLastBounds.left >= 0 && g_aiLastBounds.right > g_aiLastBounds.left
+            && !EqualRect(&g_aiLastBounds, &b))
+            g_aiCtr->put_IsVisible(FALSE);     // seated (any rect) and about to change
+                                               // (seat or unseat): hide before the moves
+        return;
+    }
+    if (!EqualRect(&g_aiLastBounds, &b)) {
+        g_aiCtr->put_IsVisible(FALSE);
+        g_aiCtr->put_Bounds(b);
+        g_aiLastBounds = b;
+    }
+    g_aiCtr->put_IsVisible(g_aiOn && seat ? TRUE : FALSE);
+}
+static void AiChatToggle() {
+    FlipLock flip(g.main);                         // the dock's show/resize lands as ONE
+                                                   // repaint: the panel and the re-flowed
+                                                   // page change in the same frame
+    g_aiOn = !g_aiOn;
+    AiLoadSettings();
+    // the workers' events ride g.main's own queue (ai_evt.inl) - no message-only
+    // pump window, no per-surface dependency: a summary or notes opened before
+    // the chat panel still hears its workers
+    if (g_aiOn && !g_aiCtr) AiPanelEnsure();
+    if (g_aiOn) AiBindContext();
+    // the dock: the view gives the strip its width back and takes it again
+    // here - LayoutMain reserves g_aiDockW and lays the panel out last
+    LayoutMain();
+    AiSetSetting("app.aion", g_aiOn ? "1" : "0");   // the session remembers the panel
+}

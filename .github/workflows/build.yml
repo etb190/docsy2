@@ -1,0 +1,135 @@
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Rebuild embedded pages
+        shell: bash
+        run: python ci/make_deflate.py
+      - name: WebView2 SDK
+        shell: cmd
+        run: |
+          curl -sSL -o wv2.zip https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2
+          mkdir wv2 && tar -xf wv2.zip -C wv2
+          if not exist wv2\build\native\include\webview2.h exit 1
+          if not exist wv2\build\native\x64\WebView2LoaderStatic.lib exit 1
+      - name: PDFium renderer (downloaded before the build - the dll embeds into the exe)
+        shell: cmd
+        run: |
+          curl -sSL -o pdfium.tgz https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz
+          mkdir pdfium && tar -xf pdfium.tgz -C pdfium
+          copy /b pdfium\bin\pdfium.dll pdfium.dll >nul
+          copy /b pdfium\LICENSE pdfium-PDFIUM-LICENSE.txt >nul
+          if not exist pdfium.dll exit 1
+          if not exist pdfium-PDFIUM-LICENSE.txt exit 1
+          > src\pdfium_embed.rc echo 501 RCDATA "pdfium.dll"
+      - name: Build
+        shell: cmd
+        run: rc /nologo /fo src\docsy.res src\docsy.rc && rc /nologo /fo src\pdfium.res src\pdfium_embed.rc && cl /nologo /std:c++20 /utf-8 /EHsc /O1 /GS- /GL /MT /DNDEBUG /DUNICODE /D_UNICODE /I"wv2\build\native\include" /Fe:docsy2.exe src\main.cpp src\word_bridge.cpp src\docsy.res src\pdfium.res /link /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /LTCG /FILEALIGN:512 /NODEFAULTLIB:libucrt.lib /MANIFEST:EMBED /MANIFESTINPUT:src\app.manifest /LIBPATH:"wv2\build\native\x64" WebView2LoaderStatic.lib advapi32.lib winmm.lib ws2_32.lib winhttp.lib ucrt.lib > build.log 2>&1
+      - name: Show build log
+        if: always()
+        shell: bash
+        run: cat build.log || true; ls -l docsy2.exe 2>/dev/null || true
+      - name: Extension self-test
+        if: always()
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $have = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
+          "webview2 runtime (registry): $have" | Out-File extlog.txt
+          if (-not $have) {
+            $bt = "$env:RUNNER_TEMP\wv2setup.exe"
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile $bt
+            $p = Start-Process $bt -ArgumentList '/silent','/install' -PassThru
+            if (-not $p.WaitForExit(240000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; "bootstrapper: timed out and was killed" | Out-File -Append extlog.txt }
+            $have = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
+            "webview2 runtime (after install): $have" | Out-File -Append extlog.txt
+          }
+          if (-not (Test-Path .\docsy2.exe)) { "docsy2.exe missing - the build failed; no self-test" | Out-File -Append extlog.txt; exit 1 }
+          $mv3 = Start-Process .\docsy2.exe -ArgumentList '--exttest','ddkjiahejlhfcafbddmgiahcphecmpfh','out=exttest-ubolite.txt' -PassThru
+          if (-not $mv3.WaitForExit(180000)) { Stop-Process -Id $mv3.Id -Force -ErrorAction SilentlyContinue; "ubolite: killed at 180s" | Out-File -Append extlog.txt }
+          "uBlock Origin Lite (mv3) exit: $($mv3.ExitCode)" | Out-File -Append extlog.txt
+          $mv2 = Start-Process .\docsy2.exe -ArgumentList '--exttest','dhdgffkkebhmkfjojejmpbldmpobfkfo','out=exttest-tampermonkey.txt' -PassThru
+          if (-not $mv2.WaitForExit(180000)) { Stop-Process -Id $mv2.Id -Force -ErrorAction SilentlyContinue; "tampermonkey: killed at 180s" | Out-File -Append extlog.txt }
+          "Tampermonkey (mv2) exit: $($mv2.ExitCode)" | Out-File -Append extlog.txt
+          $ck = Start-Process .\docsy2.exe -ArgumentList '--extcheck','ddkjiahejlhfcafbddmgiahcphecmpfh','out=extcheck.txt' -PassThru
+          if (-not $ck.WaitForExit(180000)) { Stop-Process -Id $ck.Id -Force -ErrorAction SilentlyContinue; "extcheck: killed at 180s" | Out-File -Append extlog.txt }
+          "restart check exit: $($ck.ExitCode)" | Out-File -Append extlog.txt
+          $ck2 = Start-Process .\docsy2.exe -ArgumentList '--extcheck','dhdgffkkebhmkfjojejmpbldmpobfkfo','out=extcheck-mv2.txt' -PassThru
+          if (-not $ck2.WaitForExit(180000)) { Stop-Process -Id $ck2.Id -Force -ErrorAction SilentlyContinue; "extcheck mv2: killed at 180s" | Out-File -Append extlog.txt }
+          "mv2 restart check exit: $($ck2.ExitCode)" | Out-File -Append extlog.txt
+          foreach ($f in 'exttest-ubolite.txt','exttest-tampermonkey.txt','extcheck.txt','extcheck-mv2.txt') { if (Test-Path $f) { "----- $f -----" | Out-File -Append extlog.txt; Get-Content $f | Out-File -Append extlog.txt } }
+          if ($ck.ExitCode -ne 0) { exit 1 }
+          if ($ck2.ExitCode -ne 0) { exit 1 }
+          if ($mv3.ExitCode -ne 0) { exit 1 }
+      - name: Preview
+        id: preview
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python ci/make_sample.py sample.pdf
+          $p = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview.png","$PWD\sample.pdf",'sel=0:0:999','find=Windows','zoom=35' -Wait -PassThru
+          "exit code: $($p.ExitCode)" | Tee-Object shot.log
+          $d = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-default.png","$PWD\sample.pdf" -Wait -PassThru
+          "default exit code: $($d.ExitCode)" | Tee-Object -Append shot.log
+          $q = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-empty.png",'-' -Wait -PassThru
+          "empty exit code: $($q.ExitCode)" | Tee-Object -Append shot.log
+          $s2 = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-split.png","$PWD\sample.pdf",'split=on' -Wait -PassThru
+          "split exit code: $($s2.ExitCode)" | Tee-Object -Append shot.log
+          $i2 = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-info.png","$PWD\sample.pdf",'info=open' -Wait -PassThru
+          "info exit code: $($i2.ExitCode)" | Tee-Object -Append shot.log
+          $t2 = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-tools.png","$PWD\sample.pdf",'annot=demo','tool=5' -Wait -PassThru
+          "tools exit code: $($t2.ExitCode)" | Tee-Object -Append shot.log
+          $x1 = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-textbar.png","$PWD\sample.pdf",'tool=1' -Wait -PassThru
+          "textbar exit code: $($x1.ExitCode)" | Tee-Object -Append shot.log
+          $x2 = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-shapebar.png","$PWD\sample.pdf",'annot=demo','tool=4' -Wait -PassThru
+          "shapebar exit code: $($x2.ExitCode)" | Tee-Object -Append shot.log
+          $x3 = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-hlbar.png","$PWD\sample.pdf",'annot=demo','tool=2' -Wait -PassThru
+          "hlbar exit code: $($x3.ExitCode)" | Tee-Object -Append shot.log
+          $as = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-ask.png","$PWD\sample.pdf",'annot=demo','ask=save' -Wait -PassThru
+          "ask exit code: $($as.ExitCode)" | Tee-Object -Append shot.log
+          $b2 = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-split2.png","$PWD\sample.pdf",'split=on',"fileB=$PWD\sample.pdf",'zoom=35' -Wait -PassThru
+          "split2 exit code: $($b2.ExitCode)" | Tee-Object -Append shot.log
+          Copy-Item "$PWD\sample.pdf" "$PWD\sample-b.pdf"
+          $tb = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-tabs.png","$PWD\sample.pdf",'annot=demo',"tab2=$PWD\sample-b.pdf" -Wait -PassThru
+          "tabs exit code: $($tb.ExitCode)" | Tee-Object -Append shot.log
+          $wv = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-web.png","$PWD\sample.pdf",'web=1' -Wait -PassThru
+          "web exit code: $($wv.ExitCode)" | Tee-Object -Append shot.log
+          $sv = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-save.png","$PWD\sample.pdf",'annot=demo',"save=$PWD\saved.pdf" -Wait -PassThru
+          "save exit code: $($sv.ExitCode)" | Tee-Object -Append shot.log
+          $ro = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-reopen.png","$PWD\saved.pdf" -Wait -PassThru
+          "reopen exit code: $($ro.ExitCode)" | Tee-Object -Append shot.log
+          python ci/make_sample.py big.pdf 30
+          $bg = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-big.png","$PWD\big.pdf",'annot=demo',"save=$PWD\saved-big.pdf" -Wait -PassThru
+          "big save exit code: $($bg.ExitCode)" | Tee-Object -Append shot.log
+          $bro = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-big-reopen.png","$PWD\saved-big.pdf" -Wait -PassThru
+          "big reopen exit code: $($bro.ExitCode)" | Tee-Object -Append shot.log
+          $lock = [System.IO.File]::Open("$PWD\saved.pdf",'Open','Read','Read')
+          $lk = Start-Process .\docsy2.exe -ArgumentList '--shot',"$PWD\preview-locked.png","$PWD\sample.pdf",'annot=demo',"save=$PWD\saved.pdf" -Wait -PassThru
+          "locked save exit code: $($lk.ExitCode)" | Tee-Object -Append shot.log
+          $lock.Close()
+          "saved.pdf still good: $((Get-Item "$PWD\saved.pdf").Length -gt 100000)" | Tee-Object -Append shot.log
+          if (!(Test-Path preview.png)) { exit 1 }
+      - name: Publish
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=""
+          for f in docsy2.exe pdfium.dll pdfium-PDFIUM-LICENSE.txt preview.png preview-default.png preview-empty.png preview-split.png preview-info.png preview-tools.png preview-textbar.png preview-shapebar.png preview-hlbar.png preview-ask.png preview-split2.png preview-tabs.png preview-web.png preview-save.png preview-reopen.png saved.pdf preview-big.png preview-big-reopen.png saved-big.pdf preview-locked.png build.log shot.log sample.pdf extlog.txt exttest-ubolite.txt exttest-tampermonkey.txt extcheck.txt extcheck-mv2.txt; do if [ -s "$f" ]; then files="$files $f"; fi; done
+          set +e
+          gh release create "build-$GITHUB_RUN_NUMBER" $files --target "$GITHUB_SHA" --latest --title "Docsy2 build $GITHUB_RUN_NUMBER" --notes "Portable exe. The PDF reader renders through PDFium (Chrome's engine), and the renderer's dll is embedded inside the exe - extracted to %LocalAppData%\\docsy2\\ on first use, no extra file to download. The loose pdfium.dll still ships: a copy placed beside the exe overrides the embedded one. The editor is Word: the Word button opens the AI docs engine (served from etb190.github.io/word) inside the app's own window, with its fixed NVIDIA AI backend relayed by the built-in loopback bridge (ports 8791-8799) - the AI chat works with nothing to configure." > release.log 2>&1
+          echo "release exit: $?" >> release.log
+          mkdir dist && cp $files release.log dist/ && cd dist
+          git init -q -b dist && git config user.name ci && git config user.email ci@users.noreply.github.com
+          git add -A && git commit -qm "build $GITHUB_RUN_NUMBER"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" dist
