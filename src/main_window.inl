@@ -399,6 +399,17 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         InvalidateCap(h);
         return r;
     }
+    case WM_ACTIVATE:
+        // Back from another app while Word owns the stage: the caret comes
+        // back with the window. The ask: "if you open docsy and you are on
+        // word you can start typing where you were automatically" - tabbing
+        // away mid-sentence must not cost a click on the way back. GetFocus()
+        // answers null exactly when this thread holds no keyboard focus, i.e.
+        // the activation is RETURNING from elsewhere; a click inside our own
+        // chrome (toolbar, tab band, footer) runs with focus already ours and
+        // never lands here, and the click's own focus target wins after.
+        if (LOWORD(wp) != WA_INACTIVE && g_editOn && !GetFocus()) EditorRefocus();
+        break;
     case WM_NCCALCSIZE: {
         // KillerPDF's frame: keep the real OS side and bottom borders, give the
         // caption row to the client. A maximized window clamps to the work area

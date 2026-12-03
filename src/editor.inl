@@ -317,7 +317,9 @@ static void EditorSideDraw(HDC dc, int w, int h) {
 // The start page: Word.exe's own road. It probes the app origin (a tiny
 // image; no CORS applies to images) and opens Word when online; offline it
 // shows a clear error card with Try again - inside this window, never a
-// browser. The page rides the string; no resource, no deflate step.
+// browser. The page rides the string; no resource, no deflate step. The tab's
+// own id rides the app URL's hash (#wtab=<id>): every word tab's draft lives
+// under its own key, and a session's tabs find their drafts again on restart.
 static const char WORD_START_HTML[] = R"rawl(<!doctype html>
 <html lang="en">
   <head>
@@ -373,7 +375,7 @@ static const char WORD_START_HTML[] = R"rawl(<!doctype html>
       </div>
     </div>
     <script>
-      var APP = 'https://etb190.github.io/word/',
+      var APP = 'https://etb190.github.io/word/#wtab=__WTAB__',
         PROBE = 'https://etb190.github.io/word/probe.png',
         MAX = 3
       var st = document.getElementById('st'),
@@ -410,11 +412,14 @@ static const char WORD_START_HTML[] = R"rawl(<!doctype html>
   </body>
 </html>)rawl";
 
-static std::wstring WordStartHtml() {
+static std::wstring WordStartHtml(unsigned tabId) {
     int n = MultiByteToWideChar(CP_UTF8, 0, WORD_START_HTML, -1, nullptr, 0);
     std::wstring w((size_t)max(n, 1), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, WORD_START_HTML, -1, w.data(), n);
     if (!w.empty() && w.back() == L'\0') w.pop_back();
+    std::wstring wtab = std::to_wstring((unsigned long long)tabId);
+    size_t p = w.find(L"__WTAB__");
+    if (p != std::wstring::npos) w.replace(p, 8, wtab);
     return w;
 }
 
@@ -433,9 +438,64 @@ struct WordTab {
     wrl::ComPtr<ICoreWebView2> web;
     std::wstring title = L"Word";
     double zoom = 1.0;
+    unsigned id = 0;               // the tab's seat in the deck: the page's draft
+                                   // key (#wtab=<id>) and the session's own name
 };
 static std::vector<WordTab> g_wtabs;
 static int g_wact = -1;                       // the front tab
+
+// ---- the deck's ride: the open word tabs persist in settings.json ----
+// (ids in strip order, the front one, the id mint) so a restart opens the
+// same tabs, and every tab's page finds its own draft again under
+// #wtab=<id> - the word drafts' law ends with the tab that owns them, but
+// the APP closing keeps them, so the tabs have to come back to carry it.
+// Written on every open/close/activate, so even a hard death loses nothing.
+static std::vector<unsigned> g_wpend;   // a session's ids waiting for their controllers
+static unsigned g_wnextid = 0;          // the mint: never reissues a live id
+static int g_wrestoreAct = -1;          // the session's front tab, activated when the chain lands
+
+static void WordSessionSave() {
+    std::string deck;
+    for (auto& t : g_wtabs) deck += std::to_string((unsigned long long)t.id) + "\n";
+    AiSetSetting("word.deck", deck);
+    AiSetSetting("word.act", std::to_string(g_wact));
+    AiSetSetting("word.nextid", std::to_string((unsigned long long)g_wnextid));
+}
+
+static void EditorRestoreDeck() {
+    std::string deck = AiGetSetting("word.deck", "");
+    g_wnextid = (unsigned)strtoul(AiGetSetting("word.nextid", "0").c_str(), nullptr, 10);
+    g_wrestoreAct = atoi(AiGetSetting("word.act", "-1").c_str());
+    g_wpend.clear();
+    for (size_t i = 0; i < deck.size();) {
+        size_t e = deck.find('\n', i);
+        if (e == std::string::npos) e = deck.size();
+        unsigned id = (unsigned)strtoul(deck.substr(i, e - i).c_str(), nullptr, 10);
+        i = e + 1;
+        if (id) {
+            g_wpend.push_back(id);
+            if (id > g_wnextid) g_wnextid = id;
+        }
+    }
+}
+
+// the tab's draft dies with the tab: the page clears its own storage seat
+// (its law: closing the document IS getting rid of it), and only then the
+// surface closes - the script's completed callback owns the Close() call, so
+// the clear always lands (or fails) before the webview is gone. The fallback
+// in the script covers a page whose module never got to install its hook.
+static std::wstring WordClearDraftJsFor(unsigned id) {
+    std::wstring key = L"draft:" + std::to_wstring((unsigned long long)id);
+    std::wstring js =
+        L"(function(){try{if(window.__wordHostClosed){window.__wordHostClosed();return}"
+        L"var r=indexedDB.open('wordweb',1);"
+        L"r.onupgradeneeded=function(){r.result.createObjectStore('kv')};"
+        L"r.onsuccess=function(){r.result.transaction('kv','readwrite')"
+        L".objectStore('kv').delete('__DK__')}}catch(e){}})()";
+    size_t p = js.find(L"__DK__");
+    if (p != std::wstring::npos) js.replace(p, 6, key);
+    return js;
+}
 
 static void EditorTabsInvalidate() {          // the band repaints (the window
     if (g_etabs) InvalidateRect(g_etabs, nullptr, FALSE);   // exists from WM_CREATE)
@@ -489,6 +549,7 @@ static void EditorTabActivate(int i) {
     }
     StatusRepaint();
     if (!was) EditorRailSync();       // the rail's card photographs the new front tab
+    WordSessionSave();                // the front tab's seat rides out with every switch
     EditorTabsInvalidate();
 }
 
@@ -497,9 +558,20 @@ static void EditorTabOpen() {
     WebEnsureEnv();
     if (!g_wvEnv) return;
     g_edBuilding = true;
+    // the tab's seat: a session's pending id first (the restore's chain),
+    // otherwise a fresh one from the mint - never a reissue of a live id
+    unsigned id = 0;
+    if (!g_wpend.empty()) {
+        id = g_wpend.front();
+        g_wpend.erase(g_wpend.begin());
+    }
+    if (!id) id = ++g_wnextid;
+    else if (id > g_wnextid) g_wnextid = id;
     int idx = (int)g_wtabs.size();
     g_wtabs.push_back(WordTab{});    // the slot is reserved at once: a title must
                                      // not outrun its own controller's callback
+    g_wtabs.back().id = id;
+    WordSessionSave();               // the deck remembers the tab the moment it exists
     g_wvEnv->CreateCoreWebView2Controller(g.view,
         Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
             [idx](HRESULT hr, ICoreWebView2Controller* c) -> HRESULT {
@@ -510,6 +582,8 @@ static void EditorTabOpen() {
                     if (g_wact >= (int)g_wtabs.size()) g_wact = (int)g_wtabs.size() - 1;
                     EdSyncActive();
                     EditorTabsInvalidate();
+                    WordSessionSave();
+                    if (!g_wpend.empty()) EditorTabOpen();   // the session's next tab
                     return S_OK;
                 }
                 if (idx >= (int)g_wtabs.size()) {    // the world moved while this
@@ -580,9 +654,15 @@ static void EditorTabOpen() {
                             StatusRepaint();                            // the combo and the
                             return S_OK;                                // status line follow
                         }).Get(), &zkm);
-                std::wstring html = WordStartHtml();
+                std::wstring html = WordStartHtml(t.id);
                 if (!html.empty() && t.web) t.web->NavigateToString(html.c_str());
                 EditorTabActivate(idx);   // the new tab takes the stage at once
+                if (g_wpend.empty() && g_wrestoreAct >= 0) {
+                    int a = g_wrestoreAct;          // the chain is done: the session's
+                    g_wrestoreAct = -1;             // own front tab takes the stage back
+                    if (a >= 0 && a < (int)g_wtabs.size() && a != g_wact) EditorTabActivate(a);
+                }
+                if (!g_wpend.empty()) EditorTabOpen();   // the session's next tab chains in
                 return S_OK;
             }).Get());
 }
@@ -597,12 +677,29 @@ static void EditorTabCloseAt(int i) {
     bool wasActive = i == g_wact;
     if (g_wtabs[i].ctr) {
         g_wtabs[i].ctr->put_IsVisible(FALSE);
-        g_wtabs[i].ctr->Close();     // ends the surface; the tab's own state dies
+        // the tab's own state dies WITH its draft: the clear script runs first
+        // and its completed callback closes the surface, so the page's storage
+        // seat is gone (or refused) before the webview ends. The ComPtr rides
+        // the lambda: the surface stays alive until the script has spoken.
+        wrl::ComPtr<ICoreWebView2Controller> dying = g_wtabs[i].ctr;
+        if (g_wtabs[i].web) {
+            std::wstring js = WordClearDraftJsFor(g_wtabs[i].id);
+            g_wtabs[i].web->ExecuteScript(
+                js.c_str(),
+                Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                    [dying](HRESULT, LPCWSTR) -> HRESULT {
+                        if (dying) dying->Close();
+                        return S_OK;
+                    }).Get());
+        } else {
+            dying->Close();
+        }
     }
     g_wtabs.erase(g_wtabs.begin() + i);
     if (g_wtabs.empty()) {
         g_wact = -1;
         EdSyncActive();
+        WordSessionSave();           // the empty deck rides out before the mode flips
         EditorToggle(false);         // the last tab closed: the reader owns the stage
         return;
     }
@@ -612,6 +709,7 @@ static void EditorTabCloseAt(int i) {
     } else if (i < g_wact) {
         g_wact--;                    // a tab ahead of the front one left: reindex
     }
+    WordSessionSave();
     EditorTabsInvalidate();
 }
 

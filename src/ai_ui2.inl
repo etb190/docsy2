@@ -3214,7 +3214,11 @@ static void SessionSaveAll() {
         if (!Do.path.empty()) PdfRememberPage(Do);
     }
     // the editor IS Word now: Word owns its documents, its recents and its
-    // own save road, so the host has nothing of its own to ride out here.
+    // own save road, but the host keeps one thing of its own - the open word
+    // tabs' deck (ids, front seat, id mint), because the page's drafts live
+    // only while their tabs do: the app closing keeps them, so the tabs must
+    // come back on the next launch to carry them.
+    WordSessionSave();
     AiSetSetting("app.aion", g_aiOn ? "1" : "0");
     AiSetSetting("app.notes", g_sideNotes ? "1" : "0");
     AiSetSetting("app.sideon", g.sideOn ? "1" : "0");
@@ -3368,6 +3372,10 @@ static void SessionRestore(const wchar_t* cli) {
         g_webSide = rail == "1";
         WebToggle(true);
     } else if (view == "editor") {
+        EditorRestoreDeck();                   // the word tabs' own deck: the ids seed
+                                               // the open chain first, so every tab
+                                               // starts under the draft key it left
+                                               // with and the session's drafts come back
         EditorToggle(true);
         std::string edoc = AiGetSetting("app.edoc", "");
         if (!edoc.empty() && WxFileExists(WxW(edoc).c_str())) EditorOpenFile(WxW(edoc));
