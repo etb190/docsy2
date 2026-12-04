@@ -452,6 +452,10 @@ static std::wstring WordStartHtml(unsigned tabId) {
 // divider between inactive tabs, the active tab marked by the green top rule,
 // the muted close x that reddens under the cursor, and the + that opens the
 // next document.
+struct WordAsm {                   // one docx stream's assembly: chunks land by
+    std::string b64;               // stream id and the end finalizes its own - two
+    int n = 0, got = 0;            // streams in flight never touch each other's bytes
+};
 struct WordTab {
     wrl::ComPtr<ICoreWebView2Controller> ctr;
     wrl::ComPtr<ICoreWebView2> web;
@@ -459,12 +463,15 @@ struct WordTab {
     double zoom = 1.0;
     unsigned id = 0;               // the tab's seat in the deck: the page's draft
                                    // key (#wtab=<id>) and the session's own name
-    // the docx stream's seat: the page's save roads arrive as chunked base64
+    // the docx streams' seats: the page's save roads arrive as chunked base64
     // webmessages (the shim wrapper posts the document's own export bytes),
-    // reassembled here before the write-out lands on disk
-    std::wstring asId, asName, asPath, asSaveTo;
-    std::string asB64;
-    int asN = 0, asGot = 0;
+    // reassembled here before the write-out lands on disk. ONE SEAT PER STREAM
+    // ID: the close prompt's Save and the page's own 30-second draft tick can
+    // be in flight at once, and the old single seat let the tick's chunks
+    // reset the save's mid-air - the end came up short, the save "timed out",
+    // and the window refused to quit. The oldest abandoned stream evicts
+    // first, so memory stays bounded no matter how many streams a page fires.
+    std::map<std::wstring, WordAsm> asmQ;
 };
 static std::vector<WordTab> g_wtabs;
 static int g_wact = -1;                       // the front tab
@@ -733,8 +740,18 @@ struct WordCloseFlow {
 };
 static WordCloseFlow g_wclose;
 
+static void WordDisarmSaveSeats() {
+    // the armed saveTo burns on use; a gate that dies without a save (a fail,
+    // a cancel, a timeout) disarms every tab - a stale seat must never hijack
+    // the user's next Ctrl+S to some old path
+    for (auto& t : g_wtabs)
+        if (t.web) t.web->ExecuteScript(
+            L"(function(){try{window.__docsySaveTo=''}catch(e){}})()", nullptr);
+}
+
 static void WordCloseReset() {
     if (g.main) KillTimer(g.main, 4742);
+    WordDisarmSaveSeats();
     g_wclose = WordCloseFlow{};
 }
 
@@ -746,6 +763,7 @@ static void WordSaveFailed(const wchar_t* why) {
     KillTimer(g.main, 4742);
     std::wstring msg = std::wstring(L"Save failed: ") + why;
     SetStatusHold(msg);
+    WordDisarmSaveSeats();
     g_wclose = WordCloseFlow{};              // the window (or tab) stays: a refused
 }                                            // save is not a close, the reader's law
 
@@ -781,7 +799,6 @@ static void WordSaveOne(int idx, const std::wstring& path) {
         return;
     }
     WordTab& t = g_wtabs[idx];
-    t.asSaveTo = path;
     g_wclose.saving = true;
     if (g.main) SetTimer(g.main, 4742, 20000, nullptr);   // a hung page never blocks
                                                           // the close forever
@@ -843,7 +860,7 @@ static void WordSaveChainNext() {
         o.lpstrDefExt = L"docx";
         if (!GetSaveFileNameW(&o)) {           // cancel: the close aborts here, the
             SetStatusHold(L"Save canceled");   // document stays exactly as it was
-            g_wclose = WordCloseFlow{};
+            WordCloseReset();
             return;
         }
         path = buf;
@@ -856,15 +873,12 @@ static void WordSaveChainNext() {
 
 // the docx stream's write-out: the reassembled bytes land on the save's own
 // target (the prompt's chosen path) and on the autosave copy, then the close
-// chain walks on
-static void WordDocxEnd(int idx, const std::wstring& saveTo, const std::wstring& name) {
+// chain walks on. ok=false means that ONE stream came up short - the page's
+// other streams carry on untouched, their seats their own.
+static void WordDocxEnd(int idx, const std::wstring& saveTo, const std::wstring& name,
+                        bool ok, std::vector<unsigned char>& bytes) {
     if (idx < 0 || idx >= (int)g_wtabs.size()) return;
     WordTab& t = g_wtabs[idx];
-    std::vector<unsigned char> bytes;
-    bool ok = WordB64Decode(t.asB64, bytes) && !bytes.empty();
-    t.asB64.clear();
-    t.asId.clear();
-    t.asN = t.asGot = 0;
     if (!ok) {
         if (!saveTo.empty() && g_wclose.saving) WordSaveFailed(L"the document bytes did not arrive");
         return;
@@ -889,38 +903,32 @@ static void WordDocxChunk(int idx, const std::wstring& m) {
     WordTab& t = g_wtabs[idx];
     std::wstring kind = WebJsonField(m, L"kind");
     std::wstring id = WebJsonField(m, L"id");
+    if (id.empty()) return;
     if (kind == L"chunk") {
-        if (t.asId != id) {                    // a fresh stream: the seat resets
-            t.asId = id;
-            t.asB64.clear();
-            t.asN = t.asGot = 0;
-        }
         int i = (int)wcstol(WebJsonField(m, L"i").c_str(), nullptr, 10);
         int n = (int)wcstol(WebJsonField(m, L"n").c_str(), nullptr, 10);
         if (n <= 0 || n > 8192 || i < 0 || i >= n) return;
-        if (t.asN == 0) t.asN = n;
-        if (i != t.asGot || (int)t.asB64.size() > (1 << 27)) {
-            t.asId.clear();                    // a gap or an oversized stream: the
-            t.asB64.clear();                   // seat is lost, the end decides
-            t.asN = t.asGot = 0;
-            return;
+        WordAsm& a = t.asmQ[id];               // this stream's own seat: the page's
+        if (a.n == 0) a.n = n;                 // draft tick may stream beside the
+        if (i != a.got || (int)a.b64.size() > (1 << 27)) {
+            t.asmQ.erase(id);                  // a gap or an oversized stream: that
+            return;                            // stream dies, its end decides
         }
-        t.asB64 += WxU(WebJsonField(m, L"d"));
-        t.asGot++;
+        a.b64 += WxU(WebJsonField(m, L"d"));
+        a.got++;
+        while (t.asmQ.size() > 6)              // the oldest abandoned stream evicts
+            t.asmQ.erase(t.asmQ.begin());      // first - memory stays bounded
         return;
     }
     if (kind == L"end") {
-        bool complete = t.asId == id && t.asN > 0 && t.asGot == t.asN;
+        auto it = t.asmQ.find(id);
+        bool complete = it != t.asmQ.end() && it->second.n > 0 && it->second.got == it->second.n;
+        std::vector<unsigned char> bytes;
+        if (complete) complete = WordB64Decode(it->second.b64, bytes) && !bytes.empty();
+        if (it != t.asmQ.end()) t.asmQ.erase(it);
         std::wstring saveTo = WordUrlDecode(WebJsonField(m, L"saveTo"));
         std::wstring name = WordUrlDecode(WebJsonField(m, L"name"));
-        t.asId.clear();
-        t.asN = t.asGot = 0;
-        if (!complete) {
-            if (!saveTo.empty() && g_wclose.saving)
-                WordSaveFailed(L"the document stream came up short");
-            return;
-        }
-        WordDocxEnd(idx, saveTo, name);
+        WordDocxEnd(idx, saveTo, name, complete, bytes);
     }
 }
 
@@ -938,14 +946,17 @@ static void WordProbeAnswer(int i, const std::wstring& j) {
         g_wclose.pending = 0;
         if (gone || WebJsonField(j, L"dirty") != L"1") {
             int ti = g_wclose.tabIdx;
-            g_wclose = WordCloseFlow{};
+            WordCloseReset();
             WordTabCloseNow(ti);               // clean: the x just closes
             return;
         }
         int r = AskPrompt3(L"", L"This document has unsaved changes. Save them before closing it?",
                            L"Cancel", L"Don't Save", L"Save");
-        if (r == 0) { g_wclose = WordCloseFlow{}; return; }        // cancel: nothing moves
-        if (r == 1) { int ti = g_wclose.tabIdx; g_wclose = WordCloseFlow{}; WordTabCloseNow(ti); return; }
+        if (r != 1 && r != 2) {                                    // Cancel, Escape, an
+            WordCloseReset();               // outside click: nothing moves, the
+            return;                         // dismissal is NOT a save
+        }
+        if (r == 1) { int ti = g_wclose.tabIdx; WordCloseReset(); WordTabCloseNow(ti); return; }
         g_wclose.tabs.push_back(i);
         g_wclose.paths.push_back(WordUrlDecode(WebJsonField(j, L"path")));
         g_wclose.names.push_back(WordUrlDecode(WebJsonField(j, L"name")));
@@ -967,16 +978,26 @@ static void WordProbeAnswer(int i, const std::wstring& j) {
 // counted the silent ones as clean) - the shared prompt decides what happens
 // to the window
 static void WordProbeVerdict() {
+    static bool walking = false;
+    if (walking) return;                       // a verdict is already on its road: a
+                                               // timer's re-entry must not stack a
+                                               // second ask on the first one
+    walking = true;
     HWND h = g_wclose.hwnd;
     bool wordDirty = !g_wclose.tabs.empty();
     if (!wordDirty && !ReaderAnyDirty()) {     // nothing needs a word: the reader's
         WordCloseReset();                      // own gate never even shows
+        walking = false;
         if (h) DestroyWindow(h);
         return;
     }
     int r = AskPrompt3(L"", L"You have unsaved changes. Save them before closing Docsy?",
                        L"Cancel", L"Don't Save", L"Save");
-    if (r == 0) { g_wclose = WordCloseFlow{}; return; }            // the window stays
+    walking = false;                           // the ask is answered: the road is free
+    if (r != 1 && r != 2) {                    // Cancel, Escape, an outside click - the
+        WordCloseReset();                      // window stays, nothing saved, nothing
+        return;                                // closed (the dismissal is NOT a save)
+    }
     if (r == 1) {                       // don't save: the reader's panes die as they
         WordCloseReset();               // always did - word's drafts survive them all,
         if (h) DestroyWindow(h);        // so a reopen still finds every document
@@ -1199,7 +1220,13 @@ static const wchar_t* const kEdArmScript = LR"docsyarm(
       var stream = function(id, name, path, bytes, auto, saveTo){
         try{
           if (!bytes || !bytes.byteLength || bytes.byteLength > 134217728) return;
-          window.__docsySaveTo = '';
+          // (the __docsySaveTo seat is NOT cleared here: the page's own draft
+          // tick and recovery copies stream through this road every few
+          // seconds, and a mid-flight stream used to burn the seat the host
+          // armed for the close prompt's Save - the page's real saveDocx*
+          // then took its own road, no bytes ever came, the save "timed out"
+          // and the window refused to quit. The seat burns only when the
+          // host-directed branch below actually takes it.)
           var b = b64(bytes), N = 65536, parts = Math.max(1, Math.ceil(b.length / N));
           for (var i = 0; i < parts; i++)
             post({kind:'chunk', id:id, i:String(i), n:String(parts), d:b.substr(i*N, N)});
@@ -1221,9 +1248,13 @@ static const wchar_t* const kEdArmScript = LR"docsyarm(
           var base = name.split(/[\\\/]/).pop() || 'Draft.docx';
           var path = typeof args[2] === 'string' ? args[2] : '';
           if (saveTo && bytes) {
-            // the host-directed save (the close prompt's Save): no picker ever
-            // opens - the bytes ride to the host, the draft store remembers
-            // the content, the page marks itself saved at the chosen path
+            // the host-directed save (the close prompt's Save): the seat burns
+            // on use - one directed save per arm - so a page stream can never
+            // hijack a later save to the armed path
+            window.__docsySaveTo = '';
+            // no picker ever opens - the bytes ride to the host, the draft
+            // store remembers the content, the page marks itself saved at
+            // the chosen path
             try{ if (typeof orig.saveDocxNew === 'function') orig.saveDocxNew(base, bytes, true); }catch(e){}
             stream('s'+(++seq)+':'+Date.now(), base, path, bytes, true, saveTo);
             return {ok:true, path:saveTo};
@@ -1532,7 +1563,11 @@ static void EditorToggle(bool on) {
     g_editOn = on;
     AiModeChanged();                               // the panel rebinds: Word <-> reader
     if (on) {
-        g_edSide = g.sideOn;
+        // Word's thumbnails stand is Word's OWN: read from the store, never
+        // copied off the reader. Each stage's stand rides its own key -
+        // app.edside here, app.sideon in the reader, app.webside in the
+        // browser - and opening a sidebar in one room leaves the others alone.
+        g_edSide = AiGetSetting("app.edside", "1") != "0";
         if (g_webOn) WebToggle(false);
         if (g.side) ShowWindow(g.side, (g_edSide && !g.full) ? SW_SHOWNOACTIVATE : SW_HIDE);
         if (g.rail && !g.full) ShowWindow(g.rail, SW_SHOWNOACTIVATE);
@@ -1548,7 +1583,8 @@ static void EditorToggle(bool on) {
         if (g_wtabs.empty()) EditorRestoreDeck();
         EditorEnsureInit();                                    // the toolbar's row
     } else {
-        g.sideOn = g_edSide;
+        // the reader comes back to its OWN stand (app.sideon, applied below):
+        // no copy of Word's - the rooms are independent
         // Word keeps its own state (its recents, its autosave, its ribbon's
         // save road); every tab rides hidden in its controller, so switching
         // back to the reader costs nothing and the documents survive.
