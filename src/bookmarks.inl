@@ -385,13 +385,65 @@ static void EnsureHostFavicon(const std::wstring& host) {
 
         const wchar_t* const ua = L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
         bool ok = false;
+        // The cache keeps ONLY bytes the app's own decoders are proven to read:
+        // every road's answer is decoded and re-encoded to PNG before it lands
+        // on disk. GDI+'s ICO codec predates Vista's PNG-in-ICO convention and
+        // chokes on exactly the container Google Scholar serves (an .ico whose
+        // four frames are all PNG) - the old code wrote those bytes as-is, the
+        // arrive step's WxLoadIcon could not read them back, deleted the file,
+        // and the next fetch wrote the same undecodable .ico again: a loop the
+        // bookmark paid for with a bare tile forever, while the roads that
+        // could have answered (Google's s2 PNG) were never asked because the
+        // first road kept "succeeding". An answer that will not decode now
+        // falls through to the next road - scholar's lands on s2's PNG - and
+        // whatever is cached decodes for good. webext.log carries every
+        // verdict, so a bare tile always has numbers behind it.
         auto tryUrl = [&](const std::wstring& url) {
             if (ok || url.empty()) return;
-            d.clear();
-            if (WxHttpGet(url, ua, d, err) && isValidImg(d)) {
-                WxWriteFile(p, d.data(), d.size());
-                ok = true;
+            d.clear(); err.clear();
+            if (!WxHttpGet(url, ua, d, err) || !isValidImg(d)) {
+                WxLogf(L"fav: %s - road %s gave no usable answer (%s, %u bytes)",
+                       host.c_str(), url.c_str(), err.c_str(), (unsigned)d.size());
+                return;
             }
+            bool saved = false;
+            IStream* in = nullptr;
+            if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &in)) && in) {
+                in->Write(d.data(), (ULONG)d.size(), nullptr);
+                LARGE_INTEGER z{}; in->Seek(z, STREAM_SEEK_SET, nullptr);
+                Gdiplus::Bitmap* src = Gdiplus::Bitmap::FromStream(in);
+                if (src && src->GetLastStatus() == Gdiplus::Ok && src->GetWidth() > 0) {
+                    IStream* out = nullptr;
+                    if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &out)) && out) {
+                        const CLSID png{ 0x557CF406, 0x1A04, 0x11D3, { 0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E } };
+                        if (src->Save(out, &png, nullptr) == Gdiplus::Ok) {
+                            STATSTG stg{};
+                            if (SUCCEEDED(out->Stat(&stg, STATFLAG_NONAME)) && stg.cbSize.QuadPart > 64) {
+                                HGLOBAL h = nullptr;
+                                if (SUCCEEDED(GetHGlobalFromStream(out, &h)) && h) {
+                                    void* pv = GlobalLock(h);
+                                    if (pv) {
+                                        const unsigned char* b = (const unsigned char*)pv;
+                                        if (b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') {
+                                            WxWriteFile(p, b, (unsigned long)stg.cbSize.QuadPart);
+                                            saved = true;
+                                        }
+                                        GlobalUnlock(h);
+                                    }
+                                }
+                            }
+                        }
+                        out->Release();    // fDeleteOnRelease: the stream's memory goes with it
+                    }
+                }
+                if (src) delete src;
+                in->Release();
+            }
+            if (saved) WxLogf(L"fav: %s - road %s cached as PNG (%u bytes in)",
+                              host.c_str(), url.c_str(), (unsigned)d.size());
+            else WxLogf(L"fav: %s - road %s would not decode (%u bytes); the next road takes it",
+                        host.c_str(), url.c_str(), (unsigned)d.size());
+            ok = saved;
         };
         // 1. the classic /favicon.ico - most sites still keep one there
         tryUrl(L"https://" + host + L"/favicon.ico");
