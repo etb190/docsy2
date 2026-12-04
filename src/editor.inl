@@ -646,6 +646,23 @@ static void EditorTabOpen() {
                 wrl::ComPtr<ICoreWebView2Controller2> c2;
                 if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c2))) && c2)
                     c2->put_DefaultBackgroundColor({ 255, 0xf3, 0xf2, 0xf1 });
+                // the black under Word's main view was the page's own dark
+                // canvas: its CSS flips every var (--canvas #1e1e1e, chrome
+                // #252525) behind @media(prefers-color-scheme:dark) when no
+                // data-theme rides <html>, and its startup hands the
+                // attribute to its stored "system" choice - so a dark-mode
+                // Windows painted the sheet's surroundings near-black on the
+                // bottom and the right. The pin rides in before the page's
+                // first script (document-created) and a MutationObserver
+                // re-pins the attribute the moment the app's own "system"
+                // pick strips it again; an explicit dark pick inside Word
+                // still wins - the observer only fills an EMPTY attribute.
+                t.web->AddScriptToExecuteOnDocumentCreated(
+                    L"(function(){try{var d=document.documentElement;if(!d)return;"
+                    L"var pin=function(){if(!d.getAttribute('data-theme'))d.setAttribute('data-theme','light');};"
+                    L"pin();"
+                    L"new MutationObserver(pin).observe(d,{attributes:true,attributeFilter:['data-theme']});"
+                    L"}catch(e){}})();", nullptr);
                 EventRegistrationToken ptk;
                 t.web->add_PermissionRequested(
                     Microsoft::WRL::Callback<ICoreWebView2PermissionRequestedEventHandler>(

@@ -992,8 +992,12 @@ function placeBookmark(w){   // the armed click found a word: the gold lands,
 $("bBook").onclick=function(){
   if(S.book){
     // the round trip: scroll the keeper a third of the way down the card,
-    // flash it, clear the seat, and arm the next placement - one click, the
-    // whole cycle, "another one automatically"
+    // flash it, clear the seat - and the star goes back to PLAIN. The armed
+    // gold used to ride the jump's tail (one click planted the next round),
+    // so the visit back to your place left the star lit yellow as if the
+    // booking never ended; the armed face now waits for the user's own
+    // second click - the plain star's "click the star, then a word" is the
+    // only road to the next keeper.
     var dig=$("digest");
     if(S.book.range){
       var rr=S.book.range.getBoundingClientRect();
@@ -1005,9 +1009,9 @@ $("bBook").onclick=function(){
       bookPlate.classList.add("flash");
     }
     clearBook();
-    S.bmArmed=true;
+    S.bmArmed=false;
     starPaint();
-    toast("Bookmark cleared - click a word to plant the next");
+    toast("Bookmark cleared");
     setTimeout(function(){
       S.bookFlash=null;
       if(!S.book){ bookPlate.classList.remove("flash"); bookPlate.style.display="none"; }
