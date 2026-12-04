@@ -368,8 +368,16 @@ static LRESULT CALLBACK WebStripProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_TIMER:
         if (wp == 3) {                             // the loading line sweeps the pill's foot:
-            if (!IsRectEmpty(&g_webOmni))          // only the pill repaints - the toolbar's
-                InvalidateRect(h, &g_webOmni, FALSE);   // buttons hold still at 60fps, and
+            if (!IsRectEmpty(&g_webOmni)) {        // only the foot's own band repaints - the
+                                                   // sweep is the bar's one mover, and the
+                                                   // address field never hears the timer
+                                                   // (the whole-pill invalidate rode the
+                                                   // field's rows too, and the parent's
+                                                   // paint over the child was the flashing
+                                                   // the user watched through every load)
+                RECT sw{ g_webOmni.left, g_webOmni.bottom - TABF(5), g_webOmni.right, g_webOmni.bottom };
+                InvalidateRect(h, &sw, FALSE);
+            }
             if (g.bar) InvalidateRect(g.bar, nullptr, FALSE);   // the tabs' spinners ride the band
             return 0;
         }
@@ -522,8 +530,15 @@ static void WebBarLayout() {
     for (int i = 0; i < (int)g_wx.size() && vis.size() < 5; i++)   // icons ride g_wx alone now:
         if (g_wx[i].enabled && !g_wx[i].popup.empty()) vis.push_back(i);   // g_wxOk was the listing
     int n = (int)vis.size();                       // call's verdict, and a listing that fails
-    int right0 = (int)g_wbR[WB_NEWTAB].left - (pitch - d);   // while the folders still run must
-    for (int k = 0; k < n; k++) {                  // never take the faces with it
+    int right0 = (int)g_wbR[WB_PDF].left - (pitch - d);   // the icons start LEFT of the reader-hand
+                                                         // button, each on its own seat: the old
+                                                         // start (one pitch left of the +) parked
+                                                         // the last icon EXACTLY on the hand's rect
+                                                         // - pitch and face are the same width - so
+                                                         // the hand ate every click meant for the
+                                                         // icon and its glyph shone from under it
+    for (int k = 0; k < n; k++) {                  // while the folders still run must
+                                                   // never take the faces with it
         int right = right0 - (n - 1 - k) * pitch;
         g_wxR.push_back(RECT{ right - d, cy, right, cy + d });
         g_wxIdx.push_back(vis[k]);
@@ -561,8 +576,18 @@ static void WebBarLayout() {
 static void WebSyncOmnibox() {
     if (!g_wedit || GetFocus() == g_wedit) return;
     WebTab* t = WebCur();
-    SetWindowTextW(g_wedit, t ? WebHostOf(t->url).c_str() : L"");   // idle: the site, like Safari
-    if (g_wstrip) InvalidateRect(g_wstrip, nullptr, FALSE);         // the padlock hugs the text
+    std::wstring want = t ? t->url : L"";            // the full address, every state:
+                                                    // the site-only idle game is over
+    wchar_t has[2048] = L"";
+    GetWindowTextW(g_wedit, has, 2048);
+    if (want == has) return;                        // the same address again: the field
+                                                    // holds still - SetWindowText on
+                                                    // identical text repaints the edit
+                                                    // for nothing, and a load's
+                                                    // SourceChanged storm fired it on
+                                                    // every hop of the redirect chain
+    SetWindowTextW(g_wedit, want.c_str());
+    if (g_wstrip) InvalidateRect(g_wstrip, nullptr, FALSE);   // the padlock hugs the text
 }
 
 static LRESULT CALLBACK WebEditProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
@@ -600,7 +625,7 @@ static LRESULT CALLBACK WebEditProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 static void WebSyncOmniboxForce() {
     if (!g_wedit) return;
     WebTab* t = WebCur();
-    SetWindowTextW(g_wedit, t ? WebHostOf(t->url).c_str() : L"");
+    SetWindowTextW(g_wedit, t ? t->url.c_str() : L"");   // the full address, every state
     if (g_wstrip) InvalidateRect(g_wstrip, nullptr, FALSE);
 }
 

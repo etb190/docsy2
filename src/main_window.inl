@@ -402,7 +402,16 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         g_etabs = CreateWindowExW(0, L"DocsyWordTabs", nullptr,    // Word's tab band:
                                   WS_CHILD, 0, 0, 0, 0, h, nullptr, g.hinst, nullptr);   // one doc per tab
         g_wstrip = CreateWindowExW(0, L"DocsyWebStrip", nullptr,   // the browser's Safari toolbar,
-                                   WS_CHILD, 0, 0, 0, 0, h, nullptr, g.hinst, nullptr);   // hidden until Web
+                                   WS_CHILD | WS_CLIPCHILDREN, 0, 0, 0, 0, h, nullptr, g.hinst, nullptr);   // hidden until Web; the clip is the omnibox's
+                                                                                     // calm: the field is this bar's child, and
+                                                                                     // every parent repaint that rode over it -
+                                                                                     // hover, nav events, the load sweep's 60fps
+                                                                                     // timer - painted the pill on top of the
+                                                                                     // address before the edit repainted itself,
+                                                                                     // which was the field's flashing through
+                                                                                     // every load. The parent's paint now clips
+                                                                                     // around the child, and the child owns its
+                                                                                     // pixels for good.
         DragAcceptFiles(h, TRUE); DragAcceptFiles(g.view, TRUE); DragAcceptFiles(g.side, TRUE);
         DwmApply(h);   // rounded corners + themed 1px border (Windows 11; no-op before)
         return 0;

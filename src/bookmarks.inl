@@ -346,18 +346,23 @@ static void EnsureHostFavicon(const std::wstring& host) {
     if (std::find(g_wxFavBusy.begin(), g_wxFavBusy.end(), host) != g_wxFavBusy.end()) return;
     std::wstring p = BmFavPath(host);
     if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) return;
-    // A miss is remembered, not for life: a marker older than a day retires so
-    // a site that was offline, or whose icon arrived after the first attempt,
-    // gets its real favicon on a later road instead of wearing the letter tile
-    // for the rest of its days (Google Scholar's case: one hiccup, forever bare)
+    // A miss is remembered, not for life: a marker older than half an hour
+    // retires so a site whose first attempt met a dead Wi-Fi, a waking machine
+    // or one dead road gets its real favicon on a later road instead of
+    // wearing the letter tile for the rest of its days. The span is thirty
+    // minutes - the old day-long stand turned ONE failed fetch (a launch
+    // before the network came up was enough) into a bare bookmark for a day
+    // and the next one too; Google Scholar paid it in full. The busy list and
+    // the marker itself keep the retire-and-retry from hammering: one flight
+    // per host, and a fresh miss answers with two file attributes, nothing more.
     WIN32_FILE_ATTRIBUTE_DATA fa{};
     if (GetFileAttributesExW((p + L".miss").c_str(), GetFileExInfoStandard, &fa)) {
         FILETIME now{};
         GetSystemTimeAsFileTime(&now);
         unsigned long long wrote = ((unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime;
         unsigned long long stamp = ((unsigned long long)now.dwHighDateTime << 32) | now.dwLowDateTime;
-        if (stamp - wrote < 24ull * 3600 * 10000000ull) return;   // a fresh miss stands
-        DeleteFileW((p + L".miss").c_str());                      // a stale one retires
+        if (stamp - wrote < 30ull * 60 * 10000000ull) return;   // a fresh miss stands
+        DeleteFileW((p + L".miss").c_str());                    // a stale one retires
     }
     g_wxFavBusy.push_back(host);
     WxMkdirs(BmFavDir());
@@ -459,13 +464,17 @@ static void BmFaviconArrived(std::wstring* host) {   // WM_APP+9, the UI thread:
     }
     bool any = false;
     for (Bm& b : g_bm) {
-        if (b.ico || !b.icoTried || b.url.empty()) continue;
+        if (b.ico || b.url.empty()) continue;    // no icoTried gate: a bookmark whose
+                                                 // first attempt met a miss marker
+                                                 // still wears its letter tile here,
+                                                 // and the fetch landing is the moment
+                                                 // that tile must turn into the icon
         std::wstring hp = BmHostOf(b.url);
         if (host && hp != *host) continue;
         std::wstring p = BmFavPath(hp);
         if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
         b.ico = WxLoadIcon(p);
-        any = true;
+        if (b.ico) { b.icoTried = true; any = true; }
     }
     delete host;
     if (any) BmRepaint();
@@ -490,7 +499,12 @@ static void BmEnsureIco(Bm& b) {
         b.icoTried = true;
         return;
     }
-    b.icoTried = true;
+    // no latch when the file is absent: a fresh miss marker parks the roads,
+    // and the moment it retires - half an hour after the failed attempt - this
+    // paint-path call walks them again. The bookmark heals inside the session
+    // that missed it, instead of a day and a restart later; until then the
+    // marker and the busy list answer each per-paint call with two file
+    // attributes and one list scan, nothing heavier.
     EnsureHostFavicon(host);
 }
 
