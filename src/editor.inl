@@ -1134,7 +1134,12 @@ static void EditorTabActivate(int i) {
 // `if(!d)return` returned for good; the style append threw on null head).
 // The boot therefore waits for the parser to insert them (MutationObserver on
 // document), which is still before the page's first module script; a 1.2s
-// watchdog re-pins and re-plants anything the page strips later.
+// watchdog re-plants the edge override if the page strips it later.
+// The theme is NOT touched: the page wears its own night on a dark-mode
+// Windows (its CSS follows prefers-color-scheme when no explicit pick is
+// stored) and its own light on a light one - an earlier build pinned
+// data-theme=light here to chase the band and white-washed Word (the band
+// was never the scheme, it was the .app card's gutters, killed below).
 static const wchar_t* const kEdArmScript = LR"docsyarm(
 (function(){
   try{
@@ -1150,15 +1155,11 @@ static const wchar_t* const kEdArmScript = LR"docsyarm(
         if (window.localStorage && localStorage.getItem('aidocs.autoSave') === null)
           localStorage.setItem('aidocs.autoSave', '1');
       }catch(e){}
-      var pin = function(){ if(d && !d.getAttribute('data-theme')) d.setAttribute('data-theme','light'); };
-      pin();
-      try{ new MutationObserver(pin).observe(d,{attributes:true,attributeFilter:['data-theme']}); }catch(e){}
       var ensure = function(){
         try{
           if (!document.getElementById('__docsyEdge')) {
             var s = document.createElement('style'); s.id = '__docsyEdge';
-            s.textContent = 'body{background:#fff !important}'
-              + '.app{height:100% !important;margin:0 !important;border:0 !important;'
+            s.textContent = '.app{height:100% !important;margin:0 !important;border:0 !important;'
               + 'border-radius:0 !important;box-shadow:none !important}';
             (document.head||d).appendChild(s);
           }
@@ -1167,7 +1168,7 @@ static const wchar_t* const kEdArmScript = LR"docsyarm(
       ensure();
       setInterval(function(){
         try{
-          pin(); ensure();
+          ensure();
           var to = window.__docsyScrollTo;
           if (to && document.querySelector('.doc-page')) {
             var el = document.querySelector('.editor-scroll') || document.scrollingElement;
@@ -1342,20 +1343,21 @@ static void EditorTabOpen() {
                 wrl::ComPtr<ICoreWebView2Controller2> c2;
                 if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c2))) && c2)
                     c2->put_DefaultBackgroundColor({ 255, 0xf3, 0xf2, 0xf1 });
-                // The black band under and beside the Word view lived in TWO
-                // layers, and kEdArmScript above is the only thing that
-                // reaches both. (1) The page's own CSS: `@media screen`
-                // (matching ALWAYS) paints body #1c1c1c, and .app floats
-                // above it margin 0 8px 8px 0 with a 1px #555 border and a
-                // 12px black shadow - an 8px gutter under and right of the
-                // app card, near-black with the shadow in BOTH Windows
-                // themes. (2) The dark scheme: with no data-theme riding
-                // <html>, @media(prefers-color-scheme:dark) flips the whole
-                // palette near-black on a dark-mode Windows. The pin forces
-                // light unless an explicit dark pick lands later; the
-                // observer only fills an EMPTY attribute. The same script
-                // wraps the page's own desktop shim (the save roads, the
-                // close-check protocol, the menu dispatch) so the docx
+                // The black band under and beside the Word view was the page's
+                // own floating-card look, in ONE layer: `@media screen` paints
+                // body #1c1c1c and .app floats above it margin 0 8px 8px 0
+                // with a 1px #555 border and a 12px black shadow - an 8px
+                // gutter under and right of the app card, near-black with the
+                // shadow in BOTH Windows themes. kEdArmScript's edge override
+                // (margin 0, border 0, shadow none, height 100%) is what kills
+                // it - NOT a theme pin: an earlier build pinned
+                // data-theme=light chasing this band and only white-washed
+                // Word, hurting eyes on a dark Windows. The page's palette is
+                // the page's own business: it follows prefers-color-scheme
+                // when no explicit pick is stored and honors the user's own
+                // dark pick inside Word - the host pins nothing. The same
+                // script wraps the page's own desktop shim (the save roads,
+                // the close-check protocol, the menu dispatch) so the docx
                 // bytes, the dirty verdicts and the scroll seats become
                 // host-visible: see the save plumbing block above.
                 t.web->AddScriptToExecuteOnDocumentCreated(kEdArmScript, nullptr);
