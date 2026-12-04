@@ -331,6 +331,51 @@ static bool SvWaitIdle(HWND h) {               // the quit's saves ride the thre
     return ok;
 }
 
+// ---- the reader panes' half of the close gate: editor.inl's Word flow ----
+// ---- walks into these once the shared prompt has its Save answer ----
+static bool ReaderAnyDirty() {
+    auto paneDirty = [&](bool b) {
+        std::vector<DocState>& T = Tabs(b);
+        if (T.empty()) return DocDirty(DV(b));    // a pane that never tabbed: the live state alone
+        for (int i = 0; i < (int)T.size(); i++)
+            if (DocDirty(i == Act(b) ? DV(b) : T[i])) return true;
+        return false;
+    };
+    return paneDirty(false) || paneDirty(true);
+}
+
+static bool ReaderCloseSaveAll(HWND h) {
+    // Save writes every dirty tab of both panes in place - a session holds a
+    // live engine handle, so its document saves without coming forward - and
+    // a failed write keeps the window up.
+    auto savePane = [&](bool b) -> bool {
+        std::vector<DocState>& T = Tabs(b);
+        if (T.empty()) {
+            if (!DocDirty(DV(b))) return true;
+            std::wstring err;
+            if (!SvEnqueue(DV(b), DV(b).path, err)) {
+                SetStatusHold(std::wstring(L"Save failed: ") + err);
+                return false;
+            }
+            return true;
+        }
+        for (int i = 0; i < (int)T.size(); i++) {
+            DocState& S = (i == Act(b)) ? DV(b) : T[i];
+            if (!S.n || !DocDirty(S)) continue;
+            std::wstring err;
+            if (!SvEnqueue(S, S.path, err)) {
+                SetStatusHold(std::wstring(L"Save failed: ") + err);
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!savePane(false)) return false;          // a failed save is not a closed window
+    if (!savePane(true)) return false;
+    if (!SvWaitIdle(h)) return false;            // the writes ride their thread: the
+    return true;                                 // window stays live until the last lands
+}
+
 static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_CREATE: {
@@ -768,6 +813,14 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (wp == 7) { WebCaptureTick(); return 0; }   // the web thumbs' capture pump
+        if (wp == 4740) { WordAutoTick(); return 0; }  // word's minute tick: the scroll
+                                                       // seats ride out, the autosave
+                                                       // folder prunes (the docx bytes
+                                                       // ride the page's own draft tick)
+        if (wp == 4742) {                              // a close-time save's guard: the
+            WordSaveTimedOut();                        // page never answered - the save
+            return 0;                                  // fails, the window (or tab) stays
+        }
         if (wp == 4735) {                              // the tab switch's sidebar beat: the
             KillTimer(h, 4735);                        // rail's highlight lands with the view's
             WebSideSync(); return 0;                   // frame instead of a beat ahead of it
@@ -910,50 +963,20 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                                                      // landed write-outs to adopt
     case WM_CLOSE: {
         if (g_svQuitting) return 0;              // the quit's wait owns the window now
+        // Word's documents ask first: the gate probes every word tab's own
+        // dirty verdict, then shows the shared prompt once (Save covers both
+        // word and the reader), then the window dies - or a canceled or
+        // refused save leaves it up. No word tabs: the reader's own road.
+        if (WordCloseGate(h)) return 0;
         // KillerPDF's quit prompt (Str_Dlg_UnsavedExit through KillerDialog.
-        // AskToSave): unsaved work asks before the window dies. Save writes
-        // every dirty tab of both panes in place - a session holds a live
-        // engine handle, so its document saves without coming forward - and a
-        // failed write keeps the window up.
+        // AskToSave): unsaved work asks before the window dies.
         if (g.tedit) CommitTextEdit();
-        auto paneDirty = [&](bool b) {
-            std::vector<DocState>& T = Tabs(b);
-            if (T.empty()) return DocDirty(DV(b));    // a pane that never tabbed: the live state alone
-            for (int i = 0; i < (int)T.size(); i++)
-                if (DocDirty(i == Act(b) ? DV(b) : T[i])) return true;
-            return false;
-        };
-        bool aDirty = paneDirty(false), bDirty = paneDirty(true);
-        if (!aDirty && !bDirty) { DestroyWindow(h); return 0; }
+        if (!ReaderAnyDirty()) { DestroyWindow(h); return 0; }
         int r = AskPrompt3(L"", L"You have unsaved changes. Save them before closing Docsy?",
                            L"Cancel", L"Don't Save", L"Save");
         if (r == 2) {
-            auto savePane = [&](bool b) -> bool {
-                std::vector<DocState>& T = Tabs(b);
-                if (T.empty()) {
-                    if (!DocDirty(DV(b))) return true;
-                    std::wstring err;
-                    if (!SvEnqueue(DV(b), DV(b).path, err)) {
-                        SetStatusHold(std::wstring(L"Save failed: ") + err);
-                        return false;
-                    }
-                    return true;
-                }
-                for (int i = 0; i < (int)T.size(); i++) {
-                    DocState& S = (i == Act(b)) ? DV(b) : T[i];
-                    if (!S.n || !DocDirty(S)) continue;
-                    std::wstring err;
-                    if (!SvEnqueue(S, S.path, err)) {
-                        SetStatusHold(std::wstring(L"Save failed: ") + err);
-                        return false;
-                    }
-                }
-                return true;
-            };
-            if (!savePane(false)) return 0;          // a failed save is not a closed window
-            if (!savePane(true)) return 0;
-            if (!SvWaitIdle(h)) return 0;            // the writes ride their thread: the
-        }                                            // window stays live until the last lands
+            if (!ReaderCloseSaveAll(h)) return 0;   // a failed save is not a closed window
+        }
         if (r == 2 || r == 1) DestroyWindow(h);   // Save / Don't Save close; Cancel stays
         return 0;
     }
