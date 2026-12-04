@@ -151,8 +151,11 @@ static void WxLogOtherDocsy() {
     PROCESSENTRY32W pe{ sizeof pe };
     DWORD me = GetCurrentProcessId();
     if (Process32FirstW(s, &pe)) do {
-        if (!_wcsicmp(pe.szExeFile, L"docsy2.exe") && pe.th32ProcessID != me)
-            WxLogf(L"env: another docsy2.exe (pid %lu) is running - its engine may own the profile",
+        if (!_wcsicmp(pe.szExeFile, L"docsy.exe") && pe.th32ProcessID != me)
+            WxLogf(L"env: another docsy.exe (pid %lu) is running - its engine may own the profile",
+                   (unsigned long)pe.th32ProcessID);
+        else if (!_wcsicmp(pe.szExeFile, L"docsy2.exe") && pe.th32ProcessID != me)
+            WxLogf(L"env: an old docsy2.exe (pid %lu) is running - its engine may own the profile",
                    (unsigned long)pe.th32ProcessID);
     } while (Process32NextW(s, &pe));
     CloseHandle(s);
@@ -506,9 +509,9 @@ static void WxAddFolderFresh(const std::wstring& dir, const std::wstring& id,
 // then added to the profile exactly like any unpacked folder.
 static const char kWxPdfManifest[] = R"json({
   "manifest_version": 3,
-  "name": "Docsy2 PDF Helper",
+  "name": "Docsy PDF Helper",
   "version": "1.0",
-  "description": "Opens PDFs in Docsy2 reader",
+  "description": "Opens PDFs in Docsy reader",
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
@@ -820,7 +823,7 @@ static void WxLoadDisk() {
                 op.pTo = to.c_str();
                 op.fFlags = FOF_NO_UI | FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI;
                 SHFileOperationW(&op);
-                WxLogf(L"import: docsy's extension packages moved into Docsy2's home");
+                WxLogf(L"import: docsy's extension packages moved into Docsy's home");
             }
         }
     }
@@ -1140,7 +1143,7 @@ static void CALLBACK WxEngineRestartTimer(HWND, UINT, UINT_PTR id, DWORD) {
     {   PWSTR la = nullptr;                // the GPU shader caches go too: a poisoned GPUCache or
         SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la);   // DawnCache is the classic
         if (la) {                          // every-frame-fails-on-this-machine cause, and caches
-            std::wstring base = std::wstring(la) + L"\\Docsy2\\WebView2";   // regenerate on the spot
+            std::wstring base = std::wstring(la) + L"\\Docsy\\WebView2";   // regenerate on the spot
             CoTaskMemFree(la);
             for (const wchar_t* d : { L"\\GPUCache", L"\\DawnCache", L"\\DawnGraphiteCache", L"\\DawnWebGPUCache",
                                       L"\\GrShaderCache", L"\\ShaderCache", L"\\Default\\GPUCache",
@@ -1369,7 +1372,7 @@ static void WxFinishInstall(const std::wstring& id, const std::wstring& dir, HRE
         if (hr == E_NOINTERFACE)
             swprintf_s(why, L"This WebView2 runtime has no extension API - update Microsoft Edge (WebView2 Runtime) and restart Docsy.");
         else if (hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
-            swprintf_s(why, L"The engine came up with extensions off. Restart Docsy2 once; if it still fails, the WebView2 runtime or a machine policy is blocking extensions (0x%08lX).",
+            swprintf_s(why, L"The engine came up with extensions off. Restart Docsy once; if it still fails, the WebView2 runtime or a machine policy is blocking extensions (0x%08lX).",
                        (unsigned long)hr);
         else if (hr == HRESULT_FROM_WIN32(ERROR_INVALID_STATE))
             swprintf_s(why, L"The engine refused extension operations even on a fresh browser process (0x%08lX). A machine policy, an inherited WEBVIEW2_* environment variable or this runtime build is the cause - Extensions menu > Copy diagnostics carries the trail.",
@@ -1468,7 +1471,7 @@ static const wchar_t* const kWxStoreScript = LR"JS((function(){
       (document.body||document.documentElement).appendChild(btn);
     }
     var done=have.indexOf(id)>=0,work=busy===id;
-    btn.textContent=done?'Added to Docsy2 \u2713':work?'Adding\u2026':failed?('Couldn\u2019t add'+(why?': '+(why.length>90?why.slice(0,87)+'\u2026':why):'')+' \u2014 click to retry'):'Add to Docsy2';
+    btn.textContent=done?'Added to Docsy \u2713':work?'Adding\u2026':failed?('Couldn\u2019t add'+(why?': '+(why.length>90?why.slice(0,87)+'\u2026':why):'')+' \u2014 click to retry'):'Add to Docsy';
     btn.title=failed?why:'';btn.style.maxWidth='420px';btn.style.textAlign='left';btn.style.lineHeight='1.3';
     btn.style.background=done?'#3a3a3c':failed?'#c0392b':'#22bb56';
     btn.style.cursor=(done||work)?'default':'pointer';
@@ -1634,7 +1637,7 @@ static void WxOpenOptions(int ei) {
 // one command in the menu answers "it always fails": the clipboard carries the
 // runtime, what the profile holds, and the log's tail - pasteable straight back
 static void WxCopyDiag() {
-    std::wstring r = L"Docsy2 extension diagnostics\r\n============================\r\n";
+    std::wstring r = L"Docsy extension diagnostics\r\n============================\r\n";
     r += L"runtime: " + (g_webVer.empty() ? std::wstring(L"(none)") : g_webVer) + L"\r\n";
     r += std::wstring(L"extension system: ") + (g_wxOk ? L"usable" : L"NOT usable on this runtime") + L"\r\n";
     wchar_t nb[32]; swprintf_s(nb, L"%u", (unsigned)g_wx.size());

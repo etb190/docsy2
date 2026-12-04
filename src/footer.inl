@@ -67,7 +67,7 @@ static const wchar_t* FitName() {
 
 static std::wstring StatusRoutine() {   // the FOCUSED pane's page and zoom: the footer
     DocState& D = DVF();                // serves the pane the reader is working in
-    if (!D.n) return L"Docsy2  -  Ctrl+O or drop a PDF here";
+    if (!D.n) return L"Docsy  -  Ctrl+O or drop a PDF here";
     int c = D.cur >= 0 ? D.cur : 0;
     int pct = (int)std::lround(D.zoom * 100);
     wchar_t b[160];
@@ -258,7 +258,7 @@ static void StatusRects(int w) {
     int btnH = (int)(20 * dpi), by = (SBH() - btnH) / 2;
     for (auto& r : g_stR) r = { 0, 0, 0, 0 };
     int x = w;
-    int wC = TextW(StFontL(), L"\u00A9 2026 Docsy2"), wV = TextW(StFontL(), L"v" APP_VER);
+    int wC = TextW(StFontL(), L"\u00A9 2026 Docsy"), wV = TextW(StFontL(), L"v" APP_VER);
     int vw = (int)(20 * dpi) + wC + (int)(12 * dpi) + wV + (int)(8 * dpi) + 1 + (int)(5 * dpi);
     g_stR[ST_VER] = { x - vw, 0, x, SBH() };
     x -= vw;
@@ -356,8 +356,8 @@ static void StatusAction(int id) {
     case ST_ZIN: if (g_editOn) { EditorZoomBy(1.25); break; }
                  if (g_webOn) WebZoomBy(1.25); else ZoomBy(1.25); break;
     case ST_COMBO: if (g.zoomOpen) ZoomPopupClose(); else ZoomPopupOpen(); break;
-    case ST_VER: SetStatusHold(g_editOn ? L"Docsy2 " APP_VER L"  -  PDF reader, and the editor is Word"
-                                        : L"Docsy2 " APP_VER L"  -  tiny native Win32 PDF reader"); break;
+    case ST_VER: SetStatusHold(g_editOn ? L"Docsy " APP_VER L"  -  PDF reader, and the editor is Word"
+                                        : L"Docsy " APP_VER L"  -  tiny native Win32 PDF reader"); break;
     }
 }
 
@@ -434,7 +434,7 @@ static void StText(HDC dc, RECT r, const wchar_t* s, UINT flags, HFONT f,
 
 static void DrawVersion(HDC dc) {
     // The version cell: divider (1x14, Margin="5,0,8,0") | "v1.0" (Margin="0,0,12,0")
-    // | "(c) 2026 Docsy2" (Margin="0,0,20,0"). KillerPDF draws the cell at
+    // | "(c) 2026 Docsy" (Margin="0,0,20,0"). KillerPDF draws the cell at
     // Opacity 0.75 - TextFooter #858585 over the #1c1c1c footer bakes to #6b6b6b.
     int dpi = g.dpi;
     RECT vr = g_stR[ST_VER];
@@ -445,8 +445,8 @@ static void DrawVersion(HDC dc) {
     RECT t1 = vr; t1.left = d.right + (int)(8 * dpi); t1.right = t1.left + TextW(StFontL(), L"v" APP_VER);
     StText(dc, t1, L"v" APP_VER, DT_LEFT, StFontL(), 16 * g.dpi, StCapK, vcol);
     RECT t2 = vr; t2.right -= (int)(20 * dpi);
-    t2.left = t2.right - TextW(StFontL(), L"\u00A9 2026 Docsy2");
-    StText(dc, t2, L"\u00A9 2026 Docsy2", DT_LEFT, StFontL(), 16 * g.dpi, StCapK, vcol);
+    t2.left = t2.right - TextW(StFontL(), L"\u00A9 2026 Docsy");
+    StText(dc, t2, L"\u00A9 2026 Docsy", DT_LEFT, StFontL(), 16 * g.dpi, StCapK, vcol);
 }
 
 static HDC g_stbdc = nullptr; static HBITMAP g_stbm = nullptr, g_stbold = nullptr;

@@ -38,8 +38,10 @@ static void LayoutMain() {
     int cap0 = CAP();
     if (g_editOn) {
         int th = EDITOR_TOOL_H();
-        int bh = g.full ? 0 : TBH();             // Word's tab band row: the reader
-                                                 // band's own height, hidden fullscreen
+        int bh = g.full ? 0 : EDTBH();           // Word's tab band row: the tabs' own
+                                                 // height, no dead margin under them
+                                                 // (the reader band's TBH had ~30dpi of
+                                                 // grain there) - hidden fullscreen
         int sh = g.full ? 0 : SBH();             // the footer rides again under the editor
         int ch = max(0, h - cap0 - th - bh - sh);
         int sw = (g_edSide && !g.full) ? SW() : 0;
@@ -923,7 +925,7 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         };
         bool aDirty = paneDirty(false), bDirty = paneDirty(true);
         if (!aDirty && !bDirty) { DestroyWindow(h); return 0; }
-        int r = AskPrompt3(L"", L"You have unsaved changes. Save them before closing Docsy2?",
+        int r = AskPrompt3(L"", L"You have unsaved changes. Save them before closing Docsy?",
                            L"Cancel", L"Don't Save", L"Save");
         if (r == 2) {
             auto savePane = [&](bool b) -> bool {
@@ -1049,7 +1051,8 @@ static int Shot(const wchar_t* out, int w, int h) {
     int sw = g_webOn ? sd.w : ((g.sideOn && DVF().n && !g.full) ? sd.w : 0);   // web: the rail
     int rw = RW();                                  // always shows the OPEN WEB TABS
     int cap0 = CAP(), cap = cap0 + WEBTOOLH(), sh = g_webOn ? 0 : SBH();
-    int tb = g_webOn ? WebBandH() : TBH();          // browser mode: the tab band
+    int tb = g_webOn ? WebBandH() : (g_editOn ? EDTBH() : TBH());   // the tab band
+                                                                    // (editor: the compact row)
     int ws_ = WEBSTRIPH();                          // the nav row rides between caption and tabs
     int ch = max(1, h - cap - ws_ - tb - sh);
     // the children render above the caption row and below it, so composite them shifted

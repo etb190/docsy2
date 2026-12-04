@@ -110,7 +110,7 @@ static std::wstring BmWide(const std::string& s) {         // the file is UTF-8,
 // ---- storage ------------------------------------------------------------
 
 static std::wstring BmFilePath() {
-    // the list's home is %LocalAppData%\Docsy2\bookmarks.txt - the fork's own
+    // the list's home is %LocalAppData%\Docsy\bookmarks.txt - the fork's own
     // literal had mangled into a RELATIVE "Docsy2bookmarks.txt" that landed in
     // whatever directory the launch started from, so every new launch folder
     // met an empty bar. The original docsy's list imports once, so the reader

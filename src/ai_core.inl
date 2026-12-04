@@ -73,7 +73,7 @@ static std::string AiClipUtf8(const std::string& s, size_t maxBytes) {
     return s.substr(0, n);
 }
 
-// ---- the paths: %LocalAppData%\Docsy2\AI\ ----
+// ---- the paths: %LocalAppData%\Docsy\AI\ ----
 // WxAppDataDir builds the home (and every level under it) - the fork's own
 // literal here had mangled into a RELATIVE "docsy2AI" that chased the launch's
 // working directory, and every restart from another folder met an empty store:

@@ -1,4 +1,4 @@
-// Docsy2 - Text Editor module: the editor IS Word.
+// Docsy - Text Editor module: the editor IS Word.
 //
 // The Quill text editor this module used to host (embedded editor_page.html,
 // RCDATA 301, html open/save) is gone. In its place the editor mode loads the
@@ -37,24 +37,21 @@ static std::wstring g_edTitle = L"Word";   // rides DocumentTitleChanged: the AI
 // Toolbar buttons (Top Bar: navigation; Word's own ribbon owns document IO)
 // No Close button: EB_PDF is the way back to the reader (it always was - both
 // buttons ran the same EditorToggle(false)), and one button for one action.
-// EB_SIDE is the thumbnails sidebar's own collapse: the same toggle the rail's
-// Pages button runs (ToggleSide's editor branch), on the toolbar where the
-// mode's other switches live - the rail's 24px strip hides against the Word
-// canvas, and a collapse that cannot be found is no collapse. The button
-// lights the rail's green while the sidebar stands, and the stand rides the
-// session store (app.edside): a collapsed sidebar comes back collapsed.
+// No Pages button either: the thumbnails' collapse lives on the rail's own
+// Pages button (the bottom-left stack's E8A9, RB_PAGES -> ToggleSide's editor
+// branch) - one door for one room, lit green while the sidebar stands, the
+// stand riding the session store (app.edside).
 enum {
-    EB_WEB, EB_PDF, EB_SIDE, EB_AI,
+    EB_WEB, EB_PDF, EB_AI,
     EB_COUNT
 };
 static const wchar_t* const EbLabel[EB_COUNT] = {
-    L"Web", L"PDF", L"Pages", L"AI"
+    L"Web", L"PDF", L"AI"
 };
 static const wchar_t* const EbGlyph[EB_COUNT] = {
-    L"\uE774", L"\uE8F1", L"\uE8A9", L"\uE8BD"
+    L"\uE774", L"\uE8F1", L"\uE8BD"
 };   // EB_PDF rides the browser's own PDF glyph (E8F1): one icon means
-     // "back to the reader" everywhere the app draws it; EB_SIDE rides the
-     // rail's own Pages glyph (E8A9): one icon means "the thumbnails" everywhere
+     // "back to the reader" everywhere the app draws it
 
 // the session store and the AI settings ride ai_core.inl, later in the TU
 static std::string AiGetSetting(const std::string& key, const std::string& defVal);
@@ -914,12 +911,9 @@ static void EditorToolDraw(HDC dc, int w, int h) {
         RECT gr{ r.left, y0, r.right, y0 + gh };
         RECT cr{ r.left, y0 + gh + gap, r.right, y0 + gh + gap + capH };
 
-        bool on = (i == EB_SIDE && g_edSide);   // the Pages button lights while
-                                                // the thumbnails stand - the rail's
-                                                // own lit state, on the toolbar now
         COLORREF fg = (hot || pr) ? RGB(0xff, 0xff, 0xff)
-                   : on ? RGB(0x22, 0xbb, 0x56)
-                   : RGB(0xe0, 0xe0, 0xe0);
+                   : RGB(0xe0, 0xe0, 0xe0);   // the Pages light lives on the rail
+                                              // now (RB_PAGES), not on this bar
 
         // Draw Glyph
         SelectObject(dc, CaptionFont(g_tbglyph, 20, false, L"Segoe MDL2 Assets"));
@@ -948,9 +942,6 @@ static void EditorClick(int id, HWND h, const RECT& r) {
         EditorToggle(false);
         WebToggle(true);
         break;
-    case EB_SIDE:
-        ToggleSide();            // the thumbnails' collapse: the rail's own road
-        return;                  // (no refocus steal - the click only folds a panel)
     case EB_AI:
         AiChatToggle();
         break;

@@ -1867,7 +1867,7 @@ static void WebEnsureEnv() {
     std::wstring udf = WxAppDataDir(L"WebView2");   // the profile's home - absolute, one folder,
                                                     // wherever this launch started from (the fork's
                                                     // literal here mangled into a RELATIVE
-                                                    // "Docsy2WebView2" that chased the working
+                                                    // "Docsy2WebView2" (the old name) that chased the working
                                                     // directory: cookies and site data scattered
                                                     // across every folder a launch began in, and
                                                     // each new CWD wiped the profile for the
@@ -2620,7 +2620,7 @@ static void WebFailCard(HDC dc, int w, int h) {
     SetTextColor(dc, wvb::InkDim);
     RECT t2{ x + (int)(30 * g.dpi), y + (int)(60 * g.dpi), x + cw - (int)(30 * g.dpi), y + (int)(118 * g.dpi) };
     DrawTextW(dc,
-        L"Docsy2's browser rides Windows' own WebView2, which this machine "
+        L"Docsy's browser rides Windows' own WebView2, which this machine "
         L"does not have yet. Your PDFs are untouched - the Reader button "
         L"brings them straight back.", -1, &t2, DT_CENTER | DT_WORDBREAK);
     int bw = (int)(240 * g.dpi), bh = (int)(34 * g.dpi);

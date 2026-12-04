@@ -1218,7 +1218,7 @@ static void StatusRepaint();
 
 static void UpdateTitle() {   // the sidebar highlight follows the focused pane's
     DocState& D = DVF();                             // page under its upper third. The
-    int c = D.n ? PageAt(D, FocusSy() + g.ch / 3) : -1;   // window text stays "Docsy2" - the
+    int c = D.n ? PageAt(D, FocusSy() + g.ch / 3) : -1;   // window text stays "Docsy" - the
     if (c != D.cur) {                             // open file's name shows nowhere.
         D.cur = c;
         if (g.view) SetTimer(g.view, 4, 160, nullptr);   // pre-warm the page's text once

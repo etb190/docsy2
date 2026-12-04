@@ -157,7 +157,7 @@ using winrt::Windows::Storage::StorageFile;
 using winrt::Windows::Storage::Streams::InMemoryRandomAccessStream;
 using winrt::Windows::Storage::Streams::DataWriter;
 
-// ---- the app's own data home: %LocalAppData%\Docsy2\ ----
+// ---- the app's own data home: %LocalAppData%\Docsy\ ----
 // ONE builder for every persistent path (settings.json, the chat history, the
 // bookmarks, the reading history, the WebView2 profile, the extensions, the
 // crash log). The fork had written these with SINGLE backslashes in the wide
@@ -171,14 +171,36 @@ using winrt::Windows::Storage::Streams::DataWriter;
 // forgot its spot and its digest, and the sidechat's history was strangers
 // again. Every path rides this builder now, so the whole store is exactly one
 // folder, wherever the exe starts from.
+//
+// The app is Docsy now, and the home wears the name: a build that finds the
+// old %LocalAppData%\Docsy2\ and no Docsy\ moves the whole store over on the
+// first call - settings, history, bookmarks, the WebView2 profile, everything
+// rides one rename - so the rename forgets nothing. Guarded by a static flag:
+// the builder runs on many threads' paths before the window exists, and the
+// move must happen exactly once, before anything opens a handle inside.
 static std::wstring WxAppDataDir(const wchar_t* sub = nullptr) {
     std::wstring r;
     PWSTR la = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) {
-        r = std::wstring(la) + L"\\Docsy2";
+        r = std::wstring(la) + L"\\Docsy";
         CoTaskMemFree(la);
     } else {
-        r = L".\\Docsy2";                    // no LocalAppData: beside the exe, still stable
+        r = L".\\Docsy";                     // no LocalAppData: beside the exe, still stable
+    }
+    static bool migrated = false;            // one rename per process, before any
+                                             // WebView2 or store handle can exist
+    if (!migrated) {
+        PWSTR la2 = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la2))) {
+            std::wstring oldh = std::wstring(la2) + L"\\Docsy2";
+            CoTaskMemFree(la2);
+            if (GetFileAttributesW(oldh.c_str()) != INVALID_FILE_ATTRIBUTES
+                && GetFileAttributesW(r.c_str()) == INVALID_FILE_ATTRIBUTES)
+                MoveFileW(oldh.c_str(), r.c_str());   // the whole store, one rename
+        }
+        migrated = true;   // flagged AFTER the move: two callers racing here both
+                           // attempt the rename, the loser's MoveFile just fails
+                           // on the now-existing destination - nobody tears
     }
     CreateDirectoryW(r.c_str(), nullptr);    // "already exists" is success too
     if (sub && *sub) {
@@ -1178,6 +1200,12 @@ static HWND g_wtool = nullptr;           // the reader's own top toolbar, carrie
 static HWND g_etool = nullptr;           // the text editor toolbar
 static HWND g_etabs = nullptr;           // Word's tab band: one document per tab
 static int EDITOR_TOOL_H() { return TBH(); } // compact ribbon matching Avalanche
+// Word's tab band row: the tabs' own height (faceTop 3 + faceH 29, editor.inl's
+// WTB geometry) plus a 3dpi floor. The row used to ride the reader's TBH(),
+// which left ~30dpi of dead grain under the tabs - a margin between the tabs
+// and the word view that belonged to the document; the stage now starts at the
+// band's bottom edge and the webview wears those pixels instead.
+static int EDTBH() { return g.full ? 0 : (int)(35 * g.dpi); }
 static int WEBTOOLH() { return g_webOn ? TBH() : 0; }   // ...with one button: back to the PDF reader
 static int WEBTABH() { return (int)(34 * g.dpi); }   // the tab band: the reader's 3px inset + 29px face + 1px foot
 static void WebToggle(bool on);           // the Web / Reader buttons

@@ -19,7 +19,7 @@ static bool g_histLoaded = false;
 static unsigned long long g_histNextId = 1;
 
 static std::wstring HistFilePath() {
-    // %LocalAppData%\Docsy2\history.txt - the fork had kept riding the original
+    // %LocalAppData%\Docsy\history.txt - the fork had kept riding the original
     // docsy's own folder; the reader's past lives in the app's own home now.
     // The first run imports the old file, so the history the user built in
     // docsy is standing here when they arrive.

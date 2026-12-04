@@ -1,4 +1,4 @@
-// Docsy2 - the Word editor's local AI relay (word_bridge.cpp).
+// Docsy - the Word editor's local AI relay (word_bridge.cpp).
 //
 // The editor mode loads the working Word app (the AI docs engine served from
 // https://etb190.github.io/word/) inside the app's own WebView2. That app's AI
@@ -222,10 +222,10 @@ static void proxyChat(SOCKET s, const char *body, size_t bodyLen) {
     MultiByteToWideChar(CP_UTF8, 0, asciiHeaders, -1, wHeaders, (int)(sizeof wHeaders / sizeof(wchar_t)));
 
     /* honor the user's proxy setup when one is configured */
-    session = WinHttpOpen(L"Docsy2/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    session = WinHttpOpen(L"Docsy/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                           WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (session == NULL)
-        session = WinHttpOpen(L"Docsy2/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
+        session = WinHttpOpen(L"Docsy/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (session == NULL) goto fail;
     /* reasoning models think before answering and long generations stream for
@@ -263,7 +263,7 @@ static void proxyChat(SOCKET s, const char *body, size_t bodyLen) {
 fail:
     if (!responded) {
         static const char errBody[] =
-            "{\"error\":{\"message\":\"Docsy2 could not reach the AI service\",\"type\":\"bridge_error\"}}";
+            "{\"error\":{\"message\":\"Docsy could not reach the AI service\",\"type\":\"bridge_error\"}}";
         sendSimple(s, 502, "application/json", errBody, sizeof errBody - 1);
     }
 done:

@@ -128,7 +128,7 @@ static HMODULE FpuEmbedded() {
     DWORD rl = GetEnvironmentVariableW(L"LOCALAPPDATA", root, MAX_PATH);
     if (!rl || rl >= MAX_PATH - 32) return nullptr;
     wchar_t dir[MAX_PATH];
-    lstrcpyW(dir, root); lstrcatW(dir, L"\\docsy2");
+    lstrcpyW(dir, root); lstrcatW(dir, L"\\Docsy");
     CreateDirectoryW(dir, nullptr);
     wchar_t path[MAX_PATH], tmp[MAX_PATH];
     lstrcpyW(path, dir); lstrcatW(path, L"\\pdfium.dll");

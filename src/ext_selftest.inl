@@ -160,7 +160,7 @@ static int WxExtTestMain(const std::wstring& spec, const std::wstring& out) {
                              nullptr, nullptr, g.hinst, nullptr);
     SetTimer(g_xt.w, 1, 120000, nullptr);
     SYSTEMTIME st; GetLocalTime(&st);
-    WxTestRep(L"Docsy2 extension self-test  %04u-%02u-%02u %02u:%02u:%02u",
+    WxTestRep(L"Docsy extension self-test  %04u-%02u-%02u %02u:%02u:%02u",
               st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     WxTestRep(L"target: %s", g_xt.id.empty() ? L"(diagnose only)" : g_xt.id.c_str());
     WxCleanWebViewEnvVars();
@@ -296,7 +296,7 @@ static const char* PT_DOCREF = "C:\\p.pdf";
 static int WxPersistTestWrite(const std::wstring& outPath) {
     std::wstring rep;
     int fails = 0;
-    std::wstring root = AiRootDir();            // builds %LocalAppData%\Docsy2\AI on the spot
+    std::wstring root = AiRootDir();            // builds %LocalAppData%\Docsy\AI on the spot
     WxPtRep(rep, L"home: %s", root.c_str());
     WxPtRep(rep, L"build: %s", WX_BUILD_TAG);
     // the poison probe: the store's own past failure - a "null" settings.json

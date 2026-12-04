@@ -1,4 +1,4 @@
-// Docsy2 - minimal, fast, native Win32 PDF reader whose text editor IS Word:
+// Docsy - minimal, fast, native Win32 PDF reader whose text editor IS Word:
 // the editor mode loads the working Word app (the AI docs engine this project
 // split out of genoffice, served from its GitHub Pages origin) inside the
 // editor's own WebView2, with the same fixed NVIDIA AI backend relayed by a
@@ -41,7 +41,7 @@ void StartWordBridge();
 
 // ---- the crash record (the "whole app crashes" reports' black box) ----
 // Every death the process cannot survive - an access violation, an uncaught
-// exception anywhere, a terminate - lands in %LocalAppData%\docsy2\AI\crash.log
+// exception anywhere, a terminate - lands in %LocalAppData%\Docsy\AI\crash.log
 // as one line: what died, where (module + offset), on which thread. The filter
 // keeps the default death (CONTINUE_SEARCH); it only makes the death SPEAK, so
 // a user's "it crashes" report carries the faulting frame instead of a guess.
@@ -195,12 +195,12 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     // either way, so the next launch finds this window instead. The screenshot
     // harness (shot) never takes part: it must shoot beside an instance.
     if (!shot) {
-        HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\Docsy2.SingleInstance");
+        HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\Docsy.SingleInstance");
         if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
             const DWORD mine = GetCurrentProcessId();
             HWND up = nullptr;               // the running window: it may still be
             for (int tries = 0; tries < 30 && !up; tries++) {   // building it - a moment's
-                up = FindWindowW(L"Docsy2", nullptr);            // wait. And never our own:
+                up = FindWindowW(L"Docsy", nullptr);            // wait. And never our own:
                 if (up) {                    // this process owns no window here, but a
                     DWORD pid = 0;           // later move of this check must not let it
                     GetWindowThreadProcessId(up, &pid);      // shake hands with itself
@@ -256,7 +256,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));
     wc.hIconSm = wc.hIcon;
-    wc.lpszClassName = L"Docsy2";
+    wc.lpszClassName = L"Docsy";
     RegisterClassExW(&wc);
 
     WNDCLASSEXW vc{ sizeof vc };
@@ -381,7 +381,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     // system menu and the Win11 snap flyout. SWP_FRAMECHANGED syncs the final
     // frame before the first present.
     DWORD style = (WS_OVERLAPPEDWINDOW & ~WS_CAPTION) | WS_CLIPCHILDREN;
-    CreateWindowExW(0, L"Docsy2", L"Docsy2", style, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+    CreateWindowExW(0, L"Docsy", L"Docsy", style, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
                     nullptr, nullptr, hi, nullptr);
     if (!g.main) return 1;
     SetWindowPos(g.main, nullptr, 0, 0, 0, 0,
@@ -521,7 +521,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
                     D.annos[0].push_back(el);
                     Annot tx; tx.type = AT_TEXT; tx.fsize = 24;
                     tx.x = 60; tx.y = 270; tx.w = 165; tx.h = 30;
-                    tx.color = RGB(0, 0, 0); tx.text = L"Docsy2";
+                    tx.color = RGB(0, 0, 0); tx.text = L"Docsy";
                     D.annos[0].push_back(tx);
                 }
             }
