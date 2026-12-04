@@ -663,6 +663,29 @@ static void EditorTabOpen() {
                     L"pin();"
                     L"new MutationObserver(pin).observe(d,{attributes:true,attributeFilter:['data-theme']});"
                     L"}catch(e){}})();", nullptr);
+                // And the band's OTHER half is the page's own .app card: it
+                // wears the browser look it shipped with - margin 0 8px 8px 0,
+                // a 1px #555 border, 6px rounded corners and a 12px black
+                // drop shadow, a floating card over the body's own canvas.
+                // Hosted edge-to-edge those 8px gutters read as a BLACK BAND
+                // under the Word view and down its right side - the body's
+                // #1c1c1c showing through the gutters, darkened further by
+                // the shadow (measured #141414-#191919 in the shipped exe).
+                // That rule holds in BOTH themes - the body stays dark under
+                // a pinned-light page, so the theme pin above alone leaves
+                // the strips black under white chrome. This is the page's
+                // own CSS, not the host's chrome, which is why every
+                // paint-side fix missed it: the band lives inside the
+                // webview. The override rides the same document-created road
+                // - before the page's first script, on every document this
+                // webview ever loads - and the style element it plants
+                // out-lives React's own DOM writes.
+                static const wchar_t* const kEdEdgeScript =
+                    L"(function(){var s=document.createElement('style');"
+                    L"s.textContent='.app{height:100% !important;margin:0 !important;"
+                    L"border:0 !important;border-radius:0 !important;box-shadow:none !important}';"
+                    L"(document.head||document.documentElement).appendChild(s);})();";
+                t.web->AddScriptToExecuteOnDocumentCreated(kEdEdgeScript, nullptr);
                 EventRegistrationToken ptk;
                 t.web->add_PermissionRequested(
                     Microsoft::WRL::Callback<ICoreWebView2PermissionRequestedEventHandler>(

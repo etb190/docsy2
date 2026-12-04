@@ -277,12 +277,18 @@ static void WebStripPaint(HDC dc, int w, int h) {
         bool hot = en && (g_wbHot == WB_STAR);
         bool pr = en && (g.tbPressed == WB_STAR);
         if (hot || pr) WebTile(dc, st, pr ? wvb::Pressed : wvb::Hover);
-        bool saved = t && BmFindUrl(t->url) >= 0;
+        // The star never wears the saved page's fill: it lit blue-and-filled
+        // whenever the current address was already bookmarked, so a click
+        // through the bookmarks list landed on a star that read as "an
+        // action is standing" - and it STAYED lit, every visit, until the
+        // page itself left the list. Plain is the star's rest now: the
+        // outline glyph at every address, and the bubble (save, edit,
+        // remove) carries the saved state when the user asks for it.
         SelectObject(dc, WebGlyphFont(14));
-        SetTextColor(dc, g_webFail ? wvb::InkOff : (saved ? wvb::Blue : wvb::Ink));
+        SetTextColor(dc, g_webFail ? wvb::InkOff : wvb::Ink);
         RECT stg = st;
         stg.top += 1; stg.bottom += 1;
-        DrawTextW(dc, saved ? L"\uE735" : L"\uE734", -1, &stg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(dc, L"\uE734", -1, &stg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
     if (t && t->loading) {                             // the progress line: a blue segment sweeping
         int inset = TABF(16);                          // along the capsule's foot
@@ -2642,7 +2648,11 @@ static void WebViewClick(POINT p) {
 static void StatusDraw(HDC dc, int w, int h) {
     RECT bar{ 0, 0, w, h };
     FillRect(dc, &bar, GrainBrush(1));   // the dark chrome: sidebar + footer + title = one container
-    DrawPaneShadow(dc, w, h);            // the document card's shadow falls on the bar's top rows
+    if (!g_editOn) DrawPaneShadow(dc, w, h);   // the reader's floating card casts its shadow
+                                               // down over the bar's top rows; the Word stage
+                                               // is edge-to-edge - there is no card lifted
+                                               // above the bar, and the shadow painted as a
+                                               // black band across the bar under the view
     if (w < (int)(200 * g.dpi)) return;
     StatusRects(w);
     SetBkMode(dc, TRANSPARENT);

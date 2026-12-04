@@ -2150,6 +2150,15 @@ static void SumEnsureSeat(int seat) {
                             return S_OK;
                         }).Get(), &tk);
                 std::wstring html = AiSumHtml();
+                {   // the saved font rides the html itself: the page's boot paints
+                    // --digest at the size the user last set, so the first frame
+                    // already wears it (the init only confirms - see paintFont's
+                    // note in sum_page.html, the boot saves nothing any more)
+                    int bootFont = max(10, min(24, atoi(AiGetSetting("summary.font", "13").c_str())));
+                    std::wstring tag = L"--digest:" + std::to_wstring(bootFont) + L"px";
+                    size_t at = html.find(L"--digest:13px");
+                    if (at != std::wstring::npos) html.replace(at, 13, tag);
+                }
                 if (!html.empty()) g_sumWeb[seat]->NavigateToString(html.c_str());
                 SumSeatBoundsRead(seat);   // the saved card lands, clamped inside
                 c->put_Bounds(g_sumRect[seat]);

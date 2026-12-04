@@ -591,8 +591,18 @@ $("bClose").onclick=function(){ window.__sumSaveScroll(); post({type:"close"}); 
 
 var F=13;
 try{ F=Math.min(24,Math.max(10,parseInt(localStorage.getItem("summary.font")||"13",10)||13)); }catch(e){}
-function applyFont(){
+function paintFont(){
   document.documentElement.style.setProperty("--digest",F+"px");
+}
+/* The boot paints the last size and saves NOTHING: applyFont used to run at
+   load, and every open posted set-setting summary.font=13 - the data: origin
+   keeps no localStorage, so F was always the default, and that save rode over
+   the host's settings.json BEFORE the init could carry the real value back.
+   The size forgot itself on the very next open. The boot's seat is the host's:
+   the html arrives with the saved --digest baked in, the init confirms it,
+   and only a click of the buttons writes anything anywhere. */
+function applyFont(){
+  paintFont();
   try{ localStorage.setItem("summary.font",String(F)); }catch(e){}
   post({type:"set-setting", key:"summary.font", val:String(F)});
 }
@@ -605,7 +615,7 @@ $("bTest").onclick=function(){
   status("Testing range\u2026");
   post({type:"test-range", first:S.start, last:fmtRange()});
 };
-applyFont();
+paintFont();
 
 /* ---- Web Audio API: Avalanche Ping chime (two-tone D5 -> A5) ---- */
 function playPing(){
