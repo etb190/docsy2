@@ -554,6 +554,13 @@ static HANDLE DiscordPipeConnect(const std::atomic<bool>& quit) {
     return INVALID_HANDLE_VALUE;
 }
 
+static std::wstring DiscordDisplayName(const std::wstring& nm) {
+    if (nm.empty()) return L"PDF Document";
+    size_t dot = nm.find_last_of(L'.');
+    if (dot != std::wstring::npos && dot > 0) return nm.substr(0, dot);
+    return nm;
+}
+
 static std::string DiscordBuildActivityJson(const DiscordWant& w, const std::string& thumbUrl,
                                             const std::string& smallImg, const std::string& smallText,
                                             unsigned long long nonce) {
@@ -562,7 +569,8 @@ static std::string DiscordBuildActivityJson(const DiscordWant& w, const std::str
         return "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + std::to_string(pid) +
                "},\"nonce\":\"" + std::to_string(nonce) + "\"}";
     }
-    std::string details = DiscordClampUtf8(WxU(w.name.empty() ? std::wstring(L"PDF Document") : w.name));
+    std::wstring disp = DiscordDisplayName(w.name);
+    std::string details = DiscordClampUtf8(WxU(disp));
     std::string state = "Page " + std::to_string(max(1, w.curPage)) + " of " + std::to_string(max(1, w.totalPages));
     std::string act = "{\"details\":" + WxJsonStr(details) +
                       ",\"state\":" + WxJsonStr(state);
@@ -571,7 +579,7 @@ static std::string DiscordBuildActivityJson(const DiscordWant& w, const std::str
     std::string largeImg = !thumbUrl.empty() ? thumbUrl : smallImg;
     if (!largeImg.empty()) {
         std::string lt = DiscordClampUtf8(
-            WxU(w.name.empty() ? std::wstring(L"PDF") : w.name) + " (" +
+            WxU(disp) + " (" +
             std::to_string(w.totalPages) + (w.totalPages == 1 ? " page)" : " pages)"));
         act += ",\"assets\":{\"large_image\":" + WxJsonStr(largeImg) +
                ",\"large_text\":" + WxJsonStr(lt);
