@@ -1,0 +1,3 @@
+editor reopen self-test: plant a word-last session, relaunch plain, the window must survive
+seed exit: 0
+launch alive after 30s (no crash)

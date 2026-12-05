@@ -1,0 +1,5 @@
+﻿home: C:\Users\runneradmin\AppData\Local\Docsy\AI
+build: 28
+same-process readback: 25 ok, 0 failed
+write phase PASSED
+writer exit code: 0
