@@ -1232,6 +1232,7 @@ static std::string WxU(const std::wstring& w);   // extensions.inl's overload - 
 static std::string AiGetSetting(const std::string& key, const std::string& defVal);
 static void AiSetSetting(const std::string& key, const std::string& val);
 static void AiChatToggle();               // the AI panel's on/off
+static void AiModeChanged();              // browser/editor/reader/doc flips rebind the context
 static void NotesSideShow(bool on);       // the side band's Pages|Notes face
 static void SessionSaveAll();             // view + doc + panels ride out at the switches
 static void SessionRestore();             // ...and back in at startup (no CLI file)

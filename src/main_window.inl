@@ -298,6 +298,7 @@ static void SvDrain() {
             size_t sl = S.target.find_last_of(L"\\/");
             D->name = sl == std::wstring::npos ? S.target : S.target.substr(sl + 1);
             UpdateTitle();
+            if (D == &DVF()) AiModeChanged();
             DiscordPresenceNotify();
         }
         SetStatusHold(std::wstring(L"Saved to ") + S.target);

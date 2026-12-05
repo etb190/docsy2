@@ -870,8 +870,24 @@ static void AiBindContext() {
         }
         return;
     }
+    auto resetDocIdx = [&]() {
+        if (g_aiIndexing) {
+            g_aiIndexing = false;
+            g_aiSemWant = false;
+            if (g.main) KillTimer(g.main, 4713);
+            if (g_aiIdxChunk) { delete g_aiIdxChunk; g_aiIdxChunk = nullptr; }
+        }
+        g_aiIndexReady = false;
+        g_aiSemReadyFlag = false;
+        g_aiSemStatus.clear();
+        {
+            std::lock_guard<std::mutex> lk(g_aiIdxMtx);
+            g_aiIndex = AiDocIndex();
+        }
+    };
     g_aiCurKey = key;
     if (key.empty()) {
+        resetDocIdx();
         AiPanelSend("{\"cmd\":\"ctx\",\"mode\":\"doc\",\"title\":\"\"}");
         AiPanelSend(WxW(AiStatusJson("status")));
         return;
@@ -896,9 +912,20 @@ static void AiBindContext() {
         }
         AiSendCtxFrame(*st);
     }
-    // the document's index: load or start the build
-    if (mode == 0 && !g_aiIndexReady && !g_aiIndexing)
-        AiIndexKickoff(DVF().path);
+    // Rebind the live document index whenever the active PDF changes so a newly
+    // opened PDF never inherits the previous book's vectors or semComplete flag.
+    if (mode == 0) {
+        std::string curId;
+        {
+            std::lock_guard<std::mutex> lk(g_aiIdxMtx);
+            curId = g_aiIndex.docId;
+        }
+        if (curId != key) resetDocIdx();
+        if (!g_aiIndexReady && !g_aiIndexing)
+            AiIndexKickoff(DVF().path);
+        else
+            AiPanelSend(WxW(AiStatusJson("status")));
+    }
 }
 static void AiIndexKickoff(const std::wstring& path);   // defined with the pump
 

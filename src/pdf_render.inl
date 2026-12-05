@@ -1408,6 +1408,7 @@ static void FocusPane(bool b) {
     if (g.bar) InvalidateRect(g.bar, nullptr, FALSE);   // the toolbar's selected tool is
                                                         // the focused pane's tool
     InvalidateRect(g.view, nullptr, FALSE);
+    AiModeChanged();
     DiscordPresenceNotify();
 }
 
@@ -1511,6 +1512,7 @@ static bool Open(DocState& D, const std::wstring& p) {   // opens into ONE pane:
         InvalidateRect(g.main, nullptr, FALSE);
         if (g.bar) InvalidateRect(g.bar, nullptr, FALSE);   // the Find Text button undims (Opacity 0.4 -> 1)
         RailRepaint();                                      // Pages/Info undim, the Pages light lands
+        if (&D == &DVF()) AiModeChanged();
         DiscordPresenceNotify();
         return true;
     } catch (...) {

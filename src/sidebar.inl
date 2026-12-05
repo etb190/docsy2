@@ -475,6 +475,7 @@ static void ToggleSplit() {
     }
     RailRepaint();
     InvalidateRect(g.view, nullptr, FALSE);
+    AiModeChanged();
     DiscordPresenceNotify();
 }
 

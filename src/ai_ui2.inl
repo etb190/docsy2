@@ -1047,25 +1047,14 @@ static void AiSemanticStart() {
                     return self(self, b0, mid, depth + 1, 0, eOut) &&
                            self(self, mid, b1, depth + 1, 0, eOut);
                 };
-                // Batch size rides the door: NIM's own table takes 512+ texts
-                // a call; 256 real 1200-byte chunks ride one wide request and
-                // the halving ladder above still cures a width refusal.
-                // Google's OpenAI door caps a batch at 100 texts / 20000 tokens
-                // and keeps 64; a local engine still takes the widest batch.
-                bool nimEmb = AiEmbIsNimModel(cfg.embeddingModel);
+                // Batch size: keep remote batches at 64 chunks (~15k tokens) across
+                // up to 6 parallel lanes so NIM/OpenAI respond quickly per batch
+                // without hitting 413/400 token-limit halving or stalling progress
+                // right after wake-up; local engines still take 256.
                 bool local = AiIsLocalHost(WxU(cfg.baseUrl));
-                size_t batchN = local ? 256 : (nimEmb ? 256 : 64);
-                // lanes: the batches used to walk strictly one after another,
-                // so a 3,000-chunk book paid the door's per-batch latency once
-                // per batch on the clock - the wall time WAS the batch count.
-                // The lanes interleave the batches round-robin (lane L flies
-                // batches L, L+lanes, ...), each on its own request over the
-                // session's pooled connections: the door's compute overlaps
-                // instead of queueing behind one call, and a lane stuck in the
-                // halving ladder no longer parks the whole pass. Writes stay
-                // disjoint by construction, so no lock guards the vectors.
+                size_t batchN = local ? 256 : 64;
                 size_t nb = (total + batchN - 1) / batchN;
-                size_t nl = nb < (size_t)4 ? nb : (size_t)4;
+                size_t nl = nb < (size_t)6 ? nb : (size_t)6;
                 unsigned lanes = local ? 1u : (unsigned)(nl ? nl : 1);
                 std::atomic<bool> abortPass{false};
                 std::mutex failM;
@@ -1260,19 +1249,36 @@ static void AiSemanticToggle() {
         AiPost(ev);
         return;
     }
-    if (!g_aiIndexReady || g_aiIndex.chunks.empty()) {
-        AiEv* ev = AiEvMake(AIEV_SEM_STATUS);
-        if (DVF().path.empty()) ev->a = WxU(L"Open a PDF first — semantic search needs a document to embed.");
-        else ev->a = WxU(L"The document index is unavailable — semantic search is off for this file.");
-        AiPost(ev);
-        return;
+    std::string curDocId = DVF().path.empty() ? std::string() : AiDocSessionKey(DVF().path);
+    if (!g_aiIndexReady || g_aiIndex.chunks.empty() || g_aiIndex.docId != curDocId) {
+        if (!curDocId.empty() && g_aiIndex.docId != curDocId) {
+            AiBindContext();
+            if (g_aiIndexing) {
+                g_aiSemWant = true;
+                AiEv* ev = AiEvMake(AIEV_SEM_STATUS);
+                wchar_t b[200];
+                _snwprintf_s(b, _TRUNCATE, L"Still indexing the document (page %d of %d) — "
+                             L"embedding starts the moment the index is done.",
+                             g_aiIdxPage, g_aiIndex.pageCount);
+                ev->a = WxU(b);
+                AiPost(ev);
+                return;
+            }
+        }
+        if (!g_aiIndexReady || g_aiIndex.chunks.empty() || g_aiIndex.docId != curDocId) {
+            AiEv* ev = AiEvMake(AIEV_SEM_STATUS);
+            if (DVF().path.empty()) ev->a = WxU(L"Open a PDF first — semantic search needs a document to embed.");
+            else ev->a = WxU(L"The document index is unavailable — semantic search is off for this file.");
+            AiPost(ev);
+            return;
+        }
     }
     // already built? the rebuild is destructive - the saved vectors die, the
     // door flies every page again - so it only happens over a confirmation
     bool built = false;
     {
         std::lock_guard<std::mutex> lk(g_aiIdxMtx);
-        built = g_aiIndex.semComplete && !g_aiIndex.vectors.empty();
+        built = g_aiIndex.docId == curDocId && g_aiIndex.semComplete && !g_aiIndex.vectors.empty();
     }
     if (built) {
         int r = AskPrompt3(L" - Semantic search",

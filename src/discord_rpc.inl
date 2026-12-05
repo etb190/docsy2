@@ -50,6 +50,8 @@ static DiscordWant g_drWant;
 static std::vector<DiscordUploadJob> g_duQ;
 static std::unordered_map<std::string, std::string> g_drUrls;   // cacheKey -> https url
 static std::set<std::string> g_duTried;                         // cacheKeys attempted this run
+static std::string g_drSmallImg;                                // app art asset or icon URL
+static std::string g_drSmallText = "Kindle";
 static bool g_drCacheLoaded = false;
 static HANDLE g_drThread = nullptr;
 static HANDLE g_duThread = nullptr;
@@ -89,7 +91,7 @@ static std::string DiscordCacheKey(const std::wstring& path) {
 }
 
 static std::wstring DiscordCachePath() {
-    return WxAppDataDir(L"AI") + L"\\discord_thumbs.txt";
+    return WxAppDataDir(L"AI") + L"\\discord_thumbs_v2.txt";
 }
 
 static void DiscordCacheLoadLocked() {
@@ -139,8 +141,8 @@ static void DiscordCacheSaveLocked() {
     CloseHandle(f);
 }
 
-// Renders page 0 into a 512x512 dark-framed JPEG so Discord's square thumbnail
-// crop never slices off the top or bottom of portrait PDF covers.
+// Renders page 0 zoomed-to-fill a 512x512 square (cover fit with an upper-third
+// vertical bias so book titles near the top remain framed, zero dark bars).
 static bool DiscordRenderCoverJpg(const DiscordUploadJob& job, std::vector<BYTE>& out) {
     out.clear();
     double rw0 = (job.rot0 & 1) ? job.ph0 : job.pw0;
@@ -148,11 +150,9 @@ static bool DiscordRenderCoverJpg(const DiscordUploadJob& job, std::vector<BYTE>
     if (rw0 <= 0) rw0 = 612.0;
     if (rh0 <= 0) rh0 = 792.0;
     const int kCanvas = 512;
-    const int kPad = 20;
-    const int kInner = kCanvas - 2 * kPad;
-    double scale = (double)kInner / max(rw0, rh0);
-    int pw = std::clamp((int)std::lround(rw0 * scale), 32, kInner);
-    int ph = std::clamp((int)std::lround(rh0 * scale), 32, kInner);
+    double scale = (double)kCanvas / min(rw0, rh0);
+    int pw = std::clamp((int)std::lround(rw0 * scale), kCanvas, 2048);
+    int ph = std::clamp((int)std::lround(rh0 * scale), kCanvas, 2048);
 
     HBITMAP hb = RenderEx(job.path, job.doc, 0, pw, ph, job.rot0, job.flip0);
     if (!hb) return false;
@@ -175,21 +175,9 @@ static bool DiscordRenderCoverJpg(const DiscordUploadJob& job, std::vector<BYTE>
 
     HGDIOBJ od = SelectObject(ddc, dib);
     HGDIOBJ osel = SelectObject(sdc, hb);
-    RECT full{ 0, 0, kCanvas, kCanvas };
-    HBRUSH bg = CreateSolidBrush(RGB(0x1e, 0x1f, 0x22));
-    FillRect(ddc, &full, bg);
-    DeleteObject(bg);
-
-    int ox = (kCanvas - pw) / 2;
-    int oy = (kCanvas - ph) / 2;
-    RECT border{ ox - 1, oy - 1, ox + pw + 1, oy + ph + 1 };
-    HBRUSH br = CreateSolidBrush(RGB(0x38, 0x3a, 0x40));
-    FrameRect(ddc, &border, br);
-    DeleteObject(br);
-
-    SetStretchBltMode(ddc, HALFTONE);
-    SetBrushOrgEx(ddc, 0, 0, nullptr);
-    StretchBlt(ddc, ox, oy, pw, ph, sdc, 0, 0, pw, ph, SRCCOPY);
+    int sx = max(0, (pw - kCanvas) / 2);
+    int sy = max(0, (ph - kCanvas) / 3);
+    BitBlt(ddc, 0, 0, kCanvas, kCanvas, sdc, sx, sy, SRCCOPY);
     SelectObject(sdc, osel); DeleteDC(sdc);
     DeleteObject(hb);
 
@@ -349,8 +337,102 @@ static std::string DiscordUploadCover(const std::vector<BYTE>& jpg) {
     return "";
 }
 
+static bool DiscordHttpGet(const wchar_t* host, const wchar_t* path, std::string& respBody) {
+    respBody.clear();
+    {
+        std::lock_guard<std::mutex> lk(g_drM);
+        if (g_drQuit) return false;
+    }
+    HINTERNET sess = WinHttpOpen(L"Docsy/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!sess) sess = WinHttpOpen(L"Docsy/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!sess) return false;
+    WinHttpSetTimeouts(sess, 4000, 4000, 5000, 6000);
+    HINTERNET conn = WinHttpConnect(sess, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET req = conn ? WinHttpOpenRequest(conn, L"GET", path, nullptr, WINHTTP_NO_REFERER,
+                                              WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    if (!req) {
+        if (conn) WinHttpCloseHandle(conn);
+        WinHttpCloseHandle(sess);
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> hl(g_drHttpM);
+        std::lock_guard<std::mutex> ql(g_drM);
+        if (g_drQuit) {
+            WinHttpCloseHandle(req);
+            WinHttpCloseHandle(conn);
+            WinHttpCloseHandle(sess);
+            return false;
+        }
+        g_drHttpReq = req;
+    }
+    BOOL sent = WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0);
+    BOOL recvd = sent && WinHttpReceiveResponse(req, nullptr);
+    DWORD status = 0, slen = sizeof status;
+    if (recvd) WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                   WINHTTP_HEADER_NAME_BY_INDEX, &status, &slen, WINHTTP_NO_HEADER_INDEX);
+    if (recvd && status >= 200 && status < 300) {
+        DWORD avail = 0;
+        while (WinHttpQueryDataAvailable(req, &avail) && avail > 0) {
+            size_t cur = respBody.size();
+            if (cur + avail > (1 << 20)) break;
+            respBody.resize(cur + avail);
+            DWORD rd = 0;
+            if (!WinHttpReadData(req, respBody.data() + cur, avail, &rd)) { respBody.resize(cur); break; }
+            respBody.resize(cur + rd);
+        }
+    }
+    HINTERNET closeMe = nullptr;
+    {
+        std::lock_guard<std::mutex> hl(g_drHttpM);
+        closeMe = g_drHttpReq;
+        g_drHttpReq = nullptr;
+    }
+    if (closeMe) WinHttpCloseHandle(closeMe);
+    WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(sess);
+    return recvd && status >= 200 && status < 300 && !respBody.empty();
+}
+
+static void DiscordResolveAppAsset() {
+    std::string img, name = "Kindle", resp;
+    std::wstring appIdW = WxW(std::string(DISCORD_APP_ID));
+    std::wstring pAssets = L"/api/v10/oauth2/applications/" + appIdW + L"/assets";
+    std::wstring pRpc = L"/api/v10/applications/" + appIdW + L"/rpc";
+    if (DiscordHttpGet(L"discord.com", pAssets.c_str(), resp)) {
+        crxk::J j;
+        if (crxk::JParse(resp, j) && j.t == 'a' && !j.a.empty() && j.a[0].t == 'o') {
+            const crxk::J* nm = j.a[0].get("name");
+            if (nm && nm->t == 's' && !nm->s.empty()) img = nm->s;
+        }
+    }
+    if (DiscordHttpGet(L"discord.com", pRpc.c_str(), resp)) {
+        crxk::J j;
+        if (crxk::JParse(resp, j) && j.t == 'o') {
+            const crxk::J* nm = j.get("name");
+            if (nm && nm->t == 's' && !nm->s.empty()) name = nm->s;
+            if (img.empty()) {
+                const crxk::J* ic = j.get("icon");
+                if (ic && ic->t == 's' && !ic->s.empty())
+                    img = std::string("https://cdn.discordapp.com/app-icons/") +
+                          DISCORD_APP_ID + "/" + ic->s + ".png";
+            }
+        }
+    }
+    if (!img.empty()) {
+        std::lock_guard<std::mutex> lk(g_drM);
+        g_drSmallImg = img;
+        g_drSmallText = DiscordClampUtf8(name);
+        g_drDirty = true;
+        g_drCv.notify_one();
+    }
+}
+
 static DWORD WINAPI DiscordUploadWorker(LPVOID) {
     try { winrt::init_apartment(winrt::apartment_type::multi_threaded); } catch (...) {}
+    DiscordResolveAppAsset();
     for (;;) {
         DiscordUploadJob job;
         {
@@ -482,6 +564,7 @@ static HANDLE DiscordPipeConnect(const std::atomic<bool>& quit) {
 }
 
 static std::string DiscordBuildActivityJson(const DiscordWant& w, const std::string& thumbUrl,
+                                            const std::string& smallImg, const std::string& smallText,
                                             unsigned long long nonce) {
     DWORD pid = GetCurrentProcessId();
     if (!w.active) {
@@ -494,12 +577,18 @@ static std::string DiscordBuildActivityJson(const DiscordWant& w, const std::str
                       ",\"state\":" + WxJsonStr(state);
     if (w.startEpoch > 0)
         act += ",\"timestamps\":{\"start\":" + std::to_string(w.startEpoch) + "}";
-    if (!thumbUrl.empty()) {
+    std::string largeImg = !thumbUrl.empty() ? thumbUrl : smallImg;
+    if (!largeImg.empty()) {
         std::string lt = DiscordClampUtf8(
             WxU(w.name.empty() ? std::wstring(L"PDF") : w.name) + " (" +
             std::to_string(w.totalPages) + (w.totalPages == 1 ? " page)" : " pages)"));
-        act += ",\"assets\":{\"large_image\":" + WxJsonStr(thumbUrl) +
-               ",\"large_text\":" + WxJsonStr(lt) + "}";
+        act += ",\"assets\":{\"large_image\":" + WxJsonStr(largeImg) +
+               ",\"large_text\":" + WxJsonStr(lt);
+        if (!thumbUrl.empty() && !smallImg.empty()) {
+            act += ",\"small_image\":" + WxJsonStr(smallImg) +
+                   ",\"small_text\":" + WxJsonStr(smallText.empty() ? std::string("Kindle") : smallText);
+        }
+        act += "}";
     }
     act += "}";
     return "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + std::to_string(pid) +
@@ -514,7 +603,7 @@ static DWORD WINAPI DiscordIpcWorker(LPVOID) {
     unsigned long long nonce = 1;
     for (;;) {
         DiscordWant want;
-        std::string thumbUrl;
+        std::string thumbUrl, smallImg, smallText;
         bool shouldSend = false;
         bool quitting = false;
         {
@@ -526,6 +615,8 @@ static DWORD WINAPI DiscordIpcWorker(LPVOID) {
                 if (wasDirty || (pipe == INVALID_HANDLE_VALUE && g_drWant.active)) {
                     g_drDirty = false;
                     want = g_drWant;
+                    smallImg = g_drSmallImg;
+                    smallText = g_drSmallText;
                     if (want.active && !want.cacheKey.empty()) {
                         auto it = g_drUrls.find(want.cacheKey);
                         if (it != g_drUrls.end()) thumbUrl = it->second;
@@ -538,7 +629,7 @@ static DWORD WINAPI DiscordIpcWorker(LPVOID) {
             if (pipe != INVALID_HANDLE_VALUE) {
                 DiscordWant clr{};
                 clr.active = false;
-                DiscordPipeWriteFrame(pipe, 1, DiscordBuildActivityJson(clr, "", ++nonce));
+                DiscordPipeWriteFrame(pipe, 1, DiscordBuildActivityJson(clr, "", "", "", ++nonce));
                 DiscordPipeWriteFrame(pipe, 2, "{}");
                 CloseHandle(pipe);
                 pipe = INVALID_HANDLE_VALUE;
@@ -553,6 +644,8 @@ static DWORD WINAPI DiscordIpcWorker(LPVOID) {
             if (pipe != INVALID_HANDLE_VALUE && !shouldSend) {
                 std::lock_guard<std::mutex> lk(g_drM);
                 want = g_drWant;
+                smallImg = g_drSmallImg;
+                smallText = g_drSmallText;
                 if (want.active && !want.cacheKey.empty()) {
                     auto it = g_drUrls.find(want.cacheKey);
                     if (it != g_drUrls.end()) thumbUrl = it->second;
@@ -563,9 +656,9 @@ static DWORD WINAPI DiscordIpcWorker(LPVOID) {
         if (shouldSend && pipe != INVALID_HANDLE_VALUE) {
             std::string sig = (want.active ? "1|" : "0|") + WxU(want.name) + "|" +
                               std::to_string(want.curPage) + "|" + std::to_string(want.totalPages) + "|" +
-                              std::to_string(want.startEpoch) + "|" + thumbUrl;
+                              std::to_string(want.startEpoch) + "|" + thumbUrl + "|" + smallImg;
             if (sig != lastSig) {
-                if (DiscordPipeWriteFrame(pipe, 1, DiscordBuildActivityJson(want, thumbUrl, ++nonce))) {
+                if (DiscordPipeWriteFrame(pipe, 1, DiscordBuildActivityJson(want, thumbUrl, smallImg, smallText, ++nonce))) {
                     lastSig = sig;
                     Sleep(15);
                     DiscordPipeDrain(pipe);
