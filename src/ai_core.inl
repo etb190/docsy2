@@ -554,17 +554,9 @@ struct AiError {
 
 // ---- WinHTTP plumbing ----
 static HINTERNET AiSession() {
-    static HINTERNET s = []() -> HINTERNET {
-        HINTERNET h = WinHttpOpen(L"docsy/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-#ifdef WINHTTP_PROTOCOL_FLAG_HTTP2
-        if (h) {
-            DWORD proto = WINHTTP_PROTOCOL_FLAG_HTTP2;
-            WinHttpSetOption(h, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &proto, sizeof proto);
-        }
-#endif
-        return h;
-    }();
+    static HINTERNET s = nullptr;
+    if (!s) s = WinHttpOpen(L"docsy/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     return s;
 }
 static bool AiUrlSplit(const std::wstring& url, std::wstring& host, INTERNET_PORT& port,
@@ -609,17 +601,18 @@ static bool AiHttpPostRaw(const std::wstring& url, const std::string& body,
     bool ok = false;
     DWORD err = 0;
     int dials = 0;
-    // Dial 1 reuses the process-wide pooled session (warm TLS + HTTP/2);
-    // retries open a fresh session so a half-dead pooled socket is never
-    // handed back to the re-dial.
+    // each dial opens a FRESH session. The old code kept one process-wide
+    // session whose connection pool handed the SAME half-dead socket to
+    // every re-dial - the retries changed nothing, which is why the panel
+    // spun through budget after budget anyway. A fresh session is a fresh
+    // socket, a fresh TLS handshake, a fresh route through whatever queue
+    // the door runs; the corpse socket dies with the old session.
     for (;;) {
         if (cancel && cancel->load()) { SetLastError(ERROR_CANCELLED); break; }
         dials++;
         if (dialsOut) *dialsOut = dials;
-        HINTERNET pooled = (dials == 1) ? AiSession() : nullptr;
-        HINTERNET s = pooled ? pooled : WinHttpOpen(L"docsy/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-        bool ownSess = (s && s != pooled);
+        HINTERNET s = WinHttpOpen(L"docsy/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!s) { status = -1; break; }
         HINTERNET c = WinHttpConnect(s, host.c_str(), port, 0);
         HINTERNET r = c ? WinHttpOpenRequest(c, L"POST", path.c_str(), nullptr,
@@ -628,7 +621,7 @@ static bool AiHttpPostRaw(const std::wstring& url, const std::string& body,
         if (!c || !r) {
             if (r) WinHttpCloseHandle(r);
             if (c) WinHttpCloseHandle(c);
-            if (ownSess) WinHttpCloseHandle(s);
+            WinHttpCloseHandle(s);
             status = -1;
             break;
         }
@@ -666,10 +659,10 @@ static bool AiHttpPostRaw(const std::wstring& url, const std::string& body,
         err = GetLastError();
         WinHttpCloseHandle(r);
         WinHttpCloseHandle(c);
-        if (ownSess) WinHttpCloseHandle(s);
+        WinHttpCloseHandle(s);
         if (ok) break;
         // a dead-quiet door (no headers ever, no bytes landed) gets re-dialed
-        // on a fresh session above. Anything with a status, bytes on the
+        // on the fresh session above. Anything with a status, bytes on the
         // wire, a cancel flag or an error other than the quiet hangup is
         // final - the caller's verdict speaks for those.
         if (status == 0 && resp.empty() && err == ERROR_WINHTTP_TIMEOUT && dials < maxDials &&

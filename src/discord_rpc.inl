@@ -91,7 +91,7 @@ static std::string DiscordCacheKey(const std::wstring& path) {
 }
 
 static std::wstring DiscordCachePath() {
-    return WxAppDataDir(L"AI") + L"\\discord_thumbs_v2.txt";
+    return WxAppDataDir(L"AI") + L"\\discord_thumbs_v3.txt";
 }
 
 static void DiscordCacheLoadLocked() {
@@ -313,15 +313,6 @@ static bool DiscordValidHttpsUrl(const std::string& u) {
 
 static std::string DiscordUploadCover(const std::vector<BYTE>& jpg) {
     std::string resp;
-    if (DiscordHttpMultipart(L"catbox.moe", L"/user/api.php",
-                             { { "reqtype", "fileupload" } },
-                             "fileToUpload", "cover.jpg", "image/jpeg", jpg, resp)) {
-        while (!resp.empty() && (resp.back() == '\r' || resp.back() == '\n' || resp.back() == ' ')) resp.pop_back();
-        size_t s = 0;
-        while (s < resp.size() && (resp[s] == ' ' || resp[s] == '\r' || resp[s] == '\n')) s++;
-        if (s) resp.erase(0, s);
-        if (DiscordValidHttpsUrl(resp)) return resp;
-    }
     if (DiscordHttpMultipart(L"pomf.lain.la", L"/upload.php",
                              {},
                              "files[]", "cover.jpg", "image/jpeg", jpg, resp)) {

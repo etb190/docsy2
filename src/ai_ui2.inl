@@ -1047,14 +1047,25 @@ static void AiSemanticStart() {
                     return self(self, b0, mid, depth + 1, 0, eOut) &&
                            self(self, mid, b1, depth + 1, 0, eOut);
                 };
-                // Batch size: keep remote batches at 64 chunks (~15k tokens) across
-                // up to 6 parallel lanes so NIM/OpenAI respond quickly per batch
-                // without hitting 413/400 token-limit halving or stalling progress
-                // right after wake-up; local engines still take 256.
+                // Batch size rides the door: NIM's own table takes 512+ texts
+                // a call; 256 real 1200-byte chunks ride one wide request and
+                // the halving ladder above still cures a width refusal.
+                // Google's OpenAI door caps a batch at 100 texts / 20000 tokens
+                // and keeps 64; a local engine still takes the widest batch.
+                bool nimEmb = AiEmbIsNimModel(cfg.embeddingModel);
                 bool local = AiIsLocalHost(WxU(cfg.baseUrl));
-                size_t batchN = local ? 256 : 64;
+                size_t batchN = local ? 256 : (nimEmb ? 256 : 64);
+                // lanes: the batches used to walk strictly one after another,
+                // so a 3,000-chunk book paid the door's per-batch latency once
+                // per batch on the clock - the wall time WAS the batch count.
+                // The lanes interleave the batches round-robin (lane L flies
+                // batches L, L+lanes, ...), each on its own request over the
+                // session's pooled connections: the door's compute overlaps
+                // instead of queueing behind one call, and a lane stuck in the
+                // halving ladder no longer parks the whole pass. Writes stay
+                // disjoint by construction, so no lock guards the vectors.
                 size_t nb = (total + batchN - 1) / batchN;
-                size_t nl = nb < (size_t)6 ? nb : (size_t)6;
+                size_t nl = nb < (size_t)4 ? nb : (size_t)4;
                 unsigned lanes = local ? 1u : (unsigned)(nl ? nl : 1);
                 std::atomic<bool> abortPass{false};
                 std::mutex failM;
