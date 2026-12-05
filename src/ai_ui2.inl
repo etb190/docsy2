@@ -785,54 +785,6 @@ static void AiSemanticStart() {
                                  // is a re-embed nobody ordered)
             if (!upToDate) {
                 size_t total = pix->chunks.size();
-                // the warm-up call: one short text at a 10-second cap, twice at
-                // most. A door that hangs (a black-holing middlebox, a region
-                // gate, a dead key) used to be discovered BY the lanes - each
-                // in-flight call burning its full 120-second receive timeout
-                // while the line sat silent and every beaker press read
-                // "stopped". The probe names the wall in under a minute,
-                // before the lanes exist.
-                {
-                    // the probe rides once per door per session: a rebuild that
-                    // follows a fresh wake (a second document, a re-run after a
-                    // few flagged chunks) starts instantly instead of paying
-                    // the warm-up latency again
-                    std::string probeKey = WxU(cfg.baseUrl) + "|" + model;
-                    if (g_aiSemProbeKey != probeKey) {
-                        AiEv* wk = AiEvMake(AIEV_SEM_STATUS);
-                        wk->a = WxU(L"Waking the embedding door…");
-                        AiPost(wk);
-                        std::vector<std::string> probe;
-                        probe.push_back(WxU(docPrefix) + "warm-up");
-                        std::vector<std::vector<float>> pv;
-                        AiError pe;
-                        bool ok = false;
-                        for (int a = 0; a < 2 && !ok; a++) {
-                            if (g_aiSemCancel.load()) break;
-                            ok = AiEmbedBatch(cfg, probe, false, pv, pe, &g_aiSemCancel, 10 * 1000);
-                            if (!ok && a == 0) Sleep(400);
-                        }
-                        if (g_aiSemCancel.load()) {
-                            g_aiSemActive = false;
-                            AiEv* ev = AiEvMake(AIEV_SEM_STATUS);
-                            ev->a = WxU(L"Semantic search stopped — press again to rebuild.");
-                            AiPost(ev);
-                            return;
-                        }
-                        if (!ok) {
-                            g_aiSemActive = false;
-                            AiEv* ev = AiEvMake(AIEV_SEM_STATUS);
-                            ev->a = WxU(L"Semantic search can't start: the embedding door didn't answer "
-                                        L"two 10-second warm-up calls — ") + WxU(pe.Friendly()) +
-                                    WxU(L" — keyword search stays available. Press the beaker to try again.");
-                            AiPost(ev);
-                            return;
-                        }
-                        g_aiSemProbeKey = probeKey;   // woke once: the session believes
-                    }
-                    anyLanded.store(true);   // the door proved alive (fresh probe or cached):
-                                             // width-1 refusals may stay home
-                }
                 // resume, not wipe: a pass that ended early (stall, the old
                 // ten-minute wall, a stop press, a dead network) left its landed
                 // vectors on the seat - keep them and fly only the gaps. The
@@ -867,6 +819,80 @@ static void AiSemanticStart() {
                     pix->embModel = model;
                     pix->prefixKey = WxU(prefixKey);
                     pix->semComplete = false;
+                }
+                // Wake the embedding door on manual click by embedding the first
+                // small batch of real chunks (up to 16, or 32 when that finishes
+                // the whole book) in a single 15s / max-2-dial pass—no throwaway
+                // "warm-up" round-trip and no nested 2x3 timeout loop.
+                {
+                    std::string probeKey = WxU(cfg.baseUrl) + "|" + model;
+                    if (g_aiSemProbeKey != probeKey) {
+                        AiEv* wk = AiEvMake(AIEV_SEM_STATUS);
+                        wk->a = WxU(L"Waking the embedding door…");
+                        AiPost(wk);
+                        size_t starterCap = total <= 32 ? 32 : 16;
+                        std::vector<size_t> starterIdx;
+                        std::vector<std::string> starterInputs;
+                        for (size_t i = 0; i < total && starterIdx.size() < starterCap; i++) {
+                            if (pix->vectors[i].empty() && !pix->semRefused[i]) {
+                                starterIdx.push_back(i);
+                                starterInputs.push_back(AiClipUtf8(WxU(docPrefix) + pix->chunks[i].text, 1200));
+                            }
+                        }
+                        std::vector<std::vector<float>> pv;
+                        AiError pe;
+                        bool ok = false;
+                        if (!starterInputs.empty()) {
+                            ok = AiEmbedBatch(cfg, starterInputs, false, pv, pe, &g_aiSemCancel, 15 * 1000, 2);
+                            if (ok && pv.size() == starterIdx.size()) {
+                                if (dimA.load() == 0)
+                                    for (auto& v : pv) if (!v.empty()) { dimA.store((int)v.size()); break; }
+                                for (size_t j = 0; j < starterIdx.size(); j++)
+                                    pix->vectors[starterIdx[j]] = std::move(pv[j]);
+                                doneEmb.fetch_add(starterIdx.size());
+                                if (doneEmb.load() < total) {
+                                    AiEv* ev = AiEvMake(AIEV_SEM_STATUS);
+                                    wchar_t b[128];
+                                    _snwprintf_s(b, _TRUNCATE, L"Building semantic search… %zu/%zu",
+                                                 doneEmb.load(), total);
+                                    ev->a = WxU(b);
+                                    AiPost(ev);
+                                }
+                            } else if (!g_aiSemCancel.load() &&
+                                       (pe.contentFlagged || pe.status == 400 || pe.status == 413 || pe.status == 422)) {
+                                // A paragraph in the starter batch tripped a width/safety screen:
+                                // verify the door is alive with one short text and let the halving
+                                // ladder below isolate the flagged chunk.
+                                pv.clear();
+                                pe = AiError{};
+                                ok = AiEmbedBatch(cfg, { WxU(docPrefix) + "warm-up" },
+                                                  false, pv, pe, &g_aiSemCancel, 15 * 1000, 1);
+                            } else {
+                                ok = false;
+                            }
+                        } else {
+                            ok = true;
+                        }
+                        if (g_aiSemCancel.load()) {
+                            g_aiSemActive = false;
+                            AiEv* ev = AiEvMake(AIEV_SEM_STATUS);
+                            ev->a = WxU(L"Semantic search stopped — press again to rebuild.");
+                            AiPost(ev);
+                            return;
+                        }
+                        if (!ok) {
+                            g_aiSemActive = false;
+                            AiEv* ev = AiEvMake(AIEV_SEM_STATUS);
+                            ev->a = WxU(L"Semantic search can't start: the embedding door didn't answer — ") +
+                                    WxU(pe.Friendly()) +
+                                    WxU(L" — keyword search stays available. Press the beaker to try again.");
+                            AiPost(ev);
+                            return;
+                        }
+                        g_aiSemProbeKey = probeKey;   // woke once: the session believes
+                    }
+                    anyLanded.store(true);   // the door proved alive (fresh probe or cached):
+                                             // width-1 refusals may stay home
                 }
                 // One batch, any size: a door that refuses N inputs on its own
                 // limit (400 / 413 / 422) gets the batch HALVED - those are
@@ -911,26 +937,30 @@ static void AiSemanticStart() {
                         eOut.detail = L"this book outgrew one 30-minute pass — press the beaker to resume where it stopped";
                         return false;
                     }
+                    std::vector<size_t> todo;
                     std::vector<std::string> inputs;
                     for (size_t i = b0; i < b1; i++) {
+                        if (!pix->vectors[i].empty() || pix->semRefused[i]) continue;
                         // the clamp, not a raw resize: a cut inside a multibyte
                         // sequence ships invalid UTF-8 and the door's 400 rides
                         // every halved retry - one curly quote killed the pass
                         std::string inp = WxU(docPrefix) + pix->chunks[i].text;
+                        todo.push_back(i);
                         inputs.push_back(AiClipUtf8(inp, 1200));
                     }
+                    if (todo.empty()) return true;
                     std::vector<std::vector<float>> vecs;
                     AiError e;
                     if (AiEmbedBatch(cfg, inputs, false, vecs, e, &g_aiSemCancel) &&
-                        vecs.size() == b1 - b0) {
+                        vecs.size() == todo.size()) {
                         // the dim rides the first real vector - blank chunks
                         // come home with empty vectors and must not pin the
                         // seat's dim to 0 (scanned before the move below)
                         if (dimA.load() == 0)
                             for (auto& v : vecs) if (!v.empty()) { dimA.store((int)v.size()); break; }
-                        for (size_t i = b0; i < b1; i++) pix->vectors[i] = std::move(vecs[i - b0]);
+                        for (size_t j = 0; j < todo.size(); j++) pix->vectors[todo[j]] = std::move(vecs[j]);
                         anyLanded.store(true);
-                        doneEmb.fetch_add(b1 - b0);
+                        doneEmb.fetch_add(todo.size());
                         lastLand.store(GetTickCount64());
                         AiEv* ev = AiEvMake(AIEV_SEM_STATUS);
                         wchar_t b[128];

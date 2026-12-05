@@ -32,6 +32,7 @@ void StartWordBridge();
 #include "find_bar.inl"
 #include "sidebar.inl"
 #include "doc_info.inl"
+#include "discord_rpc.inl"
 #include "save_dialog.inl"
 #include "main_window.inl"
 #include "ai_ui.inl"
@@ -607,6 +608,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     SessionRestore(argc > 1 ? argv[1] : nullptr);   // every open document rides back in,
                                                     // through the drop queue's road; a file
                                                     // on the line joins last and leads
+    DiscordPresenceStart();
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     return 0;

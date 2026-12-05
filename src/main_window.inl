@@ -298,6 +298,7 @@ static void SvDrain() {
             size_t sl = S.target.find_last_of(L"\\/");
             D->name = sl == std::wstring::npos ? S.target : S.target.substr(sl + 1);
             UpdateTitle();
+            DiscordPresenceNotify();
         }
         SetStatusHold(std::wstring(L"Saved to ") + S.target);
     }
@@ -862,6 +863,15 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             AiPanelEnsure();                           // the panel first looked; the quiet
             return 0;                                  // 250ms retry stands down the moment
         }                                              // the runtime answers or is absent
+        if (wp == DR_TIMER_DEBOUNCE) {
+            KillTimer(h, DR_TIMER_DEBOUNCE);
+            DiscordPresenceFlush();
+            return 0;
+        }
+        if (wp == DR_TIMER_KEEPALIVE) {
+            DiscordPresenceKeepAlive();
+            return 0;
+        }
         break;                                 // (the find bar's pumps ride the view)
     case WM_DROPFILES: HandleDrop((HDROP)wp, h); return 0;   // the frame's drop: the focused pane
     case WM_APP + 71: AiHandleEvent((AiEv*)lp); return 0;   // the AI workers' event pump
@@ -992,6 +1002,7 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         SessionSaveAll();                    // the view, the doc, the panels ride out
                                              // first - before any controller closes
+        DiscordPresenceShutdown();
         RqShutdown();                        // the render worker ends before the queues die
         SvShutdown();                        // the save thread's write-out finishes (a temp is
                                              // never cut mid-move) and joins before the end

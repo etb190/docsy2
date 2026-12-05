@@ -202,6 +202,7 @@ static void TabChrome(bool b) {
     RailRepaint();
     if (g.bar) InvalidateRect(g.bar, nullptr, FALSE);
     if (g.view) InvalidateRect(g.view, nullptr, FALSE);
+    DiscordPresenceNotify();
 }
 
 // SwitchToTab: make session idx the pane's front tab.

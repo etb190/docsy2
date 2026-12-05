@@ -325,6 +325,7 @@ struct DocState {
     std::unordered_map<int, std::vector<Annot>> savedAnnos;
     std::unordered_map<int, int> savedProt;
     std::unordered_map<int, BYTE> savedPflip;
+    long long readStart = 0;            // Unix epoch when this document started being read
 };
 enum { TOOL_SELECT, TOOL_TEXT, TOOL_HIGHLIGHT, TOOL_LINE, TOOL_SHAPE, TOOL_DRAW,
        TOOL_COUNT };
@@ -1235,6 +1236,11 @@ static void NotesSideShow(bool on);       // the side band's Pages|Notes face
 static void SessionSaveAll();             // view + doc + panels ride out at the switches
 static void SessionRestore();             // ...and back in at startup (no CLI file)
 static void WinStandSave();               // the window's size/spot into the session keys
+static void DiscordPresenceStart();
+static void DiscordPresenceNotify();
+static void DiscordPresenceFlush();
+static void DiscordPresenceKeepAlive();
+static void DiscordPresenceShutdown();
 static void WebSideSync();
 static void WebSideDraw(HDC dc, int w, int h);
 static void EditorSideDraw(HDC dc, int w, int h);

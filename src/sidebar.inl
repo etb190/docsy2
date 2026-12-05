@@ -475,6 +475,7 @@ static void ToggleSplit() {
     }
     RailRepaint();
     InvalidateRect(g.view, nullptr, FALSE);
+    DiscordPresenceNotify();
 }
 
 // The session's split comes back in place: the window keeps the stand the

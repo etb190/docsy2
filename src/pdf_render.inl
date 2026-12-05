@@ -1224,6 +1224,7 @@ static void UpdateTitle() {   // the sidebar highlight follows the focused pane'
         if (g.view) SetTimer(g.view, 4, 160, nullptr);   // pre-warm the page's text once
         SideSync();                           // the scroll settles (never mid-gesture)
         StatusRepaint();                      // "Page N of M" moved
+        DiscordPresenceNotify();
     }
 }
 
@@ -1371,6 +1372,7 @@ static void SetPage(int i) {
     if (g.view) SetTimer(g.view, 4, 160, nullptr);   // pre-warm the new page's text
     SideSync();
     StatusRepaint();
+    DiscordPresenceNotify();
 }
 
 // A surface that names a page lands the reader on it: the summary card's range
@@ -1406,6 +1408,7 @@ static void FocusPane(bool b) {
     if (g.bar) InvalidateRect(g.bar, nullptr, FALSE);   // the toolbar's selected tool is
                                                         // the focused pane's tool
     InvalidateRect(g.view, nullptr, FALSE);
+    DiscordPresenceNotify();
 }
 
 static bool Open(DocState& D, const std::wstring& p) {   // opens into ONE pane: Ctrl+O and
@@ -1455,7 +1458,7 @@ static bool Open(DocState& D, const std::wstring& p) {   // opens into ONE pane:
         D.doc = d; D.n = (int)n; D.pw = w; D.ph = h; D.name = nm; D.path = full;
         D.id = ++g.nextDocId;               // the render queue's stable handle for this document
         D.sx = D.sy = 0; D.cur = -1;        // -1 so LayoutMain's UpdateTitle sees the change
-                                            // and syncs the sidebar highlight
+        D.readStart = 0;                    // and syncs the sidebar highlight
         D.vm = g.prefVm;                    // every document opens at the app's own stand:
         D.fitMode = g.prefFit;              // the view mode, fit and zoom the reader last
         D.zoom = g.prefZoom;                // chose, remembered across runs
@@ -1508,6 +1511,7 @@ static bool Open(DocState& D, const std::wstring& p) {   // opens into ONE pane:
         InvalidateRect(g.main, nullptr, FALSE);
         if (g.bar) InvalidateRect(g.bar, nullptr, FALSE);   // the Find Text button undims (Opacity 0.4 -> 1)
         RailRepaint();                                      // Pages/Info undim, the Pages light lands
+        DiscordPresenceNotify();
         return true;
     } catch (...) {
         if (!g.quiet) MessageBoxW(g.main, L"Could not open this file (invalid, encrypted or unsupported PDF).", L"Docsy", MB_ICONWARNING);

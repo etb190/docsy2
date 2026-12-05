@@ -1627,6 +1627,7 @@ static void EditorToggle(bool on) {
     SumStageSync();      // the face flip: each seat parks when its stage leaves and
                          // comes back when the stage returns - the reader's card
                          // folds over Word, and returns with the reader
+    DiscordPresenceNotify();
 }
 
 // The session road (a saved editor view reopens, a drag lands while Word is

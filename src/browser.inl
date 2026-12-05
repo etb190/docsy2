@@ -2412,6 +2412,7 @@ static void WebToggle(bool on) {
     SumStageSync();      // the face flip: each seat parks when its stage leaves and
                          // comes back when the stage returns - the reader's card
                          // folds over the browser, the browser's card over the reader
+    DiscordPresenceNotify();
 }
 
 static void WebShutdown() {
