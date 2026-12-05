@@ -566,7 +566,9 @@ static void BmEnsureIco(Bm& b) {
 // its first appearance in the list gives it, whether that is a seat line
 // or an item wearing the name; the chevron says what it is, a click opens
 // its menu, and whatever the bar could not seat answers to the » at the
-// right end.
+// right end. A name the user emptied stays emptied: the row saves ICON-ONLY -
+// just the tile on the bar, the strip's hover tooltip speaking its address -
+// and never grows back the host name the user erased.
 
 struct BmRow { int kind; int idx; RECT r; };      // kind: 0 item, 1 folder, 2 the overflow's »
 static std::vector<BmRow> g_bmRows;
@@ -641,8 +643,10 @@ static void BmBarRows(int w) {
             x += tw;
             continue;
         }
-        int tw = (int)(7 * g.dpi) + (int)(16 * g.dpi) + (int)(5 * g.dpi)
-               + textW(b.title, (int)(150 * g.dpi)) + (int)(14 * g.dpi);
+        int tw = (int)(7 * g.dpi) + (int)(16 * g.dpi)
+               + (b.title.empty()                          // icon-only: a compact square tile
+                      ? (int)(9 * g.dpi)
+                      : (int)(5 * g.dpi) + textW(b.title, (int)(150 * g.dpi)) + (int)(14 * g.dpi));
         if (Full()) {                                    // the bar is full: everything left
             g_bmRows.push_back({ 2, i, { lim - moreW, y0 + (int)(3 * g.dpi), lim, y1 - (int)(3 * g.dpi) } });
             break;                                       // answers to the » at the right end
@@ -770,7 +774,9 @@ static void BmBarDraw(HDC dc, int w, int h) {
             gx.DrawImage(b.ico, ir.left, ir.top, is, is);
         } else {
             std::wstring host = BmHostOf(b.url);
-            BmTileDisc(gx, dc, ir, b.title, host.empty() ? b.title : host);
+            BmTileDisc(gx, dc, ir,                    // the letter tile wears the host's own initial
+                       b.title.empty() ? host : b.title,   // when the name is icon-only - never
+                       host.empty() ? b.title : host);     // the '?' of an empty label
         }
         RECT tr{ ir.right + (int)(6 * g.dpi), rc.top, rc.right - (int)(4 * g.dpi), rc.bottom };
         SelectObject(dc, BmFont());
@@ -817,8 +823,10 @@ static void BmFolderMenu(const std::wstring& name, POINT screen) {
     for (size_t i = 0; i < g_bm.size(); i++) {
         const Bm& b = g_bm[i];
         if (b.folder == name && !b.url.empty()) {
-            std::wstring label;
-            for (wchar_t ch : b.title) { label += ch; if (ch == L'&') label += ch; }
+            std::wstring label = b.title.empty() ? BmHostOf(b.url) : b.title;   // icon-only rows
+            std::wstring esc;                         // speak their address in the menus
+            for (wchar_t ch : label) { esc += ch; if (ch == L'&') esc += ch; }
+            label = esc;
             AppendMenuW(m, MF_STRING, base + (UINT)i, label.c_str());
             AppendMenuW(editSub, MF_STRING, editBase + (UINT)i, label.c_str());
             AppendMenuW(remSub, MF_STRING, remBase + (UINT)i, label.c_str());
@@ -872,8 +880,10 @@ static void BmMoreMenu(int firstIdx) {            // the »'s list: everything p
     for (int i = firstIdx; i < (int)g_bm.size(); i++) {
         const Bm& b = g_bm[i];
         if (b.url.empty()) continue;              // folders keep their own seats; their items speak
-        std::wstring label;
-        for (wchar_t ch : b.title) { label += ch; if (ch == L'&') label += ch; }
+        std::wstring label = b.title.empty() ? BmHostOf(b.url) : b.title;   // icon-only rows
+        std::wstring esc;                             // speak their address in the menus
+        for (wchar_t ch : label) { esc += ch; if (ch == L'&') esc += ch; }
+        label = esc;
         if (!b.folder.empty()) label = std::wstring(b.folder) + L":  " + label;
         AppendMenuW(m, MF_STRING, base + (UINT)i, label.c_str());
         n++;
@@ -972,8 +982,11 @@ static void BmPopCommit() {                       // Enter, Done, or the click t
     }
     while (!name.empty() && name[0] == L' ') name.erase(0, 1);
     while (!name.empty() && name[name.size() - 1] == L' ') name.pop_back();
-    if (name.empty()) name = BmHostOf(url);
-    if (name.empty()) name = L"Bookmark";
+    // an emptied name field is a choice, not a blank: the bookmark saves ICON-ONLY -
+    // just its tile on the bar, the strip's hover tooltip carrying the full address.
+    // The old road filled the gap with BmHostOf (then "Bookmark"), so deleting the
+    // text and clicking save came back with the same words, and the icon-only save
+    // the bar should speak could not exist.
     BmPopDestroy();
     BmUpsert(id, url, name, folder);
 }
@@ -1257,7 +1270,11 @@ static void BmBubbleOpen(unsigned long long id) {
         SendMessageW(g_bmPop.edit, EM_SETMARGIN, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                      MAKELPARAM((int)(2 * g.dpi), (int)(2 * g.dpi)));
         g_bmEditPrev = (WNDPROC)SetWindowLongPtrW(g_bmPop.edit, GWLP_WNDPROC, (LONG_PTR)BmEditProc);
-        SetWindowTextW(g_bmPop.edit, (g_bmPop.title.empty() ? BmHostOf(g_bmPop.url) : g_bmPop.title).c_str());
+        if (g_bmPop.target)                           // an existing bookmark wears its OWN name:
+            SetWindowTextW(g_bmPop.edit, g_bmPop.title.c_str());   // an icon-only row re-opens
+        else                                          // with an empty field, never a host name
+            SetWindowTextW(g_bmPop.edit,              // the click-away would write right back
+                           (g_bmPop.title.empty() ? BmHostOf(g_bmPop.url) : g_bmPop.title).c_str());
     }
     ShowWindow(hw, SW_SHOW);
     if (g_bmPop.edit) {

@@ -351,8 +351,32 @@ static void EnsureStripBack(HDC ref, int w, int h) {
     g_stripw = w; g_striph = h;
 }
 
+static HWND g_bmTip = nullptr;                     // the bookmarks bar's hover name: one shared
+static std::wstring g_bmTipText;                   // tooltip, its text answered per row on demand
+
 static LRESULT CALLBACK WebStripProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
+    case WM_CREATE: {                              // the tooltip is born with the strip
+        INITCOMMONCONTROLSEX icc{ sizeof icc, ICC_BAR_CLASSES };
+        InitCommonControlsEx(&icc);
+        g_bmTip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+                                  WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                  0, 0, 0, 0, h, nullptr, g.hinst, nullptr);
+        if (g_bmTip) {
+            TOOLINFOW ti{};
+            ti.cbSize = sizeof ti;
+            ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;   // the whole strip is the tool; the
+            ti.hwnd = h;                               // tooltip relays the mouse itself
+            ti.uId = (UINT_PTR)h;
+            ti.lpszText = LPSTR_TEXTCALLBACKW;
+            SendMessageW(g_bmTip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+            SendMessageW(g_bmTip, TTM_SETMAXTIPWIDTH, 0, 420);
+            SendMessageW(g_bmTip, TTM_SETDELAYTIME, TTDT_INITIAL, 400);
+            SendMessageW(g_bmTip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 10000);
+            SendMessageW(g_bmTip, TTM_ACTIVATE, FALSE, 0);   // quiet until a bookmark row
+        }
+        return 0;
+    }
     case WM_ERASEBKGND: return 1;
     case WM_SIZE: InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_PAINT: {
@@ -388,6 +412,11 @@ static LRESULT CALLBACK WebStripProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (hot != g_wbHot || xh != g_wxHot || bh != g_bmHot) {
             g_wbHot = hot; g_wxHot = xh; g_bmHot = bh;
             if (hot >= 0 || xh >= 0 || bh >= 0) TrackLeave(h);
+            if (g_bmTip) {                        // a new row under the mouse hides the name
+                SendMessageW(g_bmTip, TTM_ACTIVATE,   // and re-arms it for the row's own text
+                             (bh >= 0 && bh < (int)g_bmRows.size() && g_bmRows[bh].kind == 0) ? TRUE : FALSE, 0);
+                SendMessageW(g_bmTip, TTM_POP, 0, 0);
+            }
             InvalidateRect(h, nullptr, FALSE);
         }
         return 0;
@@ -396,6 +425,7 @@ static LRESULT CALLBACK WebStripProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (g_wbHot != -1 || g_wxHot != -1 || g_bmHot != -1) {
             g_wbHot = -1; g_wxHot = -1; g_bmHot = -1; InvalidateRect(h, nullptr, FALSE);
         }
+        if (g_bmTip) SendMessageW(g_bmTip, TTM_ACTIVATE, FALSE, 0);
         return 0;
     case WM_LBUTTONDOWN: {
         POINT p{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
@@ -474,6 +504,21 @@ static LRESULT CALLBACK WebStripProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_CTLCOLOREDIT:                          // the omnibox edit is this window's child
         return (LRESULT)WebEditColors((HDC)wp, (HWND)lp);
+    case WM_NOTIFY: {                              // the tooltip asks for its text: the row the
+        NMTTDISPINFOW* di = (NMTTDISPINFOW*)lp;    // cursor sits on answers - the title, or the
+        if (di->hdr.code == TTN_GETDISPINFOW && di->hdr.hwndFrom == g_bmTip    // full address for an
+            && di->hdr.idFrom == (UINT_PTR)h) {    // icon-only bookmark
+            POINT p; GetCursorPos(&p); ScreenToClient(h, &p);
+            int bh = BmHit(p);
+            g_bmTipText.clear();
+            if (bh >= 0 && bh < (int)g_bmRows.size() && g_bmRows[bh].kind == 0) {
+                const Bm& b = g_bm[g_bmRows[bh].idx];
+                g_bmTipText = b.title.empty() ? b.url : b.title;
+            }
+            di->lpszText = (LPWSTR)g_bmTipText.c_str();
+        }
+        return 0;
+    }
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
             POINT p; GetCursorPos(&p); ScreenToClient(h, &p);
@@ -1926,11 +1971,18 @@ static void WebEnsureEnv() {
         // that the page SHOWS. The --disable-features list merges with the
         // runtime's own (a union, per the AdditionalBrowserArguments docs), so
         // the MV2 keep-alive and Edge's internal disabled features both survive.
+        // The ANGLE backend rides with them: --use-angle=d3d11-warp is exactly what
+        // chrome://flags "Choose ANGLE graphics backend: D3D11 WARP" writes - the GL
+        // stack (raster, WebGL) runs on ANGLE's Direct3D 11 renderer over the WARP
+        // adapter (Microsoft Basic Render Driver), so no GPU driver quirk can reach
+        // the page's GL; a runtime too old to know the value keeps its default and
+        // nothing breaks.
         envOptsBase->put_AdditionalBrowserArguments(
             L"--disable-features=ExtensionManifestV2Unsupported,ExtensionManifestV2Disabled"
-            L" --disable-gpu-compositing");
+            L" --disable-gpu-compositing"
+            L" --use-angle=d3d11-warp");
     }
-    WxLogf(L"env: mv2 keep-alive arguments set");
+    WxLogf(L"env: mv2 keep-alive + ANGLE d3d11-warp arguments set");
     // extension installs only work in a profile that was born with them on: a
     // user data folder provisioned by an older build - extensions off - keeps
     // that state forever, and every AddBrowserExtension fails inside it, no

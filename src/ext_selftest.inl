@@ -184,8 +184,9 @@ static int WxExtTestMain(const std::wstring& spec, const std::wstring& out) {
         if (envOpts && SUCCEEDED(envOpts.As(&oBase)) && oBase)      // the additional arguments
             oBase->put_AdditionalBrowserArguments(
                 L"--disable-features=ExtensionManifestV2Unsupported,ExtensionManifestV2Disabled"
-                L" --disable-gpu-compositing");   // the same road the GUI runs, flags and all
-        WxTestRep(L"extensions flag: %s, mv2 keep-alive arguments set", extOn ? L"on" : L"COULD NOT SET");
+                L" --disable-gpu-compositing"
+                L" --use-angle=d3d11-warp");        // the same road the GUI runs, flags and all
+        WxTestRep(L"extensions flag: %s, mv2 keep-alive + ANGLE d3d11-warp arguments set", extOn ? L"on" : L"COULD NOT SET");
         HRESULT hrE = CreateCoreWebView2EnvironmentWithOptions(nullptr, udf.c_str(), envOpts.Get(),
             Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                 [](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
@@ -328,7 +329,9 @@ static int WxPersistTestWrite(const std::wstring& outPath) {
     {   g_bm.clear();
         Bm b; b.url = L"https://example.com/persist"; b.title = L"Persist Page";
         g_bm.push_back(b);
-        BmSave();
+        Bm bare; bare.url = L"https://scholar.google.com/";   // the icon-only save: the name
+        g_bm.push_back(bare);                                 // field emptied is a choice, and
+        BmSave();                                             // the file must keep it a choice
     }
     int same = 0;
     for (const PtChk& c : g_ptKeys) {
@@ -371,11 +374,15 @@ static int WxPersistTestRead(const std::wstring& outPath) {
     else { ok++; WxPtRep(rep, L"PASS chat history"); }
     g_bmLoaded = false; g_bm.clear();
     BmLoad();
-    bool bmOk = false;
-    for (const Bm& b : g_bm)
+    bool bmOk = false, bareOk = false;
+    for (const Bm& b : g_bm) {
         if (b.url == L"https://example.com/persist" && b.title == L"Persist Page") bmOk = true;
+        if (b.url == L"https://scholar.google.com/" && b.title.empty()) bareOk = true;   // icon-only
+    }
     if (!bmOk) { fails++; WxPtRep(rep, L"FAIL bookmarks (rows=%d)", (int)g_bm.size()); }
     else { ok++; WxPtRep(rep, L"PASS bookmarks"); }
+    if (!bareOk) { fails++; WxPtRep(rep, L"FAIL icon-only bookmark (the empty name grew text)"); }
+    else { ok++; WxPtRep(rep, L"PASS icon-only bookmark"); }
     WxPtRep(rep, L"cross-process readback: %d ok, %d failed", ok, fails);
     WxPtRep(rep, L"read phase %s", fails ? L"FAILED" : L"PASSED");
     WxPtFinish(outPath, rep);

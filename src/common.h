@@ -80,6 +80,7 @@
 #include <unknwn.h>
 #include <objidl.h>
 #include <shellapi.h>
+#include <commctrl.h>    // TOOLTIPS_CLASS: the bookmarks bar's hover name
 #include <tlhelp32.h>   // Toolhelp32: is another docsy.exe (pid) sharing the profile's engine?
 #include <shcore.h>
 #include <shlobj_core.h>
