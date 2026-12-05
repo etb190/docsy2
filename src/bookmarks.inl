@@ -241,6 +241,75 @@ static void BmUpsert(unsigned long long id, const std::wstring& url, const std::
 // Docsy\Favicons\<hash>.png. WM_APP+9 notifies the UI thread.
 
 static std::unordered_map<std::wstring, Gdiplus::Bitmap*> g_favCache;
+static std::unordered_map<std::wstring, unsigned long long> g_favMissTick;
+
+static bool BmFavIsPngFile(const std::wstring& path) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    unsigned char hdr[8]{};
+    DWORD got = 0;
+    BOOL rd = ReadFile(f, hdr, 8, &got, nullptr);
+    CloseHandle(f);
+    if (!rd || got < 8) return false;
+    return hdr[0] == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G' &&
+           hdr[4] == '\r' && hdr[5] == '\n' && hdr[6] == 0x1A && hdr[7] == '\n';
+}
+
+static Gdiplus::Bitmap* BmLoadCachedFavicon(const std::wstring& path) {
+    if (!BmFavIsPngFile(path)) return nullptr;
+    return WxLoadIcon(path);
+}
+
+static Gdiplus::Bitmap* BmBitmapFromBytes(const unsigned char* data, size_t len) {
+    if (!data || len < 8 || len > (16u << 20)) return nullptr;
+    IStream* in = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &in)) || !in) return nullptr;
+    ULONG wr = 0;
+    in->Write(data, (ULONG)len, &wr);
+    LARGE_INTEGER z{}; in->Seek(z, STREAM_SEEK_SET, nullptr);
+    Gdiplus::Bitmap* src = Gdiplus::Bitmap::FromStream(in);
+    in->Release();
+    if (!src || src->GetLastStatus() != Gdiplus::Ok || src->GetWidth() == 0 || src->GetHeight() == 0) {
+        if (src) delete src;
+        return nullptr;
+    }
+    UINT w = src->GetWidth(), h = src->GetHeight();
+    Gdiplus::Bitmap* copy = new Gdiplus::Bitmap((INT)w, (INT)h, PixelFormat32bppPARGB);
+    { Gdiplus::Graphics gs(copy); gs.SetCompositingMode(Gdiplus::CompositingModeSourceCopy); gs.DrawImage(src, 0, 0, (INT)w, (INT)h); }
+    delete src;
+    if (!WxBitmapHasPixels(copy)) { delete copy; return nullptr; }
+    return copy;
+}
+
+// Extracts the largest embedded PNG frame from a modern PNG-in-ICO container
+// (what Google Scholar and many sites serve at /favicon.ico, which GDI+'s
+// legacy ICO decoder fails to read), falling back to standard GDI+ decode.
+static Gdiplus::Bitmap* BmDecodeFaviconBytes(const std::vector<unsigned char>& d) {
+    if (d.size() >= 22 && d[0] == 0 && d[1] == 0 && d[2] == 1 && d[3] == 0) {
+        unsigned count = (unsigned)d[4] | ((unsigned)d[5] << 8);
+        if (count > 32) count = 32;
+        size_t bestOff = 0, bestSz = 0;
+        unsigned bestArea = 0;
+        for (unsigned i = 0; i < count; i++) {
+            size_t e = 6 + (size_t)i * 16;
+            if (e + 16 > d.size()) break;
+            unsigned w = d[e] ? (unsigned)d[e] : 256u;
+            unsigned h = d[e + 1] ? (unsigned)d[e + 1] : 256u;
+            size_t sz = (size_t)d[e + 8] | ((size_t)d[e + 9] << 8) | ((size_t)d[e + 10] << 16) | ((size_t)d[e + 11] << 24);
+            size_t off = (size_t)d[e + 12] | ((size_t)d[e + 13] << 8) | ((size_t)d[e + 14] << 16) | ((size_t)d[e + 15] << 24);
+            if (sz >= 16 && off <= d.size() && sz <= d.size() - off &&
+                d[off] == 0x89 && d[off + 1] == 'P' && d[off + 2] == 'N' && d[off + 3] == 'G') {
+                unsigned area = w * h;
+                if (area >= bestArea) { bestArea = area; bestOff = off; bestSz = sz; }
+            }
+        }
+        if (bestSz > 0) {
+            if (Gdiplus::Bitmap* bm = BmBitmapFromBytes(d.data() + bestOff, bestSz)) return bm;
+        }
+    }
+    return BmBitmapFromBytes(d.data(), d.size());
+}
 
 static std::wstring BmFavDir() {
     return WxAppDataDir(L"Favicons");            // the cache's own folder, created on the spot
@@ -311,6 +380,9 @@ static void BmCollectIconHints(const std::string& html, std::vector<std::wstring
             std::string rel = BmTagAttr(tagLo, tagRaw, "rel");
             for (char& c : rel) c = BmLo(c);
             if (rel.find("icon") == std::string::npos) continue;
+            std::string tp = BmTagAttr(tagLo, tagRaw, "type");
+            for (char& c : tp) c = BmLo(c);
+            if (tp.find("svg") != std::string::npos) continue;
             std::string v = BmTagAttr(tagLo, tagRaw, "href");
             if (!v.empty()) out.push_back(WxW(v));
         }
@@ -334,6 +406,8 @@ static std::wstring BmResolveIconHint(std::wstring h, const std::wstring& host) 
     while (!h.empty() && (h[0] == L' ' || h[0] == L'\t' || h[0] == L'\r' || h[0] == L'\n')) h.erase(0, 1);
     while (!h.empty() && (h[h.size() - 1] == L' ' || h[h.size() - 1] == L'\t'
                           || h[h.size() - 1] == L'\r' || h[h.size() - 1] == L'\n')) h.erase(h.size() - 1, 1);
+    for (size_t p = h.find(L"&amp;"); p != std::wstring::npos; p = h.find(L"&amp;", p))
+        h.replace(p, 5, L"&");
     if (h.size() < 4 || BmIcoStartsWith(h, L"data:")) return L"";   // inline data is no road for the fetcher
     if (BmIcoStartsWith(h, L"http://") || BmIcoStartsWith(h, L"https://")) return h;
     if (BmIcoStartsWith(h, L"//")) return L"https:" + h;
@@ -345,7 +419,10 @@ static void EnsureHostFavicon(const std::wstring& host) {
     if (host.empty() || g.quiet) return;
     if (std::find(g_wxFavBusy.begin(), g_wxFavBusy.end(), host) != g_wxFavBusy.end()) return;
     std::wstring p = BmFavPath(host);
-    if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        if (BmFavIsPngFile(p)) return;
+        DeleteFileW(p.c_str());   // pre-fix raw .ico or corrupt cache: replace it
+    }
     // A miss is remembered, not for life: a marker older than half an hour
     // retires so a site whose first attempt met a dead Wi-Fi, a waking machine
     // or one dead road gets its real favicon on a later road instead of
@@ -407,37 +484,31 @@ static void EnsureHostFavicon(const std::wstring& host) {
                 return;
             }
             bool saved = false;
-            IStream* in = nullptr;
-            if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &in)) && in) {
-                in->Write(d.data(), (ULONG)d.size(), nullptr);
-                LARGE_INTEGER z{}; in->Seek(z, STREAM_SEEK_SET, nullptr);
-                Gdiplus::Bitmap* src = Gdiplus::Bitmap::FromStream(in);
-                if (src && src->GetLastStatus() == Gdiplus::Ok && src->GetWidth() > 0) {
-                    IStream* out = nullptr;
-                    if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &out)) && out) {
-                        const CLSID png{ 0x557CF406, 0x1A04, 0x11D3, { 0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E } };
-                        if (src->Save(out, &png, nullptr) == Gdiplus::Ok) {
-                            STATSTG stg{};
-                            if (SUCCEEDED(out->Stat(&stg, STATFLAG_NONAME)) && stg.cbSize.QuadPart > 64) {
-                                HGLOBAL h = nullptr;
-                                if (SUCCEEDED(GetHGlobalFromStream(out, &h)) && h) {
-                                    void* pv = GlobalLock(h);
-                                    if (pv) {
-                                        const unsigned char* b = (const unsigned char*)pv;
-                                        if (b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') {
-                                            WxWriteFile(p, b, (unsigned long)stg.cbSize.QuadPart);
-                                            saved = true;
-                                        }
-                                        GlobalUnlock(h);
+            Gdiplus::Bitmap* src = BmDecodeFaviconBytes(d);
+            if (src) {
+                IStream* out = nullptr;
+                if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &out)) && out) {
+                    const CLSID png{ 0x557CF406, 0x1A04, 0x11D3, { 0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E } };
+                    if (src->Save(out, &png, nullptr) == Gdiplus::Ok) {
+                        STATSTG stg{};
+                        if (SUCCEEDED(out->Stat(&stg, STATFLAG_NONAME)) && stg.cbSize.QuadPart > 64) {
+                            HGLOBAL h = nullptr;
+                            if (SUCCEEDED(GetHGlobalFromStream(out, &h)) && h) {
+                                void* pv = GlobalLock(h);
+                                if (pv) {
+                                    const unsigned char* b = (const unsigned char*)pv;
+                                    if (b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') {
+                                        WxWriteFile(p, b, (unsigned long)stg.cbSize.QuadPart);
+                                        saved = true;
                                     }
+                                    GlobalUnlock(h);
                                 }
                             }
                         }
-                        out->Release();    // fDeleteOnRelease: the stream's memory goes with it
                     }
+                    out->Release();
                 }
-                if (src) delete src;
-                in->Release();
+                delete src;
             }
             if (saved) WxLogf(L"fav: %s - road %s cached as PNG (%u bytes in)",
                               host.c_str(), url.c_str(), (unsigned)d.size());
@@ -479,6 +550,17 @@ static void EnsureHostFavicon(const std::wstring& host) {
         tryUrl(L"https://www.google.com/s2/favicons?domain=" + host + L"&sz=64");
         // 5. DuckDuckGo's service
         tryUrl(L"https://icons.duckduckgo.com/ip3/" + host + L".ico");
+        // 6. Parent domain fallback for subdomains whose own host has no icon
+        if (!ok) {
+            size_t dot1 = host.find(L'.');
+            if (dot1 != std::wstring::npos) {
+                std::wstring parent = host.substr(dot1 + 1);
+                if (parent.find(L'.') != std::wstring::npos) {
+                    tryUrl(L"https://www.google.com/s2/favicons?domain=" + parent + L"&sz=64");
+                    tryUrl(L"https://icons.duckduckgo.com/ip3/" + parent + L".ico");
+                }
+            }
+        }
         if (!ok) {
             WxWriteFile(p + L".miss", (const unsigned char*)"x", 1);
         } else {
@@ -500,9 +582,10 @@ static void BmFaviconArrived(std::wstring* host) {   // WM_APP+9, the UI thread:
                 delete it->second;
                 it->second = nullptr;
             }
-            Gdiplus::Bitmap* bm = WxLoadIcon(p);
+            Gdiplus::Bitmap* bm = BmLoadCachedFavicon(p);
             if (bm) {
                 g_favCache[*host] = bm;
+                g_favMissTick.erase(*host);
             } else {
                 // the bytes will not decode: drop the file and the miss marker so
                 // a later run runs the roads again, instead of a letter tile that
@@ -525,7 +608,7 @@ static void BmFaviconArrived(std::wstring* host) {   // WM_APP+9, the UI thread:
         if (host && hp != *host) continue;
         std::wstring p = BmFavPath(hp);
         if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-        b.ico = WxLoadIcon(p);
+        b.ico = BmLoadCachedFavicon(p);
         if (b.ico) { b.icoTried = true; any = true; }
     }
     delete host;
@@ -540,7 +623,7 @@ static void BmEnsureIco(Bm& b) {
     if (host.empty()) return;
     std::wstring p = BmFavPath(host);
     if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        b.ico = WxLoadIcon(p);
+        b.ico = BmLoadCachedFavicon(p);
         if (!b.ico) {
             // the cached bytes will not decode: retire them and let the roads
             // run again, instead of pinning the letter tile on this bookmark
@@ -698,21 +781,27 @@ static void BmDrawFavicon(Gdiplus::Graphics& gx, HDC dc, const RECT& r, const st
     if (!host.empty()) {
         Gdiplus::Bitmap* bmp = nullptr;
         auto it = g_favCache.find(host);
-        if (it != g_favCache.end()) {
+        if (it != g_favCache.end() && it->second) {
             bmp = it->second;
         } else {
             std::wstring p = BmFavPath(host);
             if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                bmp = WxLoadIcon(p);
+                bmp = BmLoadCachedFavicon(p);
                 if (!bmp) {
                     DeleteFileW(p.c_str());
+                    DeleteFileW((p + L".miss").c_str());
                     EnsureHostFavicon(host);
                 } else {
                     g_favCache[host] = bmp;
+                    g_favMissTick.erase(host);
                 }
             } else {
-                g_favCache[host] = nullptr;
-                EnsureHostFavicon(host);
+                unsigned long long now = GetTickCount64();
+                auto mt = g_favMissTick.find(host);
+                if (mt == g_favMissTick.end() || now - mt->second >= 5000) {
+                    g_favMissTick[host] = now;
+                    EnsureHostFavicon(host);
+                }
             }
         }
         if (bmp) {

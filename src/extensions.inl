@@ -349,6 +349,22 @@ static std::wstring WxPickIcon(const crxk::J* v) {          // a path, or a size
     }
     return WxW(best);
 }
+static bool WxBitmapHasPixels(Gdiplus::Bitmap* c) {
+    if (!c || c->GetLastStatus() != Gdiplus::Ok || c->GetWidth() == 0 || c->GetHeight() == 0) return false;
+    UINT w = c->GetWidth(), h = c->GetHeight();
+    Gdiplus::Rect rc(0, 0, (INT)w, (INT)h);
+    Gdiplus::BitmapData bd{};
+    if (c->LockBits(&rc, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &bd) != Gdiplus::Ok) return true;
+    bool any = false;
+    for (UINT y = 0; y < h && !any; y++) {
+        const uint32_t* row = (const uint32_t*)((const BYTE*)bd.Scan0 + (size_t)y * (size_t)abs(bd.Stride));
+        for (UINT x = 0; x < w; x++) {
+            if ((row[x] & 0xFF000000u) != 0) { any = true; break; }
+        }
+    }
+    c->UnlockBits(&bd);
+    return any;
+}
 static Gdiplus::Bitmap* WxLoadIcon(const std::wstring& path) {   // decoded into memory: no file lock left behind
     Gdiplus::Bitmap* src = Gdiplus::Bitmap::FromFile(path.c_str());
     if (src && src->GetLastStatus() == Gdiplus::Ok && src->GetWidth() > 0 && src->GetHeight() > 0) {
@@ -356,7 +372,9 @@ static Gdiplus::Bitmap* WxLoadIcon(const std::wstring& path) {   // decoded into
         Gdiplus::Bitmap* c = new Gdiplus::Bitmap((INT)w, (INT)h, PixelFormat32bppPARGB);
         { Gdiplus::Graphics gs(c); gs.SetCompositingMode(Gdiplus::CompositingModeSourceCopy); gs.DrawImage(src, 0, 0, (INT)w, (INT)h); }
         delete src;
-        return c;
+        if (WxBitmapHasPixels(c)) return c;
+        delete c;
+        return nullptr;
     }
     if (src) { delete src; src = nullptr; }
 
@@ -370,7 +388,9 @@ static Gdiplus::Bitmap* WxLoadIcon(const std::wstring& path) {   // decoded into
             Gdiplus::Bitmap* c = new Gdiplus::Bitmap((INT)w, (INT)h, PixelFormat32bppPARGB);
             { Gdiplus::Graphics gs(c); gs.SetCompositingMode(Gdiplus::CompositingModeSourceCopy); gs.DrawImage(bm, 0, 0, (INT)w, (INT)h); }
             delete bm;
-            return c;
+            if (WxBitmapHasPixels(c)) return c;
+            delete c;
+            return nullptr;
         }
         if (bm) delete bm;
     }

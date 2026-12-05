@@ -789,21 +789,16 @@ static void AiHandleEvent(AiEv* e) {
         std::string status = std::to_string(words) + " words · " +
                              std::to_string(e->a.size()) + " chars" +
                              (fromCache ? " · from cache" : "");
-        // the chime's own handoff: a visible popup lets the page play its Web
-        // Audio chime (the same rule for cache hits and fresh runs), a folded
-        // one gets the native ear - PlaySound answers whether or not any
-        // webview renders. The page learns which ear rang through "ping":
-        // false mutes its own chime so the room never hears a double.
-        bool winVisible = g_sumShown[owner];   // the overlay's fold state, straight from the seat
+        // Ring natively regardless of popup fold state so the sound is always full
+        // volume and reliable; pass ping:false so the page never double-rings.
         bool currentRun = e->gen == g_sumGen[owner];   // a superseded run's chime
                                                        // belongs to no one alive
-        if (!winVisible && currentRun &&
-            AiGetSetting("summary.ping.enabled", "1") != "0")
-            SumPingNative();
+        if (currentRun && AiGetSetting("summary.ping.enabled", "1") != "0")
+            SumPingNative(false);
         SumPostSeat(owner, "{\"cmd\":\"done\",\"gen\":" + std::to_string(e->gen) +
                 ",\"text\":" + WxJsonStr(e->a) +
                 ",\"status\":" + WxJsonStr(status) +
-                ",\"ping\":" + (winVisible ? "true" : "false") +
+                ",\"ping\":false" +
                 ",\"model\":" + WxJsonStr(g_aiCfg.model) + "}");
         // the saved digest rides the CURRENT run's gen: a superseded run's
         // completion (its text already gen-gated away on the page) must not
@@ -827,14 +822,22 @@ static void AiHandleEvent(AiEv* e) {
         }
         break;
     }
-    case AIEV_SUM_ERROR:
-        SumPostSeat(SumOwnerOf(e->gen), "{\"cmd\":\"error\",\"gen\":" + std::to_string(e->gen) +
+    case AIEV_SUM_ERROR: {
+        int owner = SumOwnerOf(e->gen);
+        if (e->gen == g_sumGen[owner] && AiGetSetting("summary.ping.enabled", "1") != "0")
+            SumPingNative(true);
+        SumPostSeat(owner, "{\"cmd\":\"error\",\"gen\":" + std::to_string(e->gen) +
                 ",\"text\":" + WxJsonStr(e->a) + "}");
-        g_sumBusy[SumOwnerOf(e->gen)] = false;
+        g_sumBusy[owner] = false;
         break;
-    case AIEV_SUM_NOTEXT:
-        SumPostSeat(SumOwnerOf(e->gen), "{\"cmd\":\"notext\",\"gen\":" + std::to_string(e->gen) + "}");
+    }
+    case AIEV_SUM_NOTEXT: {
+        int owner = SumOwnerOf(e->gen);
+        if (e->gen == g_sumGen[owner] && AiGetSetting("summary.ping.enabled", "1") != "0")
+            SumPingNative(true);
+        SumPostSeat(owner, "{\"cmd\":\"notext\",\"gen\":" + std::to_string(e->gen) + "}");
         break;
+    }
     case AIEV_SUM_PROGRESS:
         SumPostSeat(SumOwnerOf(e->gen), "{\"cmd\":\"progress\",\"gen\":" + std::to_string(e->gen) +
                 ",\"text\":" + WxJsonStr(e->a) + "}");
@@ -864,15 +867,13 @@ static void AiHandleEvent(AiEv* e) {
                                 // or found nothing - the page must hear that
                                 // too, or its chip hangs on "generating".
         int first = atoi(e->key.c_str());
-        bool winVisible = g_sumShown[SUM_DOC]; // the overlay's fold state, straight from the seat
         if (!e->a.empty()) {
-            if (!winVisible &&
-                AiGetSetting("summary.ping.enabled", "1") != "0")
-                SumPingNative();   // the fill took real work - the ear rings
-                                   // even when the window is folded away
+            if (AiGetSetting("summary.ping.enabled", "1") != "0" &&
+                AiGetSetting("summary.buffer.enabled", "1") != "0")
+                SumPingNative(false);
             SumPost("{\"cmd\":\"prefetch-ready\",\"start\":" + std::to_string(first) +
                     ",\"text\":" + WxJsonStr(e->a) +
-                    ",\"ping\":" + (winVisible ? "true" : "false") + "}");
+                    ",\"ping\":false}");
         } else {
             SumPost("{\"cmd\":\"prefetch-fail\",\"start\":" + std::to_string(first) + "}");
         }

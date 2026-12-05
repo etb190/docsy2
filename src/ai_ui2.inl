@@ -24,19 +24,18 @@ static void SumSeatBoundsRead(int seat);      // the overlay card's seat, read f
 
 #include <mmsystem.h>            // PlaySound - the fold's chime lives below
 
-// ---- the completion chime, native ----
-// The page's Web Audio chime only answers while the webview renders: a folded
-// popup (put_IsVisible FALSE, the page visibility "hidden") gives no guarantee
-// its AudioContext breathes, and the user's rule is the chime rides whenever a
-// run or a buffer lands - window open or not. So the fold's own ear: the same
-// two-tone D5 -> A5 the page plays, synthesized once into a 16-bit mono WAV
-// image and handed to PlaySound. No asset, no dependency beyond winmm.
-static void SumPingNative() {
-    static unsigned char* wav = nullptr;    // process-lifetime: SND_ASYNC keeps
-                                            // playing against it after we return
+// ---- the completion & error chime, native ----
+// Synthesized 16-bit mono WAV handed to PlaySoundW so it plays reliably at full
+// clarity whether the summary popup is open or folded, and distinguishes normal
+// completion (D5 -> A5 chime) from errors (A4 -> D4 alert tone).
+static void SumPingNative(bool isError = false) {
+    static unsigned char* wavOk = nullptr;     // process-lifetime: SND_ASYNC keeps
+    static unsigned char* wavErr = nullptr;    // playing against it after we return
+    unsigned char*& wav = isError ? wavErr : wavOk;
     if (!wav) {
         const DWORD rate = 22050;
-        const double dur = 0.55, d5 = 587.33, a5 = 880.0, peak = 0.4;
+        const double dur = isError ? 0.60 : 0.62;
+        const double peak = 0.95;
         const DWORD samples = (DWORD)(rate * dur);
         const DWORD dataLen = samples * 2;
         const DWORD fileLen = 36 + dataLen;
@@ -56,12 +55,31 @@ static void SumPingNative() {
         short* s = (short*)(w + 44);
         for (DWORD i = 0; i < samples; i++) {
             double t = (double)i / rate;
-            // the page's envelope: gain 0.12 at t=0, exponentialRamp to 0.001
-            // at t=0.55 - same shape, scaled to a volume an ear across the
-            // room still catches
-            double g = peak * std::pow(0.001 / 0.12, t / dur);
-            double f = t < 0.12 ? d5 : a5;
-            s[i] = (short)(std::sin(6.283185307179586 * f * t) * g * 32767.0);
+            double env = 1.0;
+            if (t < 0.008) env = t / 0.008;
+            double v = 0.0;
+            if (!isError) {
+                double f = t < 0.14 ? 587.33 : 880.0;   // D5 -> A5
+                double nt = t < 0.14 ? t : (t - 0.14);
+                double nd = t < 0.14 ? 0.14 : (dur - 0.14);
+                double dec = t < 0.14 ? (1.0 - 0.25 * (nt / nd)) : std::pow(0.02, nt / nd);
+                v = std::sin(6.283185307179586 * f * t) * dec;
+            } else {
+                // Two distinct descending warning tones (A4 -> D4) with slight 2nd harmonic
+                bool gap = (t >= 0.22 && t < 0.26);
+                if (!gap) {
+                    double f = t < 0.22 ? 440.0 : 293.66;
+                    double nt = t < 0.22 ? t : (t - 0.26);
+                    double nd = t < 0.22 ? 0.22 : (dur - 0.26);
+                    double dec = 1.0 - 0.5 * (nt / nd);
+                    if (t >= 0.22 && t < 0.268) dec *= (t - 0.26) / 0.008;
+                    if (t > dur - 0.04) dec *= max(0.0, (dur - t) / 0.04);
+                    v = (0.82 * std::sin(6.283185307179586 * f * t) +
+                         0.18 * std::sin(6.283185307179586 * 2.0 * f * t)) * dec;
+                }
+            }
+            double sample = std::clamp(v * env * peak, -0.99, 0.99);
+            s[i] = (short)(sample * 32767.0);
         }
         wav = w;
     }
