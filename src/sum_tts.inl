@@ -29,17 +29,12 @@ static void TtsPostToast(const std::string& msg) {
     e->a = msg;
     AiPost(e);
 }
-static void TtsPostState(bool playing, bool done = false) {
-    AiEv* e = AiEvMake(AIEV_TTS_STATE);
-    e->flag = playing;
-    e->d = done ? 1.0 : 0.0;                 // the read finished to the end -
-                                             // the page's walking light goes out
-    {
-        std::lock_guard<std::mutex> lk(g_tts.mx);
-        e->gen = (unsigned long long)g_tts.epoch;   // the text session's id: the
-    }                                         // page only follows its own read
-    AiPost(e);
-}
+// the state event carries the text session's epoch and the done flag - both
+// read off g_tts, so the body waits until the session's own state exists
+static void TtsPostState(bool playing, bool done = false);
+static void TtsPollPlayed();               // the device's own played position, in
+                                           // samples - the resume point and the
+                                           // walking light both read it through
 
 // ---- the session's own state -------------------------------------------
 struct TtsSentGen { size_t a = 0, b = 0; };              // this sentence's span in
@@ -349,6 +344,19 @@ static void TtsPollPlayed() {
     if (waveOutGetPosition(g_tts.hwo, &mm, sizeof mm) == MMSYSERR_NOERROR
         && mm.wType == TIME_SAMPLES)
         g_tts.playedBytes = (long long)mm.u.sample * 2;
+}
+// the definition the top promised: playing, plus the epoch the page's light
+// rebases on and the done that takes the light out at the read's own end
+static void TtsPostState(bool playing, bool done) {
+    AiEv* e = AiEvMake(AIEV_TTS_STATE);
+    e->flag = playing;
+    e->d = done ? 1.0 : 0.0;                 // the read finished to the end -
+                                             // the page's walking light goes out
+    {
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        e->gen = (unsigned long long)g_tts.epoch;   // the text session's id: the
+    }                                         // page only follows its own read
+    AiPost(e);
 }
 static void TtsAudioDown() {                            // the session's whole
     if (g_tts.fill) TtsQueueFlush();                    // audio road, torn down
