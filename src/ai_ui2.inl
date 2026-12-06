@@ -188,8 +188,10 @@ static void AiOcrArrive(AiOcrPayload* pl);   // lands on the UI thread (WM_APP +
 
 static bool AiOcrPrewarm(DocState& D, int pageIdx) {
     if (g_ocrFlight.busy) return true;      // a page is already flying: the caller parks
-    auto eng = OcrEngineGet();
-    if (!eng || !D.n || pageIdx < 0 || pageIdx >= D.n) return false;
+    if ((!OcrTessReady() && !OcrEngineGet()) || !D.n || pageIdx < 0 || pageIdx >= D.n)
+        return false;                       // no recognizer at all: the pump reads the
+                                            // page as it is (the bundled Tesseract stands
+                                            // in for the OS pack the machine never had)
     if (!D.id || !D.doc) return false;      // no render seat to ride (never for a
                                             // live document; the guard keeps the
                                             // flight from parking on a dead ask)
@@ -261,6 +263,23 @@ static void AiOcrFlightArrive(int docId, int page,
         return;
     }
     pl->ok = true;
+    // Tesseract first - the bundled engine, run right here on the render worker
+    // the raster just landed on: synchronous, no async hop, the payload posted
+    // exactly as the OS recognizer's completion used to post it. The OS
+    // recognizer stays the fallback for a machine the embedded engine could
+    // not be had on (stub resources in a local build, a dll that would not
+    // load) - the same async completion road it always flew.
+    std::vector<TxtCell> words;
+    bool tessOk = false;
+    try { tessOk = OcrTessReady() && OcrSoftRecognize(soft, 1.0f, 1.0f, words); }
+    catch (...) { tessOk = false; }             // the engine vanished mid-read: the
+                                                // page parks empty, the pump moves on
+    if (tessOk) {
+        pl->cells = std::move(words);
+        if (g.main) PostMessageW(g.main, WM_APP + 72, 0, (LPARAM)pl);
+        else { delete pl; g_ocrFlight.busy = false; }   // no frame left to land on
+        return;
+    }
     try {
         auto op = OcrEngineGet().RecognizeAsync(soft);
         op.Completed([pl](auto&& async, auto&&) {

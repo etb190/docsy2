@@ -927,13 +927,26 @@ static int FdMatch(const TxtPage& pt, const std::wstring& query, bool matchCase,
 
 // The one OCR engine, created on first touch from the user's languages (no pack
 // means selection is quietly off). Shared by the synchronous build below and by
-// the AI pumps' async prewarm, so both faces read the same engine.
+// the AI pumps' async prewarm, so both faces read the same engine. When the
+// profile's languages carry no OCR pack - the quiet-death road, the machine
+// where every scan read as nothing - any pack Windows has installed answers:
+// the engine is created from the first available recognizer language instead
+// of being given up on.
 static winrt::Windows::Media::Ocr::OcrEngine OcrEngineGet() {
     static winrt::Windows::Media::Ocr::OcrEngine s_ocr = nullptr;
     static bool s_tried = false;
     if (!s_tried) {
         s_tried = true;
         s_ocr = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages();
+        if (!s_ocr) {
+            try {
+                for (winrt::Windows::Globalization::Language l :
+                     winrt::Windows::Media::Ocr::OcrEngine::AvailableRecognizerLanguages()) {
+                    s_ocr = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(l);
+                    if (s_ocr) break;
+                }
+            } catch (...) { s_ocr = nullptr; }
+        }
     }
     return s_ocr;
 }
@@ -1053,37 +1066,47 @@ static TxtPage* TtFor(DocState& D, int i) {
         pt.lines.clear();
         try {
             // Windows.Data.Pdf exposes no text layer, so scanned pages take the
-            // built-in OCR pass (Windows.Media.Ocr) over a fresh render: one box
-            // per recognized word, scaled back to page DIPs, feeding KillerPDF's
-            // exact cell pipeline below. Built lazily on first touch and LRU-capped,
-            // so a 2,000-page book never OCRs what you never touch; no OCR language
-            // pack means selection is quietly off and the page keeps its pan gesture.
-            // The raster rides OcrRasterSize (KillerPDF's OcrRenderMax budget): the
-            // old 2x-at-1600-wide render OCR'd an A4 at ~144 dpi and lost
-            // footnote-size print whole pages at a time.
-            auto s_ocr = OcrEngineGet();
-            if (s_ocr) {
-                int ow, oh;
-                OcrRasterSize(D.pw[i], D.ph[i], ow, oh);
-                auto soft = RenderSoft(D, i, ow, oh);
-                if (soft) {
-                    auto res = s_ocr.RecognizeAsync(soft).get();
-                    float kx = pt.w / ow, ky = pt.h / oh;
-                    for (winrt::Windows::Media::Ocr::OcrLine line : res.Lines())
-                        for (winrt::Windows::Media::Ocr::OcrWord wd : line.Words()) {
-                            auto r = wd.BoundingRect();
-                            if (r.Width <= 0 || r.Height <= 0 || wd.Text().empty()) continue;
-                            TxtCell c;
-                            c.text = std::wstring(wd.Text());
-                            c.l = r.X * kx; c.t = r.Y * ky;
-                            c.r = c.l + r.Width * kx; c.b = c.t + r.Height * ky;
-                            c.word = (int)pt.cells.size();   // one OCR box = one word,
-                                                             // GroupWords' role here
-                            pt.cells.push_back(std::move(c));
-                        }
+            // built-in OCR pass over a fresh render: one box per recognized word,
+            // scaled back to page DIPs, feeding KillerPDF's exact cell pipeline
+            // below. Built lazily on first touch and LRU-capped, so a 2,000-page
+            // book never OCRs what you never touch. The raster rides OcrRasterSize
+            // (KillerPDF's OcrRenderMax budget): the old 2x-at-1600-wide render
+            // OCR'd an A4 at ~144 dpi and lost footnote-size print whole pages at
+            // a time. The recognizer is KillerPDF's own - the bundled Tesseract
+            // (ocr_tess.inl), the engine the reference reader actually ships, with
+            // Sauvola thresholding for the gray sheets one whole-page Otsu split
+            // loses - and the OS recognizer only answers when Tesseract cannot be
+            // had: it is two steps weaker, and one missing language pack away
+            // from reading every scan as nothing.
+            int ow, oh;
+            OcrRasterSize(D.pw[i], D.ph[i], ow, oh);
+            auto soft = RenderSoft(D, i, ow, oh);
+            if (soft) {
+                float kx = pt.w / ow, ky = pt.h / oh;
+                std::vector<TxtCell> words;
+                if (!OcrTessReady() || !OcrSoftRecognize(soft, kx, ky, words)) {
+                    auto s_ocr = OcrEngineGet();
+                    if (s_ocr) {
+                        auto res = s_ocr.RecognizeAsync(soft).get();
+                        for (winrt::Windows::Media::Ocr::OcrLine line : res.Lines())
+                            for (winrt::Windows::Media::Ocr::OcrWord wd : line.Words()) {
+                                auto r = wd.BoundingRect();
+                                if (r.Width <= 0 || r.Height <= 0 || wd.Text().empty()) continue;
+                                TxtCell c;
+                                c.text = std::wstring(wd.Text());
+                                c.l = r.X * kx; c.t = r.Y * ky;
+                                c.r = c.l + r.Width * kx; c.b = c.t + r.Height * ky;
+                                words.push_back(std::move(c));
+                            }
+                    }
+                }
+                for (auto& c : words) {
+                    c.word = (int)pt.cells.size();   // one OCR box = one word,
+                                                     // GroupWords' role here
+                    pt.cells.push_back(std::move(c));
                 }
             }
-        } catch (...) { /* no OCR pack / render failure: selection is just not offered here */ }
+        } catch (...) { /* no OCR engine / render failure: selection is just not offered here */ }
         TtLines(pt);
         TtSplitChars(pt);   // word boxes -> KillerPDF's letter-granular cells (RTL
                             // lines tile their chars right-to-left, in logical order)

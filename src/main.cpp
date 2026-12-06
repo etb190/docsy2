@@ -14,6 +14,8 @@
 void StartWordBridge();
 #include "pdf_text.inl"      // KillerPDF's engine text layer, ported (before pdf_render: TtFor calls it)
 #include "pdf_fpu.inl"       // the PDFium fallback raster for pages the engine cannot decode
+#include "ocr_tess.inl"      // Tesseract (KillerPDF's own OCR engine): the scanned
+                             // pages' recognizer, embedded like pdfium.dll
 #include "pdf_render.inl"
 #include "tabs.inl"
 #include "annotations.inl"
@@ -166,7 +168,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     StartWordBridge();
     int argc = 0; wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool shot = argc >= 4 && !lstrcmpW(argv[1], L"--shot");
-    g.quiet = shot; g.hinst = hi; g_sync = shot;   // shots render synchronously: the
+    bool ocrtest = argc >= 3 && !lstrcmpW(argv[1], L"--ocrtest");
+    g.quiet = shot || ocrtest; g.hinst = hi; g_sync = shot || ocrtest;   // shots render
+                                                   // synchronously: the
                                                    // preview composites one frame directly
     // --exttest <id|store-url> [out=path] / --extdiag: the headless extension
     // self-test - it builds the same environment the GUI builds, runs the same
@@ -196,7 +200,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     // copy, like the old behavior; the mutex is held for this process's life
     // either way, so the next launch finds this window instead. The screenshot
     // harness (shot) never takes part: it must shoot beside an instance.
-    if (!shot) {
+    if (!shot && !ocrtest) {
         HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\Docsy.SingleInstance");
         if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
             const DWORD mine = GetCurrentProcessId();
@@ -589,6 +593,40 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
         GetClientRect(g.main, &c);             // the seeds may have resized (split=on grows
         for (int k = 0; k <= DVF().n; k++) if (!SidePump()) break;   // the window like the real
         return Shot(argv[2], c.right, c.bottom);                     // toggle does) - re-read it
+    }
+
+    if (ocrtest) {
+        // CI's OCR self-test: the bundled Tesseract against a REAL scan - the
+        // sample's own lines rastered onto paper by ci/make_scan.py and wrapped
+        // back into an image PDF, exactly the file a scanner hands over -
+        // recognized through the same road the selection layer flies (the
+        // OcrRenderMax raster, the gray conversion, KillerPDF's Sauvola). The
+        // engine's name and every word land in out=<path>; CI greps them for
+        // what the page carries, and a page read into nothing fails the build.
+        if (!TabOpenInto(false, argv[2])) return 2;
+        DocState& D = DVF();
+        if (!D.n) return 2;
+        std::vector<TxtCell> words;
+        std::wstring engine = OcrTessReady() ? OcrTessEngineName() : std::wstring();
+        if (engine.empty()) engine = L"none";
+        int ow, oh;
+        OcrRasterSize(D.pw[0], D.ph[0], ow, oh);
+        auto soft = RenderSoft(D, 0, ow, oh);
+        bool got = soft && OcrSoftRecognize(soft, (float)D.pw[0] / ow, (float)D.ph[0] / oh, words);
+        if (!got && engine.rfind(L"tesseract", 0) == 0) engine = L"tesseract (no words)";
+        std::wstring out = L"ocrtest.txt";
+        for (int a = 3; a < argc; a++) if (!wcsncmp(argv[a], L"out=", 4)) out = argv[a] + 4;
+        std::wstring text = engine;
+        for (auto& c2 : words) text += L"\n" + c2.text;
+        HANDLE h = CreateFileW(out.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return 4;
+        std::string u8 = WxU(text);
+        DWORD w2 = 0; size_t off2 = 0;
+        while (off2 < u8.size() && WriteFile(h, u8.data() + off2, (DWORD)(u8.size() - off2), &w2, nullptr) && w2)
+            off2 += w2;
+        CloseHandle(h);
+        return (got && off2 == u8.size()) ? 0 : 3;
     }
 
     WxLoadDisk();
