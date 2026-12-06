@@ -611,12 +611,21 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
         if (engine.empty()) engine = L"none";
         int ow, oh;
         OcrRasterSize(D.pw[0], D.ph[0], ow, oh);
-        auto soft = RenderSoft(D, 0, ow, oh);
+        // the direct road: the page's pixels straight into gray - the test
+        // proves the RENDER and the ENGINE, not the SoftwareBitmap roundtrip
+        // the OS recognizer needs (which answers null headless)
         OcrDiag diag;
         int minG = -1, maxG = -1, gw = 0, gh = 0; long long sumG = -1;
-        bool got = soft && OcrSoftRecognize(soft, (float)D.pw[0] / ow, (float)D.ph[0] / oh, words,
-                                            &diag, &minG, &maxG, &sumG, &gw, &gh);
+        std::vector<unsigned char> gray;
+        int rot = D.prot.count(0) ? D.prot[0] : 0;
+        int flip = D.pflip.count(0) ? D.pflip[0] : 0;
+        bool rastered = FpuRenderGrayPage(D.path, 0, ow, oh, rot, flip, gray,
+                                          &gw, &gh, &minG, &maxG, &sumG);
+        bool got = rastered && OcrTessRecognizeGray(gray.data(), gw, gh,
+                                                    (float)D.pw[0] / ow, (float)D.ph[0] / oh,
+                                                    words, &diag);
         if (!got && engine.rfind(L"tesseract", 0) == 0) engine = L"tesseract (no words)";
+        if (!rastered && engine.rfind(L"tesseract", 0) == 0) engine = L"tesseract (no raster)";
         std::wstring out = L"ocrtest.txt";
         for (int a = 3; a < argc; a++) if (!wcsncmp(argv[a], L"out=", 4)) out = argv[a] + 4;
         // the report's first lines say WHY a read came back empty: the raster the
@@ -625,8 +634,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
         // text head. CI greps the words below them.
         char dg[320];
         _snprintf_s(dg, sizeof(dg), _TRUNCATE,
-                    "diag raster=%dx%d gray=%d..%d mean=%lld rc=%d words=%d textLen=%d",
-                    gw, gh, minG, maxG, sumG < 0 ? -1LL : (long long)(sumG / max(1, gw * gh)),
+                    "diag raster=%dx%d rasted=%d gray=%d..%d mean=%lld rc=%d words=%d textLen=%d",
+                    gw, gh, (int)rastered, minG, maxG,
+                    sumG < 0 ? -1LL : (long long)(sumG / max(1, gw * gh)),
                     diag.rc, diag.words, diag.textLen);
         std::wstring text = engine + L"\n" + TessWide(dg);
         if (diag.head.size()) text += L"\n" + TessWide(diag.head.c_str());

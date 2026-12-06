@@ -342,6 +342,44 @@ static HBITMAP FpuRenderPage(const std::wstring& path, int page, int w, int h,
     return hb;
 }
 
+// The OCR gray road: the same pixels as FpuRenderPage, walked straight into
+// OcrTessGrayFromBgra's 8-bit gray - no BMP re-encode, no WinRT decoder, no
+// SoftwareBitmap at all. Tesseract eats bytes, not WinRT objects, and this is
+// the road the recognition reads when the software roundtrip fails or reads
+// nothing (it saved the --ocrtest harness: the roundtrip answers null
+// headless, and the engine sat there with no raster at all).
+// (OcrTessGrayFromBgra is defined in ocr_tess.inl, included after this file.)
+static void OcrTessGrayFromBgra(const unsigned char* px, int stride, int w, int h,
+                                std::vector<unsigned char>& gray,
+                                int* lo = nullptr, int* hi = nullptr, long long* sum = nullptr);
+static bool FpuRenderGrayPage(const std::wstring& path, int page, int w, int h,
+                              int rot, int flip, std::vector<unsigned char>& gray,
+                              int* gw = nullptr, int* gh = nullptr,
+                              int* lo = nullptr, int* hi = nullptr, long long* sum = nullptr) {
+    gray.clear();
+    if (gw) *gw = w;
+    if (gh) *gh = h;
+    bool used = false;
+    HBITMAP fb = FpuRenderPage(path, page, w, h, rot, flip, &used);
+    if (!fb || !used) return false;
+    bool ok = false;
+    {
+        Gdiplus::Bitmap view(fb, nullptr);
+        if (view.GetLastStatus() == Gdiplus::Ok && view.GetWidth() == (UINT)w &&
+            view.GetHeight() == (UINT)h) {
+            Gdiplus::BitmapData bd{};
+            Gdiplus::Rect r(0, 0, w, h);
+            if (view.LockBits(&r, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &bd) == Gdiplus::Ok) {
+                OcrTessGrayFromBgra((const unsigned char*)bd.Scan0, bd.Stride, w, h, gray, lo, hi, sum);
+                view.UnlockBits(&bd);
+                ok = gray.size() == (size_t)w * (size_t)h;
+            }
+        }
+    }
+    DeleteObject(fb);
+    return ok;
+}
+
 // The OCR flight's raster: the same pixels as FpuRenderPage, re-encoded as a
 // BMP stream and decoded into a SoftwareBitmap - the input format the OS OCR
 // engine consumes (RenderSoftDoc's own tail, over the fallback's raster).

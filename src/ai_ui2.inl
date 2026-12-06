@@ -265,15 +265,28 @@ static void AiOcrFlightArrive(int docId, int page,
     pl->ok = true;
     // Tesseract first - the bundled engine, run right here on the render worker
     // the raster just landed on: synchronous, no async hop, the payload posted
-    // exactly as the OS recognizer's completion used to post it. The OS
-    // recognizer stays the fallback for a machine the embedded engine could
-    // not be had on (stub resources in a local build, a dll that would not
-    // load) - the same async completion road it always flew.
+    // exactly as the OS recognizer's completion used to post it. A raster the
+    // software roundtrip failed or read nothing still gets the direct road -
+    // the page's pixels straight into gray, no BMP re-encode, no WinRT - so a
+    // render hiccup never parks a readable scan empty. The OS recognizer stays
+    // the fallback for a machine the embedded engine could not be had on (stub
+    // resources in a local build, a dll that would not load) - the same async
+    // completion road it always flew.
     std::vector<TxtCell> words;
     bool tessOk = false;
     try { tessOk = OcrTessReady() && OcrSoftRecognize(soft, 1.0f, 1.0f, words); }
     catch (...) { tessOk = false; }             // the engine vanished mid-read: the
                                                 // page parks empty, the pump moves on
+    if (!tessOk && OcrTessReady()) {
+        try {
+            std::vector<unsigned char> gray;
+            int gw = 0, gh = 0;
+            int rot = D && D->prot.count(page) ? D->prot[page] : 0;
+            int flip = D && D->pflip.count(page) ? D->pflip[page] : 0;
+            if (D && FpuRenderGrayPage(D->path, page, pl->ow, pl->oh, rot, flip, gray, &gw, &gh))
+                tessOk = OcrTessRecognizeGray(gray.data(), gw, gh, 1.0f, 1.0f, words);
+        } catch (...) { tessOk = false; }
+    }
     if (tessOk) {
         pl->cells = std::move(words);
         if (g.main) PostMessageW(g.main, WM_APP + 72, 0, (LPARAM)pl);

@@ -55,7 +55,7 @@
 // ---- KillerPDF's GrayCrop luma: BGRA bytes -> one gray byte (pure) ----
 static void OcrTessGrayFromBgra(const unsigned char* px, int stride, int w, int h,
                                 std::vector<unsigned char>& gray,
-                                int* lo = nullptr, int* hi = nullptr, long long* sum = nullptr) {
+                                int* lo, int* hi, long long* sum) {
     gray.assign((size_t)w * (size_t)h, 255);
     if (!px || w <= 0 || h <= 0) return;
     int mn = 255, mx = 0; long long acc = 0;

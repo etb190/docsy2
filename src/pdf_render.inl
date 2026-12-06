@@ -1080,11 +1080,29 @@ static TxtPage* TtFor(DocState& D, int i) {
             // from reading every scan as nothing.
             int ow, oh;
             OcrRasterSize(D.pw[i], D.ph[i], ow, oh);
-            auto soft = RenderSoft(D, i, ow, oh);
-            if (soft) {
-                float kx = pt.w / ow, ky = pt.h / oh;
-                std::vector<TxtCell> words;
-                if (!OcrTessReady() || !OcrSoftRecognize(soft, kx, ky, words)) {
+            float kx = pt.w / ow, ky = pt.h / oh;
+            std::vector<TxtCell> words;
+            int rot = D.prot.count(i) ? D.prot[i] : 0;
+            int flip = D.pflip.count(i) ? D.pflip[i] : 0;
+            if (OcrTessReady()) {
+                auto soft = RenderSoft(D, i, ow, oh);
+                if (soft) OcrSoftRecognize(soft, kx, ky, words);
+                if (words.empty()) {
+                    // the software roundtrip failed or read nothing: the direct
+                    // HBITMAP road still answers - no BMP re-encode, no decoder,
+                    // no WinRT - the same pixels straight into 8-bit gray
+                    std::vector<unsigned char> gray;
+                    int gw = 0, gh = 0;
+                    if (FpuRenderGrayPage(D.path, i, ow, oh, rot, flip, gray, &gw, &gh))
+                        OcrTessRecognizeGray(gray.data(), gw, gh, kx, ky, words);
+                }
+            }
+            if (words.empty()) {
+                // the OS recognizer stays the fallback - two steps weaker, and
+                // one missing language pack away from reading every scan as
+                // nothing, but it answers where the bundled engine cannot
+                auto soft = RenderSoft(D, i, ow, oh);
+                if (soft) {
                     auto s_ocr = OcrEngineGet();
                     if (s_ocr) {
                         auto res = s_ocr.RecognizeAsync(soft).get();
@@ -1100,11 +1118,11 @@ static TxtPage* TtFor(DocState& D, int i) {
                             }
                     }
                 }
-                for (auto& c : words) {
-                    c.word = (int)pt.cells.size();   // one OCR box = one word,
-                                                     // GroupWords' role here
-                    pt.cells.push_back(std::move(c));
-                }
+            }
+            for (auto& c : words) {
+                c.word = (int)pt.cells.size();   // one OCR box = one word,
+                                                 // GroupWords' role here
+                pt.cells.push_back(std::move(c));
             }
         } catch (...) { /* no OCR engine / render failure: selection is just not offered here */ }
         TtLines(pt);
