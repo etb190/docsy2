@@ -264,7 +264,7 @@ static std::condition_variable g_rqCv;
 static bool g_rqQuit = false;
 static HANDLE g_rqThread = nullptr;
 static unsigned long long g_rqSeq = 0;      // bump on every ask; the worker answers the newest first
-enum { RJ_PAGE, RJ_THUMB, RJ_OCR };   // OCR: the summary flight's 2x text raster
+enum { RJ_PAGE, RJ_THUMB, RJ_OCR };   // OCR: the summary flight's OcrRasterSize text raster
 struct RJob {
     int docId, page, kind;
     int w, h, rot, flip;                    // rot: quarter-turns; flip: 1=X 2=Y (RenderCore's own bits)
@@ -937,6 +937,27 @@ static winrt::Windows::Media::Ocr::OcrEngine OcrEngineGet() {
     }
     return s_ocr;
 }
+
+// ---- the OCR raster's size ----
+// KillerPDF renders every page it OCRs at OcrRenderMax = 2600 px on the LONG
+// edge (Features/Ocr/OcrController.cs: "about 300 DPI on a Letter page, which
+// is the sweet spot... high enough for small body text"). Docsy's old 2x
+// render, capped at 1600 px wide, handed Windows' recognizer an A4 at ~144
+// dpi: footnote-size print came back empty or garbled while KillerPDF read
+// the same scan's every word - the "fails to detect basic text" bug. The same
+// budget lands here: the page's long edge at 2600, the short edge
+// proportional, both under OcrEngine.MaxImageDimension (4096) so
+// RecognizeAsync never refuses the bitmap. Both faces - the AI pumps' flight
+// (ai_ui2.inl) and the synchronous build in TtFor - ask through this ONE
+// helper, so their rasters and their boxes always agree.
+static const int OCR_RASTER_EDGE = 2600;   // KillerPDF's OcrRenderMax
+static void OcrRasterSize(float pw, float ph, int& ow, int& oh) {
+    double w = max(1.0, (double)pw), h = max(1.0, (double)ph);
+    double longEdge = max(w, h);
+    double scale = (double)OCR_RASTER_EDGE / longEdge;   // the long edge lands at the budget
+    ow = std::clamp((int)std::lround(w * scale), 1, 4096);
+    oh = std::clamp((int)std::lround(h * scale), 1, 4096);
+}
 // The text cache's LRU tail: drop the stalest page's geometry past 256 entries
 // (a 2,000-cell page is ~100KB, so 256 pages ride comfortably under 30MB).
 // TtFor and the AI pumps' async arrivals both store through here.
@@ -1032,15 +1053,18 @@ static TxtPage* TtFor(DocState& D, int i) {
         pt.lines.clear();
         try {
             // Windows.Data.Pdf exposes no text layer, so scanned pages take the
-            // built-in OCR pass (Windows.Media.Ocr) over a fresh 2x render: one box
+            // built-in OCR pass (Windows.Media.Ocr) over a fresh render: one box
             // per recognized word, scaled back to page DIPs, feeding KillerPDF's
             // exact cell pipeline below. Built lazily on first touch and LRU-capped,
             // so a 2,000-page book never OCRs what you never touch; no OCR language
             // pack means selection is quietly off and the page keeps its pan gesture.
+            // The raster rides OcrRasterSize (KillerPDF's OcrRenderMax budget): the
+            // old 2x-at-1600-wide render OCR'd an A4 at ~144 dpi and lost
+            // footnote-size print whole pages at a time.
             auto s_ocr = OcrEngineGet();
             if (s_ocr) {
-                int ow = std::clamp((int)std::lround(D.pw[i] * 2), 800, 1600);
-                int oh = max(1, (int)std::lround(ow * D.ph[i] / max(1.f, D.pw[i])));
+                int ow, oh;
+                OcrRasterSize(D.pw[i], D.ph[i], ow, oh);
                 auto soft = RenderSoft(D, i, ow, oh);
                 if (soft) {
                     auto res = s_ocr.RecognizeAsync(soft).get();

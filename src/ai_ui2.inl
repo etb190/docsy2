@@ -193,8 +193,10 @@ static bool AiOcrPrewarm(DocState& D, int pageIdx) {
     if (!D.id || !D.doc) return false;      // no render seat to ride (never for a
                                             // live document; the guard keeps the
                                             // flight from parking on a dead ask)
-    int ow = std::clamp((int)std::lround(D.pw[pageIdx] * 2), 800, 1600);
-    int oh = max(1, (int)std::lround(ow * D.ph[pageIdx] / max(1.f, D.pw[pageIdx])));
+    int ow, oh;
+    OcrRasterSize(D.pw[pageIdx], D.ph[pageIdx], ow, oh);   // KillerPDF's OcrRenderMax
+                                            // budget: the old 2x-at-1600 render lost
+                                            // footnote-size print to the recognizer
     int rot = D.prot.count(pageIdx) ? D.prot[pageIdx] : 0;
     int flip = D.pflip.count(pageIdx) ? D.pflip[pageIdx] : 0;
     g_ocrFlight.busy = true;
@@ -309,7 +311,7 @@ static void AiOcrArrive(AiOcrPayload* pl) {
         try { native = TtNativeBuild(D, page, pt); } catch (...) { native = false; }
         if (native) {
             TtLines(pt);        // TtLines sorts every RTL line into reading order itself
-        } else if (ok) {
+        } else if (ok && !cells.empty()) {
             float kx = pt.w / max(1, ow), ky = pt.h / max(1, oh);
             for (auto& c : cells) {
                 TxtCell s;
@@ -323,9 +325,14 @@ static void AiOcrArrive(AiOcrPayload* pl) {
             TtLines(pt);
             TtSplitChars(pt);   // word boxes -> KillerPDF's letter-granular cells
         } else {
-            // the render failed: park a PLACEHOLDER, not a verdict - TtFor
-            // rebuilds a parked page on the next touch instead of serving the
-            // empty entry as the page's final truth for the rest of the session
+            // the render failed OR the recognizer read the raster into nothing
+            // (zero words): park a PLACEHOLDER, not a verdict - TtFor rebuilds a
+            // parked page on the next touch instead of serving the empty entry as
+            // the page's final truth for the rest of the session. A zero-word
+            // read used to install an empty page permanently: the pumps walked a
+            // scanned book, the low-res raster lost whole pages of print, and
+            // every page they crossed went dead for selection until a restart -
+            // exactly "whole scores of pages for some reason".
             pt.parked = true;
         }
         pt.tick = ++D.tick;
