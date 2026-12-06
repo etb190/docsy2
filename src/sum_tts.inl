@@ -113,15 +113,15 @@ static bool TtsWriteEntry(const std::wstring& dest, const std::string& name,
 // the piper release zip: every entry lands under Voices keeping the zip's own
 // piper\ layout, so the exe keeps its espeak-ng-data and its dlls beside it
 static bool TtsUnzipEngine(const std::vector<unsigned char>& z, const std::wstring& dest) {
-    std::vector<ZipEnt> ents;
-    if (!ZipList(z.data(), z.size(), ents)) {
+    std::vector<crxk::ZipEnt> ents;
+    if (!crxk::ZipList(z.data(), z.size(), ents)) {
         WxLogf(L"tts: the engine zip would not open");
         return false;
     }
-    for (const ZipEnt& e : ents) {
+    for (const crxk::ZipEnt& e : ents) {
         if (e.name.empty() || e.name.back() == '/') continue;
         std::vector<unsigned char> d;
-        if (!ZipRead(z.data(), z.size(), e, d)) {
+        if (!crxk::ZipRead(z.data(), z.size(), e, d)) {
             WxLogf(L"tts: engine entry %S would not extract", e.name.c_str());
             return false;
         }
