@@ -408,7 +408,7 @@ html,body{margin:0; background-color:#141414 !important;}
           <option value="science">Science</option>
           <option value="biography">Biography</option>
         </select>
-        <select id="speed" title="Reading speed - the voice wears it on the next play or F-resume">
+        <select id="speed" title="Reading speed - a live read wears a new pick the moment it turns">
           <option value="0.5">0.5x</option>
           <option value="0.75">0.75x</option>
           <option value="1" selected>1x</option>
@@ -1239,16 +1239,17 @@ function readPlateFromRect(r){
   rPlate.style.display="block";
 }
 function readIsWChar(c){ return c && /\w|[\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF]/.test(c); }
-/* The read text and its map, built in ONE walk: the pin's live range runs to
-   the digest's end, every text node it crosses contributes its slice, and the
-   joins between them reproduce Range.toString's own law - a newline at a
-   block boundary or under a <br>, nothing inside one. Piper reads THIS string
-   and the light walks THIS string, so the two can never drift apart. */
-function buildReadText(){
-  if(!S.pin || !S.pin.range) return {text:"", segs:[]};
+/* The read text and its map, built in ONE walk from any start: the pinned
+   word for a fresh play (its live range runs to the digest's end), the
+   digest's whole ground for a rebuild. Every text node the walk crosses
+   contributes its slice, and the joins between them reproduce Range.toString's
+   own law - a newline at a block boundary or under a <br>, nothing inside one.
+   Piper reads THIS string and the light walks THIS string, so the two can
+   never drift apart. */
+function readWalkFrom(setStart){
   try{
     var d=$("digest"), r=document.createRange();
-    r.setStart(S.pin.range.startContainer, S.pin.range.startOffset);
+    setStart(r);
     r.setEnd(d, d.childNodes.length);
     var BLOCK="p,h1,h2,h3,h4,h5,h6,li,ul,ol,blockquote,pre,td,th,div,table";
     function blk(n){ var e=n.nodeType===3?n.parentElement:n;
@@ -1274,6 +1275,12 @@ function buildReadText(){
     }
     return {text:txt, segs:segs};
   }catch(err){ return {text:"", segs:[]}; }
+}
+function buildReadText(){
+  if(!S.pin || !S.pin.range) return {text:"", segs:[]};
+  return readWalkFrom(function(r){
+    r.setStart(S.pin.range.startContainer, S.pin.range.startOffset);
+  });
 }
 /* The seat becomes the word: the nearest word at or after the seat, inside the
    sentence's own nodes; the range built, the green stood on its rect, and the
@@ -1334,6 +1341,52 @@ function readWordAt(p){
     }
   }
   readPlateFromRect(rr);
+}
+/* The comeback the page lost its map for: a card rebuild or a reopen wiped
+   S.ttsRead, and the host's F-resume (or speed comeback) wears the OLD read's
+   words. The digest holds the same nodes, so the words find their place again:
+   the whole digest is walked with the read's own law, the read's text is found
+   inside it, and the map is rebuilt re-based to the read's own coordinates -
+   the light stands back on the word the voice is at and walks on. No match
+   (a new subject) leaves the light down - it never guesses. */
+function rebuildReadMap(text, n){
+  if(!text || !(typeof n==="number") || !$("digest").childNodes.length) return;
+  var w=readWalkFrom(function(r){ r.setStart($("digest"), 0); });
+  if(!w.text) return;
+  var at=w.text.indexOf(text), end=-1;
+  if(at>=0){ end=at+text.length; }
+  else{
+    // a re-render may bend a join: match with the whitespace collapsed, the
+    // index map carries every seat back to the raw walk's coordinates
+    var F=w.text, idx=[], out="", psp=true, i;
+    for(i=0;i<F.length;i++){
+      var ch=F[i];
+      if(/\s/.test(ch)){ if(psp) continue; out+=" "; idx.push(i); psp=true; }
+      else { out+=ch; idx.push(i); psp=false; }
+    }
+    var nt="", qsp=true, j;
+    for(j=0;j<text.length;j++){
+      var c2=text[j];
+      if(/\s/.test(c2)){ if(qsp) continue; nt+=" "; qsp=true; }
+      else { nt+=c2; qsp=false; }
+    }
+    if(!nt.length) return;
+    var a2=out.indexOf(nt);
+    if(a2<0) return;
+    at=idx[a2];
+    end=idx[Math.min(a2+nt.length-1, idx.length-1)]+1;
+  }
+  var segs=[];
+  for(var k=0;k<w.segs.length;k++){
+    var sg=w.segs[k];
+    var a=Math.max(sg.a, at), b=Math.min(sg.b, end);
+    if(b<=a) continue;
+    segs.push({node:sg.node, s:sg.s+(a-sg.a), e:sg.s+(b-sg.a),
+               a:a-at, b:b-at, i:segs.length});
+  }
+  if(!segs.length) return;
+  S.ttsRead={text:text, segs:segs, n:n};
+  S.ttsWord=null;
 }
 /* ---- The green Play: read aloud from the pinned word or selection ----
    The read starts at the pin and runs to the digest's end. The text the voice
@@ -1845,16 +1898,28 @@ function handleHostMessage(m){
     popAns.style.display="block";
     break;
 
+  case "tts-ack":        // the host's receipt of OUR play: the session's epoch
+                         // is bound to the map HERE, before any state or
+                         // position tick can race it - the first play's light
+                         // can no longer miss its own read, and a replacing
+                         // play rebinds instead of killing the map
+    if(S.ttsRead && typeof m.n==="number") S.ttsRead.n=m.n;
+    break;
   case "tts-state":      // the reader voice's state, straight from the engine.
                          // n is the text session's epoch: a light only walks
                          // its OWN read's words - this page's Play adopts the
-                         // epoch here, another seat's read takes the old light
-                         // down, and a done read takes it out entirely
+                         // epoch here (the ack usually bound it first), another
+                         // seat's read takes the old light down, a comeback
+                         // that arrives with its words rebuilds a lost map,
+                         // and a done read takes it out entirely
     S.ttsPlaying=!!m.playing;
     if(m.playing){
       if(S.ttsRead && S.ttsRead.n===undefined) S.ttsRead.n=m.n;
       else if(S.ttsRead && S.ttsRead.n!==m.n){
         S.ttsRead=null; S.ttsWord=null; readPlateClear();
+      } else if(!S.ttsRead && typeof m.n==="number" && m.text){
+        rebuildReadMap(m.text, m.n);   // a rebuild or a reopen wiped the map:
+                                       // the voice's own words re-ground it
       }
     } else if(m.done && S.ttsRead && S.ttsRead.n===m.n){
       S.ttsRead=null; S.ttsWord=null; readPlateClear();   // finished to the end:
@@ -1938,7 +2003,12 @@ function fillCombos(m){
   $("words").onchange=function(){ post({type:"set-setting", key:"summary.words", val:this.value}); invalidatePrefetch(); };
   $("lang").onchange=function(){ post({type:"set-setting", key:"summary.lang", val:this.value}); invalidatePrefetch(); paint(); };
   $("genre").onchange=function(){ post({type:"set-setting", key:"summary.default_genre", val:this.value}); invalidatePrefetch(); };
-  $("speed").onchange=function(){ post({type:"set-setting", key:"summary.tts.speed", val:this.value}); };
+  $("speed").onchange=function(){
+    post({type:"set-setting", key:"summary.tts.speed", val:this.value});
+    post({type:"tts-speed", speed:parseFloat(this.value)||1});   // a read on the
+                          // air re-arms itself at the new pace the moment the
+                          // wheel turns - the ear's word is kept, no F asked
+  };
   $("langW").onchange=function(){ post({type:"set-setting", key:"summary.lang", val:this.value}); invalidatePrefetch(); paint(); };
 
   $("prompt").innerHTML="";

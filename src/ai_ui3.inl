@@ -885,11 +885,15 @@ static void AiHandleEvent(AiEv* e) {
                              // Play). n is the text session's epoch (a new Play
                              // bumps it, a resume keeps it), done marks a read
                              // that reached the end - the card's walking light
-                             // rebases on n and goes out on done.
+                             // rebases on n and goes out on done. A comeback
+                             // rides its own words along (a): a card whose map
+                             // died rebuilds the light's ground from them.
         std::string j = std::string("{\"cmd\":\"tts-state\",\"playing\":")
                       + (e->flag ? "true" : "false")
                       + ",\"n\":" + std::to_string((long long)e->gen)
-                      + ",\"done\":" + std::string(e->d > 0.5 ? "true" : "false") + "}";
+                      + ",\"done\":" + std::string(e->d > 0.5 ? "true" : "false");
+        if (!e->a.empty()) j += ",\"text\":" + WxJsonStr(e->a);
+        j += "}";
         SumPostSeat(SUM_DOC, j);
         SumPostSeat(SUM_WEB, j);
         break;
