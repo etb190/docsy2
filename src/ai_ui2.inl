@@ -3140,6 +3140,12 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
             else if (sp->t == 's') speed = atof(sp->s.c_str());
         }
         SumTtsPlay(text, lang, speed);
+        // the session's id came back with the ask: the page binds its map to
+        // THIS read before any state or position tick can race the bind - the
+        // first play's light can no longer miss its own session (the old
+        // first-tts-state adoption raced a replacing play and killed the map)
+        SumPostSeat(seat, "{\"cmd\":\"tts-ack\",\"n\":" +
+                    std::to_string((long long)SumTtsEpoch()) + "}");
     } else if (t == "tts-stop") {                  // F's silence: the resume point
         SumTtsStop();                              // stays behind with the sentence
     } else if (t == "tts-resume") {                // F's comeback - or the toast
@@ -3150,6 +3156,14 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
             else if (sp->t == 's') speed = atof(sp->s.c_str());
         }
         SumTtsResume(speed);                       // the comeback wears the picker
+    } else if (t == "tts-speed") {                 // the wheel turned: on the air
+        const crxk::J* sp = m.get("speed");        // the read re-arms itself at
+        double speed = 1.0;                        // the new pace the moment the
+        if (sp) {                                  // pump winds down - the ear's
+            if (sp->t == 'd') speed = sp->d;       // word is kept, no F is asked;
+            else if (sp->t == 's') speed = atof(sp->s.c_str());   // on silence
+        }                                          // the pick files for the next
+        SumTtsSpeed(speed);                        // play or comeback, as always
     } else if (t == "word-action") {
         // the word plate's Define and Explain (Avalanche's popup actions): a
         // small buffered pass on the seat's own thread, the answer riding back

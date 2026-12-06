@@ -15,8 +15,11 @@
 //  kill. Stop keeps the resume point (the WORD the played position sat in -
 //  found by the session's own measured speaking rate wherever the voice had
 //  not finished its sentence), a new Play takes the reader to the new word at
-//  the speed the card's picker wears (0.5x-2.5x, storage keeps the pick), and
-//  a resume with nothing behind it tells the user so in the card's own toast.
+//  the speed the card's picker wears (0.5x-2.5x, storage keeps the pick), a
+//  speed picked while the voice is on the air re-arms the read the moment the
+//  wheel turns (the ear's word is kept, the comeback wears the new pace - no
+//  F asked), and a resume with nothing behind it tells the user so in the
+//  card's own toast.
 // ============================================================
 
 #define TTS_BUFSZ 6144                                   // one audio buffer ≈ 139ms
@@ -31,8 +34,13 @@ static void TtsPostToast(const std::string& msg) {
     AiPost(e);
 }
 // the state event carries the text session's epoch and the done flag - both
-// read off g_tts, so the body waits until the session's own state exists
-static void TtsPostState(bool playing, bool done = false);
+// read off g_tts, so the body waits until the session's own state exists; a
+// resume road rides its fullText along so a page that lost its map rebuilds it
+static void TtsPostState(bool playing, bool done = false,
+                         const std::string& text = "");
+// the read's own "not playing" word: a speed change waiting behind the beat
+// keeps the page's ear on the air - the comeback speaks the fresh state
+static void TtsStateDown(bool done);
 static void TtsPollPlayed();               // the device's own played position, in
                                            // samples - the resume point and the
                                            // walking light both read it through
@@ -92,6 +100,12 @@ static struct TtsState {
                                                    // page ships it with every play
                                                    // and every F-resume, storage
                                                    // keeps it between sessions
+    bool spdPend = false;                          // a speed picked ON THE AIR: the
+                                                   // live read winds down at the
+                                                   // ear's word and the comeback
+                                                   // wears the new pace - one flag,
+                                                   // cleared by a play, a stop or
+                                                   // the comeback itself
 
     // engine roads (the worker thread's own ground, no lock held)
     std::wstring exe, model;
@@ -452,17 +466,33 @@ static void TtsPollPlayed() {
         g_tts.playedBytes = (long long)mm.u.ms * (long long)g_tts.rate * 2 / 1000;
 }
 // the definition the top promised: playing, plus the epoch the page's light
-// rebases on and the done that takes the light out at the read's own end
-static void TtsPostState(bool playing, bool done) {
+// rebases on and the done that takes the light out at the read's own end; a
+// resume road rides its fullText along - a page whose map died (a rebuild, a
+// reopen) rebuilds the light's ground from the very words the voice wears
+static void TtsPostState(bool playing, bool done, const std::string& text) {
     AiEv* e = AiEvMake(AIEV_TTS_STATE);
     e->flag = playing;
     e->d = done ? 1.0 : 0.0;                 // the read finished to the end -
                                              // the page's walking light goes out
+    e->a = text;
     {
         std::lock_guard<std::mutex> lk(g_tts.mx);
         e->gen = (unsigned long long)g_tts.epoch;   // the text session's id: the
     }                                         // page only follows its own read
     AiPost(e);
+}
+// the read's silence, one law for every road out (a fetch that failed, a
+// device that refused, the natural end): a speed change waiting behind the
+// beat hushes the "not playing" - the page's ear never leaves the air and its
+// light never dies, because the comeback posts the fresh state one beat later
+static void TtsStateDown(bool done) {
+    bool hush = false;
+    {
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        hush = g_tts.spdPend && !done;         // a comeback is already waiting
+        if (done) g_tts.spdPend = false;       // the read is over: no comeback
+    }                                          // can follow - the wheel's wish
+    if (!hush) TtsPostState(false, done);      // dies with it
 }
 static void TtsAudioDown() {                            // the session's whole
     if (g_tts.fill) TtsQueueFlush();                    // audio road, torn down
@@ -525,8 +555,11 @@ static size_t TtsSnapWordStart(const std::string& s, size_t pos, size_t end) {
 // one session: from the first sentence still unheard to the last, or until
 // stopReq. Everything here lives on the worker thread. The stop flag is NOT
 // reset here - the callers clear it BEFORE they arm g_ttsPlaying, so a stop
-// pressed from that moment on belongs to THIS session and breaks it.
-static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
+// pressed from that moment on belongs to THIS session and breaks it. withText
+// (a comeback's road) rides the read's own words on the state post, so a page
+// that lost its map can rebuild the light's ground from them.
+static void TtsSession(const std::vector<std::string>& sents, int startIdx,
+                       bool withText = false) {
     g_tts.generated = 0;
     g_tts.playedBytes = 0;
     double spd;
@@ -540,7 +573,6 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
         g_tts.started = true;
         g_tts.curStart = startIdx;           // the position map's own ground: a
     }                                        // resume walks the same full text
-    TtsPostState(true);
 
     // the engine and the voice: the machine's own, or the one-time fetch
     bool ok = TtsEnsureEngine();
@@ -554,7 +586,7 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
                          "and stay in Docsy2\\Voices.)");
         std::lock_guard<std::mutex> lk(g_tts.mx);
         g_tts.resumeIdx = startIdx;
-        TtsPostState(false);
+        TtsStateDown(false);
         g_ttsPlaying = false;
         g_tts.stopReq = false;
         return;
@@ -572,7 +604,7 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
         TtsPostToast("The audio device would not open - nothing else is holding it?");
         std::lock_guard<std::mutex> lk(g_tts.mx);
         g_tts.resumeIdx = startIdx;
-        TtsPostState(false);
+        TtsStateDown(false);
         g_ttsPlaying = false;
         g_tts.stopReq = false;
         return;
@@ -591,7 +623,7 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
         TtsAudioDown();
         std::lock_guard<std::mutex> lk(g_tts.mx);
         g_tts.resumeIdx = startIdx;
-        TtsPostState(false);
+        TtsStateDown(false);
         g_ttsPlaying = false;
         g_tts.stopReq = false;
         return;
@@ -629,7 +661,7 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
         TtsProcDown(); TtsAudioDown();
         std::lock_guard<std::mutex> lk(g_tts.mx);
         g_tts.resumeIdx = startIdx;
-        TtsPostState(false);
+        TtsStateDown(false);
         g_ttsPlaying = false;
         g_tts.stopReq = false;
         return;
@@ -638,6 +670,18 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
     if (errF != INVALID_HANDLE_VALUE) CloseHandle(errF);
     g_tts.proc = pi.hProcess;                          // the thread handle rides
     CloseHandle(pi.hThread);                           // with the process object
+
+    // the "on the air" word goes out HERE - the engine, the voice and the
+    // device all stand, so the first tick the page reads already has sound
+    // behind it: a first-ever play's fetch (the engine and the voice come
+    // down once) no longer parks the light on the first word while the
+    // machine downloads, and the state, the light and the ear start together
+    std::string announce;
+    if (withText) {
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        announce = g_tts.fullText;             // the comeback's own words: a
+    }                                          // page that lost its map rebuilds
+    TtsPostState(true, false, announce);
 
     // the pump: sentence by sentence, the stream's own pace pacing the queue.
     // A sentence is done when the pipe has gone quiet after speaking - piper
@@ -809,12 +853,107 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
             std::lock_guard<std::mutex> lk(g_tts.mx);
             done = (g_tts.resumeIdx < 0);          // nothing to come back to: the
         }                                          // read reached the digest's end
-        TtsPostState(false, done);
-    }
+        TtsStateDown(done);                        // a waiting speed change hushes
+    }                                              // the pause - the comeback speaks
     g_ttsPlaying = false;
     g_tts.stopReq = false;                             // the stop has landed: the
                                                        // next F is a fresh resume
 }
+
+// the comeback: from the session's own resume point (the paused word, snapped
+// back into its own start), at the picker's pace. userAsk speaks the toasts -
+// an AUTOMATIC comeback (a speed picked on the air) stays silent and just
+// plays. All spans stay in the full text's own coordinates, so the page's
+// light keeps its map and walks on from the very word it froze on.
+static void TtsResumeFromPause(bool userAsk) {
+    bool landing = false;
+    {
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        landing = g_tts.stopReq;                // a stop is still winding down:
+    }                                           // this resume waits for the next
+    if (landing || g_ttsPlaying) return;
+    std::vector<std::string> olds;
+    std::vector<TtsSentSpan> ostxt;
+    std::string full;
+    int from = -1;
+    size_t rpos = 0;
+    bool ever = false;
+    {
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        olds = g_tts.sents;
+        ostxt = g_tts.stxt;
+        full = g_tts.fullText;
+        from = g_tts.resumeIdx;
+        rpos = g_tts.resumePos;
+        ever = g_tts.started;
+    }
+    if (!ever || olds.empty()) {
+        if (userAsk)
+            TtsPostToast("You have no point to resume from because you "
+                         "didn't start it - click a word in the summary "
+                         "and press Play.");
+        return;
+    }
+    if (from < 0 || from >= (int)olds.size()) {
+        if (userAsk)
+            TtsPostToast("Nothing to play - the reading already finished "
+                         "to the end.");
+        return;
+    }
+    // the comeback continues at the PAUSED WORD: the sentence it stopped
+    // inside is re-spoken from the snapped word - its remainder only - and
+    // every later sentence rides whole. Without a usable map the whole
+    // sentence list rides again, the old law.
+    std::vector<std::string> rs;
+    std::vector<TtsSentSpan> rsp;
+    if (from < (int)ostxt.size() && ostxt[from].b > ostxt[from].a
+        && full.size()) {
+        size_t cap = ostxt[from].b;
+        size_t snap = (rpos < ostxt[from].a || rpos >= cap)
+                    ? ostxt[from].a : rpos;
+        snap = TtsSnapWordStart(full, snap, cap);
+        if (snap < cap) {
+            rs.push_back(full.substr(snap, cap - snap));
+            rsp.push_back({ snap, cap });
+        }
+        for (int j = from + 1;
+             j < (int)olds.size() && j < (int)ostxt.size(); j++) {
+            rs.push_back(olds[j]);
+            rsp.push_back(ostxt[j]);
+        }
+    } else {
+        for (int j = from; j < (int)olds.size(); j++) {
+            rs.push_back(olds[j]);
+            rsp.push_back(j < (int)ostxt.size()
+                          ? ostxt[j] : TtsSentSpan{ 0, 0 });
+        }
+    }
+    if (rs.empty()) {
+        // the pause sat on the read's last word: nothing is left unheard -
+        // the read is over. A user ask says so; an automatic comeback (the
+        // speed's own wind-down hushed the pause) must end the read OUT LOUD,
+        // or the page's ear and light never learn the voice went home
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        g_tts.resumeIdx = -1;
+        g_tts.started = false;
+        if (userAsk)
+            TtsPostToast("Nothing to play - the reading already "
+                         "finished to the end.");
+        else
+            TtsPostState(false, true);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        g_tts.sents = rs;
+        g_tts.stxt = rsp;               // the comeback's own list -
+                                        // fullText never moves, so
+                                        // the spans stay true
+    }
+    g_tts.stopReq = false;              // the same law the play speaks:
+    g_ttsPlaying = true;                // a stop from here breaks THIS
+    TtsSession(rs, 0, true);            // comeback, not the next one - and
+}                                       // the words ride the state post
 
 // the worker: one thread for the app's lifetime, commands off the flag, the
 // UI never blocking behind a download or a kill
@@ -844,9 +983,9 @@ static void TtsWorker() {
                     g_tts.stxt = spans;                 // the position map rides with
                     g_tts.fullText = text;              // the words it maps
                     g_tts.lang = lang;
-                    g_tts.epoch++;                      // a new TEXT session: the
-                                                        // page's light rebases on this
-                                                        // id, a resume keeps the old one
+                    // the epoch was born at the ASK: SumTtsPlay bumped it and
+                    // the ack named it to the page before any state or tick
+                    // could race the bind - a resume keeps the old one
                 }
                 g_tts.stopReq = false;                  // cleared BEFORE the air flag:
                                                         // a stop from this moment on
@@ -860,90 +999,19 @@ static void TtsWorker() {
                                                         // it (a stale flag here would
                                                         // eat every later resume)
         } else if (cmd == 3) {                          // resume: F's comeback
-            bool landing = false;
-            {
-                std::lock_guard<std::mutex> lk(g_tts.mx);
-                landing = g_tts.stopReq;                // a stop is still winding
-            }                                           // down: this F waits for
-            if (!landing && !g_ttsPlaying) {            // the next one
-                std::vector<std::string> olds;
-                std::vector<TtsSentSpan> ostxt;
-                std::string full;
-                int from = -1;
-                size_t rpos = 0;
-                bool ever = false;
-                {
-                    std::lock_guard<std::mutex> lk(g_tts.mx);
-                    olds = g_tts.sents;
-                    ostxt = g_tts.stxt;
-                    full = g_tts.fullText;
-                    from = g_tts.resumeIdx;
-                    rpos = g_tts.resumePos;
-                    ever = g_tts.started;
-                }
-                if (!ever || olds.empty()) {
-                    TtsPostToast("You have no point to resume from because you "
-                                 "didn't start it - click a word in the summary "
-                                 "and press Play.");
-                } else if (from < 0 || from >= (int)olds.size()) {
-                    TtsPostToast("Nothing to play - the reading already finished "
-                                 "to the end.");
-                } else {
-                    // the comeback continues at the PAUSED WORD: the sentence
-                    // it stopped inside is re-spoken from the snapped word -
-                    // its remainder only - and every later sentence rides
-                    // whole. All spans stay in the full text's own
-                    // coordinates, so the page's light keeps its map and walks
-                    // on from the very word it froze on. Without a usable map
-                    // the whole sentence list rides again, the old law.
-                    std::vector<std::string> rs;
-                    std::vector<TtsSentSpan> rsp;
-                    if (from < (int)ostxt.size() && ostxt[from].b > ostxt[from].a
-                        && full.size()) {
-                        size_t cap = ostxt[from].b;
-                        size_t snap = (rpos < ostxt[from].a || rpos >= cap)
-                                    ? ostxt[from].a : rpos;
-                        snap = TtsSnapWordStart(full, snap, cap);
-                        if (snap < cap) {
-                            rs.push_back(full.substr(snap, cap - snap));
-                            rsp.push_back({ snap, cap });
-                        }
-                        for (int j = from + 1;
-                             j < (int)olds.size() && j < (int)ostxt.size(); j++) {
-                            rs.push_back(olds[j]);
-                            rsp.push_back(ostxt[j]);
-                        }
-                    } else {
-                        for (int j = from; j < (int)olds.size(); j++) {
-                            rs.push_back(olds[j]);
-                            rsp.push_back(j < (int)ostxt.size()
-                                          ? ostxt[j] : TtsSentSpan{ 0, 0 });
-                        }
-                    }
-                    if (rs.empty()) {
-                        // the pause sat on the read's last word: nothing is
-                        // left unheard - the read is over, and the next F
-                        // says so from a clean slate
-                        std::lock_guard<std::mutex> lk(g_tts.mx);
-                        g_tts.resumeIdx = -1;
-                        g_tts.started = false;
-                        TtsPostToast("Nothing to play - the reading already "
-                                     "finished to the end.");
-                    } else {
-                        {
-                            std::lock_guard<std::mutex> lk(g_tts.mx);
-                            g_tts.sents = rs;
-                            g_tts.stxt = rsp;           // the comeback's own list -
-                                                        // fullText never moves, so
-                                                        // the spans stay true
-                        }
-                        g_tts.stopReq = false;          // the same law the play speaks:
-                        g_ttsPlaying = true;            // a stop from here breaks THIS
-                        TtsSession(rs, 0);              // comeback, not the next one
-                    }
-                }
-            }
+            TtsResumeFromPause(true);
         }
+        // the speed wheel's own comeback: a pick that landed ON THE AIR wound
+        // the session down at the ear's word - the next beat carries the read
+        // on at the new pace without a user F, and the page's light never
+        // heard the beat of silence between them
+        bool pend = false;
+        {
+            std::lock_guard<std::mutex> lk(g_tts.mx);
+            pend = g_tts.spdPend && !g_ttsPlaying;
+            g_tts.spdPend = false;
+        }
+        if (pend) TtsResumeFromPause(false);
         Sleep(40);
     }
 }
@@ -955,27 +1023,38 @@ static void TtsEnsureWorker() {
     }
 }
 
-// ---- the UI thread's own three roads --------------------------------------
+// ---- the UI thread's own roads --------------------------------------------
 // The worker lives INSIDE a session while a read is on the air - a command
 // queued on the flag would wait out the whole read. Every road therefore sets
 // stopReq straight onto the live session: the pump sees it inside 150ms, the
 // audio tears down, and the worker's own loop picks the queued command up on
 // the very next beat. That is why F answers instantly and a second Play
-// replaces the running read instead of queueing behind it.
+// replaces the running read instead of queueing behind it - and a speed pick
+// re-arms the read the same way, with the comeback behind it.
 static void SumTtsPlay(const std::string& text, const std::string& lang, double speed) {
     TtsEnsureWorker();
     std::lock_guard<std::mutex> lk(g_tts.mx);
     if (!(speed >= 0.5 && speed <= 2.5)) speed = 1.0;   // NaN and out-laws both 1x
     if (g_ttsPlaying) g_tts.stopReq = true;    // the running read yields NOW;
                                                // the queued play takes the beat
+    g_tts.spdPend = false;                     // a fresh play beats a pending
+                                               // speed: the ask names its own
+                                               // start, its own pace
     g_tts.cmd = 1;
     g_tts.playText = text;
     g_tts.playLang = lang;
     g_tts.speed = speed;
+    g_tts.epoch++;                             // the session's id is born HERE,
+                                               // at the ask: the ack names it
+                                               // and the page's map binds before
+                                               // any state or tick can race it
 }
 static void SumTtsStop() {
     TtsEnsureWorker();
     std::lock_guard<std::mutex> lk(g_tts.mx);
+    g_tts.spdPend = false;                     // the hand outranks the wheel: a
+                                               // stop lands even inside a speed
+                                               // change's own beat of silence
     if (g_ttsPlaying) g_tts.stopReq = true;    // straight onto the live pump -
                                                // a queued stop would wait out
                                                // the whole read (F's dead key)
@@ -990,6 +1069,20 @@ static void SumTtsResume(double speed) {
                                                // the voice down
     else { g_tts.cmd = 3; g_tts.speed = speed; }
 }
+// the wheel turning under a live read: the pace files away, the ear's word is
+// kept, and the read re-arms itself at the new pace on the worker's next beat
+// - no F, no re-play asked. On silence the pick just files (the next play or
+// F-resume wears it, as it always has)
+static void SumTtsSpeed(double speed) {
+    TtsEnsureWorker();
+    std::lock_guard<std::mutex> lk(g_tts.mx);
+    if (!(speed >= 0.5 && speed <= 2.5)) speed = 1.0;   // NaN and out-laws both 1x
+    g_tts.speed = speed;
+    if (g_ttsPlaying && !g_tts.stopReq) {      // a stop already winding down (an
+        g_tts.spdPend = true;                  // F's pause, a replacing play)
+        g_tts.stopReq = true;                  // owns this beat: the pick files
+    }                                          // for the next road - no surprise
+}                                              // resume on top of the user's hand
 static bool SumTtsPlaying() { return g_ttsPlaying; }
 
 // ---- the walking light's own ground ---------------------------------------
