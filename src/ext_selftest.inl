@@ -397,14 +397,46 @@ static int WxPersistTestRead(const std::wstring& outPath) {
             if (std::string(src + sp[k].a, src + sp[k].b) != ss[k]) spanOk = false;
         }
         if (TtsUtf16Units("a\xc3\xa9z", 3) != 2) spanOk = false;   // a+é = 2 utf-16
-        {   // the paused word's own start: a seat inside "quick" snaps forward
-            // to "brown" - the comeback speaks from a word, never a syllable
+        {   // the paused word's own start: a seat inside "quick" snaps BACK to
+            // "quick" itself - the comeback replays the word the ear sat in, it
+            // does not skip it; a seat on the gap walks forward, the end stays
             std::string snapSrc = "The quick brown fox.";
-            if (TtsSnapWordStart(snapSrc, 8, snapSrc.size()) != 10) spanOk = false;
+            if (TtsSnapWordStart(snapSrc, 8, snapSrc.size()) != 4) spanOk = false;
             if (TtsSnapWordStart(snapSrc, 16, snapSrc.size()) != 16) spanOk = false;
             if (TtsSnapWordStart(snapSrc, snapSrc.size(), snapSrc.size())
                 != snapSrc.size()) spanOk = false;     // nothing ahead: the end
         }
+        {   // the false full-stop law: initials, abbreviations and bare numbers
+            // keep the sentence alive - the voice never stops mid-flow where
+            // the text wrote no sentence end; a real terminator still cuts
+            std::vector<std::string> ab;
+            TtsSplitSentences("Dr. Smith met J. K. Rowling at 3. See U.S. policy. "
+                              "Next one.", ab, nullptr);
+            if (ab.size() != 2) spanOk = false;
+            else if (ab[0] != "Dr. Smith met J. K. Rowling at 3. See U.S. policy."
+                     || ab[1] != "Next one.") spanOk = false;
+            std::vector<std::string> mk;
+            TtsSplitSentences("1. First point. 2. Second point.", mk, nullptr);
+            if (mk.size() != 2) spanOk = false;        // a marker rides its point
+            else if (mk[0] != "1. First point." || mk[1] != "2. Second point.")
+                spanOk = false;
+            std::vector<std::string> yr;
+            TtsSplitSentences("It ended in 1969. Later came peace.", yr, nullptr);
+            if (yr.size() != 2) spanOk = false;        // a four-digit year ends its
+            else if (yr[0] != "It ended in 1969."      // own sentence
+                     || yr[1] != "Later came peace.") spanOk = false;
+        }
+        {   // the calibrated walk: complete sentences' chars over their audio
+            // bytes - the generating sentence's seat rides this rate, never
+            // its own unground span (the pause-leap and the frozen light)
+            std::vector<unsigned char> gc = { 1, 0 };
+            std::vector<TtsSentGen> gg = { {0, 44100}, {44100, 0} };
+            std::vector<TtsSentSpan> gt = { {0, 14}, {14, 28} };
+            double r = TtsCharsPerByteSnap(gc, gg, gt);
+            if (r <= 0.0 || r > 0.001) spanOk = false;   // 14 chars / 44100 bytes
+            std::vector<unsigned char> gc2 = { 0, 0 };
+            if (TtsCharsPerByteSnap(gc2, gg, gt) != 0.0) spanOk = false;  // nothing
+        }                                                // complete: no rate yet
         if (!spanOk) { fails++; WxPtRep(rep, L"FAIL tts sentence spans (n=%d)", (int)ss.size()); }
         else { ok++; WxPtRep(rep, L"PASS tts sentence spans"); }
     }

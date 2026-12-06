@@ -147,7 +147,7 @@ select{
 select:hover{background-color:#333333; border-color:#505050;}
 select:focus{border-color:var(--selfg);}
 select option{background-color:#242424; color:#e0e0e0;}
-#words{width:90px;} #lang{width:112px;} #genre{width:150px;} #prompt{width:150px;}
+#words{width:90px;} #lang{width:112px;} #genre{width:150px;} #speed{width:72px;} #prompt{width:150px;}
 #wordsW{width:90px;} #langW{width:112px;}
 
 /* ---- Row 3: The Digest (Justified Typeset Page) ---- */
@@ -407,6 +407,17 @@ html,body{margin:0; background-color:#141414 !important;}
           <option value="history">History</option>
           <option value="science">Science</option>
           <option value="biography">Biography</option>
+        </select>
+        <select id="speed" title="Reading speed - the voice wears it on the next play or F-resume">
+          <option value="0.5">0.5x</option>
+          <option value="0.75">0.75x</option>
+          <option value="1" selected>1x</option>
+          <option value="1.25">1.25x</option>
+          <option value="1.5">1.5x</option>
+          <option value="1.75">1.75x</option>
+          <option value="2">2x</option>
+          <option value="2.25">2.25x</option>
+          <option value="2.5">2.5x</option>
         </select>
         <button class="nbtn" id="bBook" title="Bookmark - click the star, then a word, and your place turns gold">&#xE735;</button>
       </div>
@@ -1148,7 +1159,7 @@ window.addEventListener("keydown", function(e){
     var t=e.target;
     if(t && t.tagName && (t.tagName==="INPUT"||t.tagName==="SELECT"||t.tagName==="TEXTAREA")) return;
     if(S.ttsPlaying) post({type:"tts-stop"});
-    else post({type:"tts-resume"});
+    else post({type:"tts-resume", speed:parseFloat($("speed").value)||1});
   }
 });
 /* A mousedown outside the popup folds it - the popup only: the pin and its
@@ -1338,7 +1349,7 @@ $("wpPlay").addEventListener("click", function(){
   S.ttsRead={text:rd.text, segs:rd.segs, n:undefined};  // the epoch lands with the
                                      // session's first tts-state - the light's id
   S.ttsWord=null; readPlateClear();
-  post({type:"tts-play", text:rd.text, lang:c.lang});
+  post({type:"tts-play", text:rd.text, lang:c.lang, speed:parseFloat($("speed").value)||1});
   closeWordPop();
 });
 /* ---- Edge and corner resize ----
@@ -1913,6 +1924,12 @@ function fillCombos(m){
   fill($("words"), words, m.words||1000); fill($("wordsW"), words, m.words||1000);
   fill($("lang"), langs, m.lang||"English"); fill($("langW"), langs, m.lang||"English");
   fill($("genre"), genres, m.genre||"nonfiction_classic");
+  // the reading speed's own picker: storage keeps the last one picked, the
+  // init brings it back, and every play and F-resume wears what stands here
+  var speeds=[["0.5","0.5x"],["0.75","0.75x"],["1","1x"],["1.25","1.25x"],
+              ["1.5","1.5x"],["1.75","1.75x"],["2","2x"],["2.25","2.25x"],
+              ["2.5","2.5x"]];
+  fill($("speed"), speeds, m.ttsSpeed||"1");
 
   // a dropdown changes what the next stretch would LOOK like - the standing
   // buffer no longer matches it, so the fill is dropped (never re-asked: a
@@ -1921,6 +1938,7 @@ function fillCombos(m){
   $("words").onchange=function(){ post({type:"set-setting", key:"summary.words", val:this.value}); invalidatePrefetch(); };
   $("lang").onchange=function(){ post({type:"set-setting", key:"summary.lang", val:this.value}); invalidatePrefetch(); paint(); };
   $("genre").onchange=function(){ post({type:"set-setting", key:"summary.default_genre", val:this.value}); invalidatePrefetch(); };
+  $("speed").onchange=function(){ post({type:"set-setting", key:"summary.tts.speed", val:this.value}); };
   $("langW").onchange=function(){ post({type:"set-setting", key:"summary.lang", val:this.value}); invalidatePrefetch(); paint(); };
 
   $("prompt").innerHTML="";

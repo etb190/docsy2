@@ -12,10 +12,11 @@
 //  cached there forever. One worker thread owns every session
 //  road - process, pipes, audio buffers - so the UI thread only
 //  flips command flags and never blocks behind a download or a
-//  kill. Stop keeps the resume point (the sentence the played
-//  position sat in), a new Play takes the reader to the new word,
-//  and a resume with nothing behind it tells the user so in the
-//  card's own toast.
+//  kill. Stop keeps the resume point (the WORD the played position sat in -
+//  found by the session's own measured speaking rate wherever the voice had
+//  not finished its sentence), a new Play takes the reader to the new word at
+//  the speed the card's picker wears (0.5x-2.5x, storage keeps the pick), and
+//  a resume with nothing behind it tells the user so in the card's own toast.
 // ============================================================
 
 #define TTS_BUFSZ 6144                                   // one audio buffer ≈ 139ms
@@ -39,6 +40,8 @@ static void TtsPollPlayed();               // the device's own played position, 
 // ---- the session's own state -------------------------------------------
 struct TtsSentGen { size_t a = 0, b = 0; };              // this sentence's span in
                                                          // the generated PCM stream
+                                                         // (b lands when the voice
+                                                         // finishes the sentence)
 struct TtsSentSpan { size_t a = 0, b = 0; };             // this sentence's raw span
                                                          // in the full text (utf-8
                                                          // bytes) - the bridge the
@@ -59,6 +62,12 @@ static struct TtsState {
                                                    // F-resume gate's memory)
     std::vector<std::string> sents;                // the session's sentences
     std::vector<TtsSentGen> gen;                   // per-sentence generated span
+    std::vector<unsigned char> genC;               // per-sentence complete flag: 1
+                                                   // once the voice finished that
+                                                   // sentence's audio - an unfinish-
+                                                   // ed span maps by the session's
+                                                   // measured rate, never by its
+                                                   // own unground extent
     std::vector<TtsSentSpan> stxt;                 // per-sentence raw span in
                                                    // fullText - the position map
                                                    // the walking light reads
@@ -79,6 +88,10 @@ static struct TtsState {
                                                    // from it, not from the sentence's
                                                    // own start
     std::string lang;                              // the session's own language
+    double speed = 1.0;                            // the picker's own pace: the
+                                                   // page ships it with every play
+                                                   // and every F-resume, storage
+                                                   // keeps it between sessions
 
     // engine roads (the worker thread's own ground, no lock held)
     std::wstring exe, model;
@@ -246,6 +259,51 @@ static unsigned TtsRateOf(const std::wstring& model) {   // the voice's own rate
 // Sentence-per-line is the whole resume story: each line the worker writes is
 // one utterance, each utterance's audio span is remembered in the generated
 // stream, and the played position's span names the sentence F comes back to.
+// The cut refuses a period that is not a sentence's end - an initial ("J."),
+// an abbreviation ("Dr.", "e.g.", "etc.", "vs."), a bare number ("1.", the
+// digest's list markers) - each false cut made the voice stop mid-flow with
+// a full stop the text never wrote. A newline is always a cut: the digest's
+// own paragraphs breathe there.
+static bool TtsAbbrevDot(const std::string& t, size_t dot, size_t lo) {
+    size_t s0 = dot;                             // the word the period closes,
+    while (s0 > lo) {                            // utf-8 words ride whole
+        unsigned char pc = (unsigned char)t[s0 - 1];
+        if ((pc & 0x80) || pc == '_' || isalnum(pc)) s0--;
+        else break;
+    }
+    size_t len = dot - s0;
+    if (len == 0) return false;
+    if (len == 1) {                              // one byte: a bare number ("1.",
+        unsigned char tc = (unsigned char)t[s0]; // the digest's markers) or an
+        if (isdigit(tc)) return true;            // initial ("J. K. Rowling", "U.S.")
+        return (tc & 0x80) || isalpha(tc);
+    }
+    if (len <= 3) {                              // a short bare number: "12." "196." -
+        bool digits = true;                      // never a sentence's end
+        for (size_t q = s0; q < dot; q++)
+            if (!isdigit((unsigned char)t[q])) { digits = false; break; }
+        if (digits) return true;
+    }
+    bool alpha = true;                           // a known abbreviation, case-free:
+    std::string tok;                             // "dr" "vs" "etc" "e.g"... a period
+    for (size_t q = s0; q < dot; q++) {          // after one is mid-sentence air
+        unsigned char tc = (unsigned char)t[q];
+        if (!isalpha(tc) && tc != '.') { alpha = false; break; }
+        tok.push_back((char)tolower(tc));
+    }
+    if (!alpha) return false;
+    static const char* ab[] = {
+        "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc",
+        "eg", "ie", "al", "ed", "pp", "fig", "no", "vol", "ch", "sec",
+        "approx", "dept", "est", "min", "max", "inc", "ltd", "co", "corp",
+        "ave", "blvd", "jan", "feb", "mar", "apr", "jun", "jul", "aug",
+        "sep", "sept", "oct", "nov", "dec", "us", "uk", "eu", "un", "usa",
+        "ny", "dc", "la", "tv", "am", "pm", "bc", "ad", "ph", "phd", "md",
+        "mba", "ceo", "cfo", "nasa"
+    };
+    for (const char* w : ab) if (tok == w) return true;
+    return false;
+}
 static void TtsSplitSentences(const std::string& text, std::vector<std::string>& out,
                               std::vector<TtsSentSpan>* spans = nullptr) {
     size_t n = text.size();
@@ -259,6 +317,12 @@ static void TtsSplitSentences(const std::string& text, std::vector<std::string>&
             while (k < n && (text[k] == '"' || text[k] == '\'' || text[k] == ')'
                              || text[k] == '\r')) k++;
             cut = (k >= n || (unsigned char)text[k] <= ' ');   // "3.14" holds
+            if (cut && c == '.' && !(k < n && text[k] == '\n')) {
+                // a period with air after it may still be mid-sentence air:
+                // an initial, an abbreviation, the digest's "1." markers. A
+                // paragraph break cuts regardless - the voice breathes there.
+                if (TtsAbbrevDot(text, i, a)) cut = false;
+            }
         } else if (c == 0xe2 && i + 2 < n &&                   // U+2026, the …
                    (unsigned char)text[i + 1] == 0x80 &&       // ellipsis in utf-8
                    (unsigned char)text[i + 2] == 0xa6) {
@@ -284,6 +348,37 @@ static void TtsSplitSentences(const std::string& text, std::vector<std::string>&
             if (spans) spans->push_back({ a, a + s.size() });
         }
     }
+}
+// a line whose middle hides ". X" may be split by piper itself - an abbrevi-
+// ation the sentence kept, a list marker it rides: between its own pieces the
+// pipe goes quiet just like a line's end, so those lines wait longer before
+// the quiet is believed (a false end only bends the map, never the audio)
+static bool TtsRiskyLine(const std::string& s) {
+    for (size_t i = 0; i + 2 < s.size(); i++)
+        if (s[i] == '.' && (s[i + 1] == ' ' || s[i + 1] == '\t')
+            && (unsigned char)s[i + 2] >= 0x41) return true;
+    return false;
+}
+// the session's own speaking rate: complete sentences' text chars over their
+// audio bytes. The generating sentence's seat and the pause's seat both walk
+// by it - a sentence's own span is unground until its last byte lands, and
+// mapping a partial stream across its full extent was exactly the leap that
+// carried the pause from the word the ear sat on to somewhere else entirely.
+static double TtsCharsPerByteSnap(const std::vector<unsigned char>& genC,
+                                  const std::vector<TtsSentGen>& gen,
+                                  const std::vector<TtsSentSpan>& stxt) {
+    long long bytes = 0;
+    size_t chars = 0;
+    for (size_t k = 0; k < gen.size() && k < stxt.size() && k < genC.size(); k++) {
+        if (!genC[k] || gen[k].b <= gen[k].a) continue;
+        bytes += (long long)(gen[k].b - gen[k].a);
+        chars += (stxt[k].b - stxt[k].a);
+    }
+    if (bytes < 30000) return 0.0;    // under ~0.7s of audio: too little to trust
+    return (double)chars / (double)bytes;
+}
+static double TtsFallbackCpb(unsigned rate) {   // ~14 spoken chars a second -
+    return (rate >= 8000) ? 14.0 / ((double)rate * 2.0) : 14.0 / 44100.0;
 }
 
 // ---- the audio queue ------------------------------------------------------
@@ -394,19 +489,33 @@ static void TtsProcDown() {
     if (g_tts.outRd) { CloseHandle(g_tts.outRd); g_tts.outRd = nullptr; }
 }
 
-// the paused word's own start: the seat walks forward to the first utf-8 lead
-// byte whose character is a word character and whose previous character is not
-// - so piper re-speaks from a clean word, never from a syllable's middle
+// the paused word's own start: a seat INSIDE a word walks back to that word's
+// own first character - the comeback replays the word the ear was sitting in,
+// it does not skip it - and a seat on the gap between words walks forward to
+// the next one. Either way piper re-speaks from a clean word, never a syllable.
 static size_t TtsSnapWordStart(const std::string& s, size_t pos, size_t end) {
     auto cont = [](unsigned char c) { return (c & 0xC0) == 0x80; };
     auto word = [](unsigned char c) { return (c & 0x80) || c == '_' || isalnum(c); };
     size_t p = pos;
     if (p >= end) return end;
     while (p < end && cont((unsigned char)s[p])) p++;      // land on a lead byte
-    while (p < end) {
+    if (p >= end) return end;
+    unsigned char c0 = (unsigned char)s[p];
+    unsigned char prev = p ? (unsigned char)s[p - 1] : (unsigned char)' ';
+    if (word(c0) && word(prev)) {                          // inside a word: back to
+        while (p > 0) {                                    // its own start
+            size_t q = p - 1;
+            while (q > 0 && cont((unsigned char)s[q])) q--;   // the char's lead byte
+            if (!word((unsigned char)s[q])) break;
+            p = q;
+        }
+        return p;
+    }
+    if (word(c0)) return p;                                // already a word's start
+    while (p < end) {                                      // on a gap: the next word
         unsigned char c = (unsigned char)s[p];
-        unsigned char prev = p ? (unsigned char)s[p - 1] : (unsigned char)' ';
-        if (word(c) && !word(prev)) return p;              // a word's own start
+        unsigned char prv = p ? (unsigned char)s[p - 1] : (unsigned char)' ';
+        if (word(c) && !word(prv)) return p;               // a word's own start
         p++;
         while (p < end && cont((unsigned char)s[p])) p++;  // skip the char's tail
     }
@@ -420,9 +529,13 @@ static size_t TtsSnapWordStart(const std::string& s, size_t pos, size_t end) {
 static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
     g_tts.generated = 0;
     g_tts.playedBytes = 0;
+    double spd;
     {
         std::lock_guard<std::mutex> lk(g_tts.mx);
+        spd = g_tts.speed;                     // the picker's own pace, snapshot
+        if (!(spd >= 0.5 && spd <= 2.5)) spd = 1.0;   // NaN and out-laws both 1x
         g_tts.gen.assign(sents.size(), TtsSentGen{});
+        g_tts.genC.assign(sents.size(), 0);
         g_tts.resumeIdx = -1;
         g_tts.started = true;
         g_tts.curStart = startIdx;           // the position map's own ground: a
@@ -498,6 +611,12 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
     si.hStdInput = inRd; si.hStdOutput = outWr; si.hStdError = errF;
     std::wstring cl = L"\"" + g_tts.exe + L"\" --model \"" + g_tts.model +
                       L"\" --output-raw";
+    if (spd > 1.005 || spd < 0.995) {              // 1x keeps the voice json's own
+        wchar_t ls[40];                            // length_scale; the picker only
+        swprintf(ls, 40, L"%.3f", 1.0 / spd);      // bends it off its ground
+        cl += L" --length-scale ";
+        cl += ls;
+    }
     std::vector<wchar_t> clm(cl.begin(), cl.end());
     clm.push_back(0);
     PROCESS_INFORMATION pi{};
@@ -528,6 +647,14 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
     bool died = false;
     for (; sentIdx < (int)sents.size(); sentIdx++) {
         if (g_tts.stopReq) break;
+        // a line piper may split itself ("1. First...", a kept abbreviation)
+        // goes quiet between its own pieces: believe the quiet only after a
+        // longer wait there, and pipeline early if the device runs dry - a
+        // short idle bends the map a little, a dry device stutters out loud
+        const DWORD lineIdle = TtsRiskyLine(sents[sentIdx]) ? 500 : idle;
+        bool wasQuiet = false;                     // the stop landed after the
+                                                   // line's own audio was done
+        bool pumped = false;                       // the floor made us pipeline
         size_t genA = (size_t)g_tts.generated;
         std::string line = sents[sentIdx] + "\n";
         DWORD wrote = 0;
@@ -545,7 +672,10 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
         long long since = 0;
         unsigned long long lastData = GetTickCount64();
         for (;;) {                                      // this sentence's audio,
-            if (g_tts.stopReq) break;                   // until the pipe goes quiet
+            if (g_tts.stopReq) {                        // until the pipe goes quiet
+                wasQuiet = (since > 0 && GetTickCount64() - lastData > lineIdle);
+                break;
+            }
             DWORD avail = 0;
             if (PeekNamedPipe(g_tts.outRd, nullptr, 0, nullptr, &avail, nullptr) && avail) {
                 unsigned char chunk[16384];
@@ -572,7 +702,12 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
                         }
                     }
                 }
-                if (since > 0 && GetTickCount64() - lastData > idle) break;
+                if (since > 0 && GetTickCount64() - lastData > lineIdle) break;
+                if (since > 0 && lineIdle > idle                       // the device's
+                    && (long long)g_tts.generated - (long long)g_tts.playedBytes
+                        < (long long)g_tts.rate * 3 / 5) {   // headroom fell under
+                    pumped = true; break;                    // ~300ms of audio
+                }
                 Sleep(15);
             }
         }
@@ -580,6 +715,12 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
             std::lock_guard<std::mutex> lk(g_tts.mx);
             g_tts.gen[sentIdx].a = genA;
             g_tts.gen[sentIdx].b = (size_t)g_tts.generated;
+            // the sentence's audio is fully its own only when the voice said
+            // its last byte: a stop, a death or an early pipeline leave the
+            // span unground - the mapping walks those by the measured rate
+            if (sentIdx < (int)g_tts.genC.size())
+                g_tts.genC[sentIdx] =
+                    (!died && !pumped && (!g_tts.stopReq || wasQuiet)) ? 1 : 0;
             if (died && g_tts.resumeIdx < 0)
                 g_tts.resumeIdx = sentIdx;              // the sentence it died inside
         }
@@ -593,7 +734,10 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
     // every generated second can already be on the air - F in that window
     // used to find no unheard sentence and take the whole read down). The
     // point is the paused WORD's byte seat, not the sentence's start: F comes
-    // back to where it left, it does not replay the sentence.
+    // back to where it left, it does not replay the sentence. A sentence the
+    // voice had not finished maps its seat by the session's measured rate -
+    // its own unground span once stretched a partial stream across the whole
+    // sentence and carried the pause far past the word the ear sat on.
     if (g_tts.stopReq) {
         TtsPollPlayed();
         long long pb = g_tts.playedBytes;
@@ -601,19 +745,29 @@ static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
         size_t rpos = 0;
         {
             std::lock_guard<std::mutex> lk(g_tts.mx);
+            double cpb = TtsCharsPerByteSnap(g_tts.genC, g_tts.gen, g_tts.stxt);
+            if (cpb <= 0.0) cpb = TtsFallbackCpb(g_tts.rate);
             for (int j = startIdx; j < (int)sents.size(); j++) {
                 bool ungen = (j >= (int)g_tts.gen.size()) || g_tts.gen[j].b == 0;
+                bool partial = (j >= (int)g_tts.genC.size()) || !g_tts.genC[j];
                 if (ungen || g_tts.gen[j].b > (size_t)pb) {
                     resume = j;                         // unheard: it is the point
+                    size_t sa = (j < (int)g_tts.stxt.size()) ? g_tts.stxt[j].a : 0;
+                    size_t sb = (j < (int)g_tts.stxt.size()) ? g_tts.stxt[j].b : sa;
                     if (ungen) {
-                        rpos = (j < (int)g_tts.stxt.size()) ? g_tts.stxt[j].a : 0;
+                        rpos = sa;                      // nothing of it was spoken
+                    } else if (partial) {
+                        double into = (double)pb - (double)g_tts.gen[j].a;
+                        if (into < 0) into = 0;
+                        size_t bp = sa + (size_t)(into * cpb);   // rate-ground
+                        if (bp >= sb) bp = sb > sa ? sb - 1 : sa;
+                        rpos = bp;                      // the pause's own seat
                     } else {
                         size_t a = g_tts.gen[j].a, b = g_tts.gen[j].b;
                         double f = (b > a) ? ((double)pb - (double)a)
                                              / (double)(b - a) : 0.0;
                         if (f < 0) f = 0;
                         if (f > 1) f = 1;
-                        size_t sa = g_tts.stxt[j].a, sb = g_tts.stxt[j].b;
                         size_t bp = sa + (size_t)(f * (double)(sb - sa));
                         if (bp >= sb) bp = sb > sa ? sb - 1 : sa;
                         rpos = bp;                      // the pause's own seat
@@ -808,14 +962,16 @@ static void TtsEnsureWorker() {
 // audio tears down, and the worker's own loop picks the queued command up on
 // the very next beat. That is why F answers instantly and a second Play
 // replaces the running read instead of queueing behind it.
-static void SumTtsPlay(const std::string& text, const std::string& lang) {
+static void SumTtsPlay(const std::string& text, const std::string& lang, double speed) {
     TtsEnsureWorker();
     std::lock_guard<std::mutex> lk(g_tts.mx);
+    if (!(speed >= 0.5 && speed <= 2.5)) speed = 1.0;   // NaN and out-laws both 1x
     if (g_ttsPlaying) g_tts.stopReq = true;    // the running read yields NOW;
                                                // the queued play takes the beat
     g_tts.cmd = 1;
     g_tts.playText = text;
     g_tts.playLang = lang;
+    g_tts.speed = speed;
 }
 static void SumTtsStop() {
     TtsEnsureWorker();
@@ -825,20 +981,24 @@ static void SumTtsStop() {
                                                // the whole read (F's dead key)
     else g_tts.cmd = 2;                        // nothing on the air: the next
 }                                              // beat answers it anyway
-static void SumTtsResume() {
+static void SumTtsResume(double speed) {
     TtsEnsureWorker();
     std::lock_guard<std::mutex> lk(g_tts.mx);
+    if (!(speed >= 0.5 && speed <= 2.5)) speed = 1.0;
     if (g_ttsPlaying) g_tts.stopReq = true;    // the page's state went stale:
                                                // an F meant to stop still takes
                                                // the voice down
-    else g_tts.cmd = 3;
+    else { g_tts.cmd = 3; g_tts.speed = speed; }
 }
 static bool SumTtsPlaying() { return g_ttsPlaying; }
 
 // ---- the walking light's own ground ---------------------------------------
-// The played PCM names the sentence (the generated span it sits in), the
-// sentence's raw span names the place in the text, and the utf-8 seat becomes
-// the utf-16 offset the page's DOM map reads. One snapshot per UI tick.
+// The played PCM names the sentence, the sentence's raw span names the place
+// in the text, and the utf-8 seat becomes the utf-16 offset the page's DOM map
+// reads. A sentence the voice finished maps by its own span; the one piper is
+// still speaking maps by the session's measured rate - its bytes cover only a
+// prefix of its text, and the old full-span map raced the light through the
+// whole sentence while the ear sat near its start. One snapshot per UI tick.
 static int TtsUtf16Units(const std::string& s, size_t bytePos) {
     int u = 0;
     size_t i = 0;
@@ -857,29 +1017,51 @@ static bool SumTtsPosSnap(int& epochOut, int& posOut) {
     long long pb;
     std::vector<TtsSentGen> gen;
     std::vector<TtsSentSpan> stxt;
+    std::vector<unsigned char> genC;
     std::string text;
-    int start, epoch;
+    int start, epoch, rate;
     {
         std::lock_guard<std::mutex> lk(g_tts.mx);
         pb = (long long)g_tts.playedBytes;
         gen = g_tts.gen;
         stxt = g_tts.stxt;
+        genC = g_tts.genC;
         text = g_tts.fullText;
         start = g_tts.curStart;
         epoch = g_tts.epoch;
+        rate = (int)g_tts.rate;
     }
     epochOut = epoch;
-    int j = -1;
+    double cpb = TtsCharsPerByteSnap(genC, gen, stxt);
+    if (cpb <= 0.0) cpb = TtsFallbackCpb((unsigned)rate);
+    int j = -1;                                 // the sentence the ear sits in
     double frac = 0.0;
-    for (int k = 0; k < (int)gen.size(); k++)   // the sentence the ear is inside:
-        if (gen[k].b > (size_t)pb && gen[k].b > gen[k].a) { j = k; break; }
-    if (j >= 0) {
-        double span = (double)(gen[j].b - gen[j].a);
-        frac = span > 0 ? ((double)pb - (double)gen[j].a) / span : 0.0;
-    } else {
-        for (int k = (int)gen.size() - 1; k >= 0; k--)   // played past everything
-            if (gen[k].b > gen[k].a) { j = k; frac = 1.0; break; }   // generated
-        if (j < 0) j = (start >= 0 && start < (int)gen.size()) ? start : 0;
+    for (int k = 0; k < (int)gen.size(); k++)   // a finished sentence: its own
+        if (gen[k].b > (size_t)pb && gen[k].b > gen[k].a
+            && k < (int)genC.size() && genC[k]) { j = k; break; }
+    if (j < 0) {
+        // the generating region: the sentence whose bytes the device is
+        // walking through (its span unground), or the first one piper has not
+        // spoken yet. The measured rate carries the light through it - the
+        // old map found nothing here and parked the light on the last
+        // finished word for as long as the voice kept working.
+        int n = -1;
+        for (int k = 0; k < (int)gen.size(); k++) {
+            if (gen[k].b > (size_t)pb && gen[k].b > gen[k].a) { n = k; break; }
+            if (gen[k].b == 0) { n = k; break; }
+        }
+        if (n >= 0) {
+            j = n;
+            long long prevEnd = (n > 0) ? (long long)gen[n - 1].b : 0;
+            double into = (double)pb - (double)prevEnd;
+            if (into < 0) into = 0;
+            if (n < (int)stxt.size() && stxt[n].b > stxt[n].a)
+                frac = into * cpb / (double)(stxt[n].b - stxt[n].a);
+        } else {
+            for (int k = (int)gen.size() - 1; k >= 0; k--)   // played past everything
+                if (gen[k].b > gen[k].a) { j = k; frac = 1.0; break; }   // generated
+            if (j < 0) j = (start >= 0 && start < (int)gen.size()) ? start : 0;
+        }
     }
     if (frac < 0) frac = 0;
     if (frac > 1) frac = 1;

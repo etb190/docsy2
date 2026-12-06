@@ -2151,6 +2151,7 @@ static void SumSendInitSeat(int seat) {
     }
     if (seat == SUM_WEB)
         j += ",\"discord\":" + std::string(AiGetSetting("summary.discord.enabled", "0") == "1" ? "true" : "false");
+    j += ",\"ttsSpeed\":" + WxJsonStr(AiGetSetting("summary.tts.speed", "1"));
     j += ",\"ttsPlaying\":" + std::string(SumTtsPlaying() ? "true" : "false");
     j += ",\"ttsEpoch\":" + std::to_string(SumTtsEpoch());   // the light's epoch:
                                                               // a reopened card
@@ -3126,16 +3127,29 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
         }
     } else if (t == "tts-play") {
         // the word popup's green Play: the page ships the text from the clicked
-        // word or selection to the digest's end, in the summary's own language -
-        // the language picks the voice, and a second Play replaces the first
-        const crxk::J* tx = m.get("text"), * lg = m.get("lang");
+        // word or selection to the digest's end, in the summary's own language,
+        // at the speed the picker wears - the language picks the voice, the
+        // speed bends the voice's own length_scale, and a second Play replaces
+        // the first
+        const crxk::J* tx = m.get("text"), * lg = m.get("lang"), * sp = m.get("speed");
         std::string text = tx && tx->t == 's' ? tx->s : "";
         std::string lang = lg && lg->t == 's' ? lg->s : "";
-        SumTtsPlay(text, lang);
+        double speed = 1.0;
+        if (sp) {
+            if (sp->t == 'd') speed = sp->d;
+            else if (sp->t == 's') speed = atof(sp->s.c_str());
+        }
+        SumTtsPlay(text, lang, speed);
     } else if (t == "tts-stop") {                  // F's silence: the resume point
         SumTtsStop();                              // stays behind with the sentence
     } else if (t == "tts-resume") {                // F's comeback - or the toast
-        SumTtsResume();                            // that says there is nothing
+        const crxk::J* sp = m.get("speed");        // that says there is nothing
+        double speed = 1.0;
+        if (sp) {
+            if (sp->t == 'd') speed = sp->d;
+            else if (sp->t == 's') speed = atof(sp->s.c_str());
+        }
+        SumTtsResume(speed);                       // the comeback wears the picker
     } else if (t == "word-action") {
         // the word plate's Define and Explain (Avalanche's popup actions): a
         // small buffered pass on the seat's own thread, the answer riding back
