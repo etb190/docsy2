@@ -45,9 +45,9 @@ jobs:
           > src\tess_embed.rc echo 502 RCDATA "tesseract50.dll"
           >> src\tess_embed.rc echo 503 RCDATA "leptonica-1.82.0.dll"
           >> src\tess_embed.rc echo 504 RCDATA "eng.traineddata"
-          > tess-OCR-LICENSE.txt echo OCR engine licenses: Tesseract (Apache License 2.0), leptonica
-          >> tess-OCR-LICENSE.txt (BSD-style license), English model from tesseract-ocr/tessdata_fast
-          >> tess-OCR-LICENSE.txt (Apache License 2.0). Sources: github.com/tesseract-ocr, nuget.org Tesseract 5.2.0.
+          > tess-OCR-LICENSE.txt echo OCR engine licenses - Tesseract Apache License 2.0, leptonica
+          >> tess-OCR-LICENSE.txt BSD-style license, English model from tesseract-ocr/tessdata_fast
+          >> tess-OCR-LICENSE.txt Apache License 2.0. Sources - github.com/tesseract-ocr and nuget.org Tesseract 5.2.0.
           if not exist tess-OCR-LICENSE.txt exit 1
       - name: Build
         shell: cmd
