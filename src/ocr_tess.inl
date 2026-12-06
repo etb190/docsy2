@@ -341,15 +341,25 @@ static bool OcrTessRecognizeGray(const unsigned char* gray, int w, int h,
 
 // The OCR raster's own road: a rendered SoftwareBitmap (Bgra8 - both the
 // PDFium flight's BMP decode and the engine fallback land there) -> gray ->
-// Tesseract. The buffer is read through the ABI's IMemoryBufferByteAccess
-// (windows.foundation.h - the C++/WinRT projection of this interface does
-// not exist in every SDK; the ABI one always does), the stride from the
-// plane description, and nothing but the gray copy outlives the lock.
-#ifdef OCR_TESS_HARNESS
-// the harness fakes the ABI surface instead of the real header
+// Tesseract. The buffer is read through IMemoryBufferByteAccess, the stride
+// from the plane description, and nothing but the gray copy outlives the
+// lock. The interface is declared here, not borrowed: its C++/WinRT
+// projection does not exist in every SDK and its MIDL header hides in
+// different folders across them - but the face is frozen ABI (one method,
+// a fixed IID out of windows.foundation.idl), and declaring it locally
+// binds the same way GetProcAddress binds everything else in this app.
+// (The harness neutralizes the attribute: __declspec is MSVC's.)
+#ifndef OCR_TESS_HARNESS
+#define OCR_TESS_UUID(x) __declspec(uuid(x))
 #else
-#include <windows.foundation.h>
+#define OCR_TESS_UUID(x)
 #endif
+namespace ocr_abi {
+struct OCR_TESS_UUID("4B1D78F1-47CB-4C1C-870C-AB18D75C4AE6")   // IMemoryBufferByteAccess
+IMemoryBufferByteAccess : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetBytePointer(BYTE** value, UINT32* capacity) = 0;
+};
+}
 static bool OcrSoftRecognize(const winrt::Windows::Graphics::Imaging::SoftwareBitmap& soft,
                              float kx, float ky, std::vector<TxtCell>& cells) {
     try {
@@ -358,7 +368,7 @@ static bool OcrSoftRecognize(const winrt::Windows::Graphics::Imaging::SoftwareBi
             ? soft : wg::SoftwareBitmap::Convert(soft, wg::BitmapPixelFormat::Bgra8);
         wg::BitmapBuffer buf = bmp.LockBuffer(wg::BitmapBufferAccessMode::Read);
         auto ref = buf.CreateReference();
-        auto acc = ref.as<::ABI::Windows::Foundation::IMemoryBufferByteAccess>();
+        auto acc = ref.as<ocr_abi::IMemoryBufferByteAccess>();
         BYTE* px = nullptr; UINT32 cap = 0;
         winrt::check_hresult(acc->GetBytePointer(&px, &cap));
         int stride = buf.GetPlaneDescription(0).Stride;

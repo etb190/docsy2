@@ -47,6 +47,9 @@ typedef void* HGLOBAL;
 typedef void* HRSRC;
 typedef unsigned char BYTE;
 typedef unsigned int UINT32;
+typedef long HRESULT;
+#define STDMETHODCALLTYPE
+struct IUnknown {};   // the real face is on MSVC; the harness needs only the name
 typedef const wchar_t* LPCWSTR;
 #define MAX_PATH 260
 #define INVALID_HANDLE_VALUE ((HANDLE)-1)
@@ -200,11 +203,17 @@ struct BitmapBuffer {
     unsigned char* px = nullptr;
     unsigned int cap = 0;
     BitmapPlaneDescription GetPlaneDescription(int) { return plane; }
+    struct ConcreteAccess {   // one virtual, the same vtable shape the source's
+                              // ocr_abi::IMemoryBufferByteAccess wears in the harness
+        unsigned char* px; unsigned int cap;
+        ConcreteAccess(unsigned char* p, unsigned int c) : px(p), cap(c) {}
+        virtual long GetBytePointer(unsigned char** v, unsigned int* c) { *v = px; *c = cap; return 0; }
+    };
     struct Ref {
         unsigned char* px; unsigned int cap;
         alignas(8) unsigned char sto[64];
         template <class T> struct Acc { Ref* r; T* operator->() { return reinterpret_cast<T*>(r->sto); } };
-        template <class T> Acc<T> as() { static_assert(sizeof(T) <= sizeof(sto)); new (sto) T{px, cap}; return Acc<T>{this}; }
+        template <class T> Acc<T> as() { static_assert(sizeof(T) <= sizeof(sto)); new (sto) ConcreteAccess{px, cap}; return Acc<T>{this}; }
     };
     Ref CreateReference() { return Ref{px, cap}; }
 };
@@ -227,14 +236,8 @@ struct SoftwareBitmap {
 }}}
 } // namespace winrt
 
-// the ABI namespace the source's windows.foundation.h provides on Windows
-namespace ABI { namespace Windows { namespace Foundation {
-struct IMemoryBufferByteAccess {
-    unsigned char* px = nullptr;
-    unsigned int cap = 0;
-    long GetBytePointer(unsigned char** v, unsigned int* c) { *v = px; *c = cap; return 0; }
-};
-}}}
+// the source declares ocr_abi::IMemoryBufferByteAccess itself; the fake
+// SoftwareBitmap hands the pointer to whatever face as<T>() asks for
 
 // ================= the Tesseract C API, fake =================
 struct FakeApi {
