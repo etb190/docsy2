@@ -397,6 +397,14 @@ static int WxPersistTestRead(const std::wstring& outPath) {
             if (std::string(src + sp[k].a, src + sp[k].b) != ss[k]) spanOk = false;
         }
         if (TtsUtf16Units("a\xc3\xa9z", 3) != 2) spanOk = false;   // a+é = 2 utf-16
+        {   // the paused word's own start: a seat inside "quick" snaps forward
+            // to "brown" - the comeback speaks from a word, never a syllable
+            std::string snapSrc = "The quick brown fox.";
+            if (TtsSnapWordStart(snapSrc, 8, snapSrc.size()) != 10) spanOk = false;
+            if (TtsSnapWordStart(snapSrc, 16, snapSrc.size()) != 16) spanOk = false;
+            if (TtsSnapWordStart(snapSrc, snapSrc.size(), snapSrc.size())
+                != snapSrc.size()) spanOk = false;     // nothing ahead: the end
+        }
         if (!spanOk) { fails++; WxPtRep(rep, L"FAIL tts sentence spans (n=%d)", (int)ss.size()); }
         else { ok++; WxPtRep(rep, L"PASS tts sentence spans"); }
     }

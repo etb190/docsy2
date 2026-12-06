@@ -2780,6 +2780,11 @@ static void SumTabStand(int seat) {
 static void SumTtsPosTick() {
     int epoch = 0, pos = 0;
     if (!SumTtsPosSnap(epoch, pos)) return;
+    static int s_posLogEpoch = -1;                 // one line per text session: the
+    if (epoch != s_posLogEpoch) {                  // feed's own birthmark - a feed
+        s_posLogEpoch = epoch;                     // frozen on the first word shows
+        WxLogf(L"tts-pos: epoch %d first pos %d", epoch, pos);   // here first
+    }
     std::string j = std::string("{\"cmd\":\"tts-pos\",\"n\":")
                   + std::to_string(epoch) + ",\"p\":" + std::to_string(pos) + "}";
     SumPostSeat(SUM_DOC, j);
