@@ -606,6 +606,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     SetTimer(g.main, 4721, 2500, nullptr);   // the summary navigator's idle prewarm:
                                              // its hidden seat builds itself before
                                              // the first click needs it
+    SetTimer(g.main, 4725, 140, nullptr);    // the reader's walking light: while a
+                                             // read is on the air the voice's own
+                                             // position walks the words green -
+                                             // the tick no-ops when none plays
     SessionRestore(argc > 1 ? argv[1] : nullptr);   // every open document rides back in,
                                                     // through the drop queue's road; a file
                                                     // on the line joins last and leads

@@ -195,6 +195,13 @@ body.ctrlhover #digest{cursor:pointer;}
   border:1px solid var(--plateedge); border-radius:3px; display:none; z-index:12;
   box-sizing:border-box;}
 
+/* The reader's own light: the green that walks the words while the voice
+   reads them. A fill, not the pin's outline - it sits ABOVE the pin's green
+   (the pin is where the read started, the light is where the voice is now). */
+#readPlate{position:absolute; pointer-events:none; background:rgba(60,205,80,.32);
+  outline:1px solid rgba(60,205,80,.6); border-radius:2px; display:none;
+  z-index:13; box-sizing:border-box;}
+
 /* The word plate's action popup (Avalanche's Ctrl-over-a-word popup): three
    buttons - Define, Explain, Search - and an answer that unfolds inside the
    card. The pinned word keeps its plate while the popup stands. */
@@ -426,6 +433,7 @@ html,body{margin:0; background-color:#141414 !important;}
     <div id="digestWrap">
       <div id="digest"></div>
       <div id="wordPlate"></div>
+      <div id="readPlate"></div>
       <div id="bookPlate"></div>
       <div id="wordPop">
         <div class="wpRow">
@@ -543,6 +551,17 @@ var S = {
   discordEnabled: false,
   ttsPlaying: false,   // the reader voice's state, as the host last told it -
                        // F stops and F resumes ride this flag
+  ttsRead: null,       // {text, segs, n} - the read-aloud's own map: the text the
+                       // voice was handed, the text nodes that text came from,
+                       // and the text session's epoch its light follows (a
+                       // light only ever walks its OWN read's words)
+  ttsWord: null,       // the DOM range of the word the voice sits on - the
+                       // scroll's re-anchor and the auto-scroll's own target
+  ttsUserScrollAt: 0,  // the user's last manual scroll of the digest: the
+                       // auto-scroll stands down for 2.5s after it - their
+                       // hand outranks the light
+  ttsAutoAt: 0,        // the light's last own scroll: its echo is not a
+                       // user scroll
   genStartTime: 0,
   model: "",
   book: null,        // {s,e,w,range} - the gold bookmark: one per summary
@@ -1185,27 +1204,141 @@ $("wpSearch").addEventListener("click", function(){
   post({type:"word-search", word:q});
   closeWordPop();
 });
-/* ---- The green Play: read aloud from the pinned word or selection ----
-   The read starts at the pin and runs to the digest's end: the pin's live
-   range walks out to the digest's last node and its toString IS the text -
-   the rendered words, already free of markdown, exactly what the eyes see.
-   The summary's own language rides along: Arabic reads with the Arabic voice,
-   French with the French one, everything else with the English one. */
-function ttsTextFromPin(){
-  if(!S.pin || !S.pin.range) return "";
+/* ---- The reader voice's light: the green that walks the words ----
+   The host knows where the voice is (the played PCM against each sentence's
+   span in the text) and tells the page one character seat in that text; this
+   page holds the OTHER half of the map - the walk that fed the voice built
+   both the string and the text nodes each slice came from - so a seat becomes
+   a word, the word becomes a range, and the green stands on it. The light
+   freezes where F stopped the voice, walks on when F brings it back, and goes
+   out when the read finishes or a new subject takes the card. Off-screen
+   words scroll home - unless the user scrolled themselves within the last
+   2.5 seconds: their hand outranks the light. */
+var rPlate=$("readPlate");
+function readPlateClear(){ rPlate.style.display="none"; }
+function readPlateFromRect(r){
+  var wrapR=$("digestWrap").getBoundingClientRect();
+  var dig=$("digest").getBoundingClientRect();
+  var top=Math.max(r.top, dig.top), bot=Math.min(r.bottom, dig.bottom);
+  if(bot<top) bot=top;
+  rPlate.style.left=(r.left-wrapR.left-2)+"px";
+  rPlate.style.top=(top-wrapR.top-1)+"px";
+  rPlate.style.width=(r.width+4)+"px";
+  rPlate.style.height=(bot-top+2)+"px";
+  rPlate.style.display="block";
+}
+function readIsWChar(c){ return c && /\w|[\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF]/.test(c); }
+/* The read text and its map, built in ONE walk: the pin's live range runs to
+   the digest's end, every text node it crosses contributes its slice, and the
+   joins between them reproduce Range.toString's own law - a newline at a
+   block boundary or under a <br>, nothing inside one. Piper reads THIS string
+   and the light walks THIS string, so the two can never drift apart. */
+function buildReadText(){
+  if(!S.pin || !S.pin.range) return {text:"", segs:[]};
   try{
     var d=$("digest"), r=document.createRange();
     r.setStart(S.pin.range.startContainer, S.pin.range.startOffset);
     r.setEnd(d, d.childNodes.length);
-    return r.toString();
-  }catch(err){ return ""; }
+    var BLOCK="p,h1,h2,h3,h4,h5,h6,li,ul,ol,blockquote,pre,td,th,div,table";
+    function blk(n){ var e=n.nodeType===3?n.parentElement:n;
+      return (e&&e.closest)?(e.closest(BLOCK)||d):d; }
+    var w=document.createTreeWalker(d, NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT,
+      {acceptNode:function(n){
+        return (n.nodeType===3||n.tagName==="BR")?NodeFilter.FILTER_ACCEPT
+                                                :NodeFilter.FILTER_SKIP;
+      }});
+    var txt="", segs=[], lastBlk=null, sawBr=false, first=true;
+    while(w.nextNode()){
+      var n=w.currentNode;
+      if(n.nodeType===1){ sawBr=true; continue; }      // a <br>: the join is a newline
+      if(!r.intersectsNode(n)) continue;               // before the pin: not the read's
+      var s=0, e2=n.nodeValue.length;
+      if(n===r.startContainer) s=r.startOffset;
+      if(n===r.endContainer) e2=r.endOffset;
+      if(e2<=s) continue;
+      if(!first) txt+=(sawBr||blk(n)!==lastBlk)?"\n":"";
+      segs.push({node:n, s:s, e:e2, a:txt.length, b:txt.length+(e2-s), i:segs.length});
+      txt+=n.nodeValue.slice(s,e2);
+      lastBlk=blk(n); sawBr=false; first=false;
+    }
+    return {text:txt, segs:segs};
+  }catch(err){ return {text:"", segs:[]}; }
 }
+/* The seat becomes the word: the nearest word at or after the seat, inside the
+   sentence's own nodes; the range built, the green stood on its rect, and the
+   word walked home when the digest's scroll left it behind. */
+function readWordAt(p){
+  var rd=S.ttsRead;
+  if(!rd || !rd.segs.length){ readPlateClear(); return; }
+  var seg=null, i;
+  for(i=0;i<rd.segs.length;i++){ if(p>=rd.segs[i].a && p<rd.segs[i].b){ seg=rd.segs[i]; break; } }
+  if(!seg){                                    // a join's newline or past the
+    for(i=0;i<rd.segs.length;i++){             // end: the nearest word forward,
+      if(rd.segs[i].a>p){ seg=rd.segs[i]; break; }
+    }
+    if(!seg) seg=rd.segs[rd.segs.length-1];    // else the last one standing
+  }
+  var node=seg.node, str=node.nodeValue||"";
+  if(!$("digest").contains(node) || !str.length){    // the digest moved under
+    readPlateClear(); S.ttsWord=null; return;        // the light's feet
+  }
+  var local=p-seg.a+seg.s;
+  if(local<seg.s) local=seg.s;
+  if(local>seg.e-1) local=seg.e-1;
+  if(local>=str.length) local=str.length-1;
+  if(!readIsWChar(str[local])){
+    var scan=local;
+    while(scan<seg.e && scan<str.length && !readIsWChar(str[scan])) scan++;
+    if(scan<seg.e && scan<str.length && readIsWChar(str[scan])) local=scan;
+    else{                                    // none ahead in this node: the
+      for(var k=seg.i+1; k<rd.segs.length && k<=seg.i+4; k++){   // next nodes carry it
+        var s2=rd.segs[k], t2=s2.node.nodeValue||"";
+        var q=s2.s;
+        while(q<s2.e && q<t2.length && !readIsWChar(t2[q])) q++;
+        if(q<s2.e && q<t2.length && readIsWChar(t2[q])){
+          node=s2.node; str=t2; local=q; seg=s2; break;
+        }
+      }
+    }
+  }
+  if(!readIsWChar(str[local])){ readPlateClear(); S.ttsWord=null; return; }
+  var wA=local, wB=local;
+  while(wA>seg.s && wA>0 && readIsWChar(str[wA-1])) wA--;
+  while(wB<seg.e && wB<str.length && readIsWChar(str[wB])) wB++;
+  if(wA>=wB){ readPlateClear(); S.ttsWord=null; return; }
+  var wr=document.createRange();
+  try{ wr.setStart(node,wA); wr.setEnd(node,wB); }
+  catch(err){ readPlateClear(); return; }
+  S.ttsWord=wr;
+  var rr=wr.getBoundingClientRect();
+  if(rr.width===0 && rr.height===0){ readPlateClear(); return; }  // hidden from
+  var dig=$("digest").getBoundingClientRect();                    // the screen
+  if(Date.now()-S.ttsUserScrollAt>2500){         // the word off-screen: the
+    if(rr.bottom<dig.top+8 || rr.top>dig.bottom-8){    // digest walks it home
+      var wh=dig.bottom-dig.top;
+      var target=(rr.bottom<dig.top+8)?40:wh*0.3;
+      $("digest").scrollTop+=(rr.top-dig.top)-target;
+      S.ttsAutoAt=Date.now();                    // our own echo: not the user's
+      rr=wr.getBoundingClientRect();             // hand - and the plate follows
+    }
+  }
+  readPlateFromRect(rr);
+}
+/* ---- The green Play: read aloud from the pinned word or selection ----
+   The read starts at the pin and runs to the digest's end. The text the voice
+   gets is the walk's own string - the rendered words, already free of
+   markdown, exactly what the eyes see, with the node map that lights them.
+   The summary's own language rides along: Arabic reads with the Arabic voice,
+   French with the French one, everything else with the English one. */
 $("wpPlay").addEventListener("click", function(){
   if(!S.pin) return;
-  var txt=ttsTextFromPin();
-  if(!txt || !txt.trim()){ toast("Nothing to play - there is no text after this point."); return; }
+  var rd=buildReadText();
+  if(!rd.text || !rd.text.trim()){ toast("Nothing to play - there is no text after this point."); return; }
   var c=curSel();
-  post({type:"tts-play", text:txt, lang:c.lang});
+  S.ttsRead={text:rd.text, segs:rd.segs, n:undefined};  // the epoch lands with the
+                                     // session's first tts-state - the light's id
+  S.ttsWord=null; readPlateClear();
+  post({type:"tts-play", text:rd.text, lang:c.lang});
   closeWordPop();
 });
 /* ---- Edge and corner resize ----
@@ -1315,30 +1448,23 @@ function updateWordHighlight(e){
 }
 $("digest").addEventListener("mousemove", updateWordHighlight);
 $("digest").addEventListener("click", function(e){
-  // Ctrl+click (and only that) re-pins the popup: over the clicked word, or
+  // Ctrl+click (and ONLY that) offers the popup: over the clicked word, or
   // over the whole selection the mousedown snapshotted before the click
-  // collapsed it - and it moves wherever Ctrl lands next
+  // collapsed it - and it moves wherever Ctrl lands next. A plain click is
+  // nothing but a click now: the popup is Ctrl's, the plain click only takes
+  // a standing pin down (the mousedown below).
   if(e.ctrlKey && !S.generating && !S.busy){
     var p=S.selHold||S.lastHover;
     if(p) showWordPop(p.r, p.word, p.ctx, p.rng);
     return;
   }
-  // a plain click is the reader's own pin now: the word under the click (or
-  // the selection it just collapsed) opens the popup, green Play and all -
-  // the read-aloud law. A drag-selection's own popup already stands (mouseup
-  // below), and an armed bookmark click plants, not pins.
-  if(!e.ctrlKey && e.button===0 && !S.generating && !S.busy && !S.bmArmed
-     && $("digest").contains(e.target)){
-    var sel=window.getSelection();
-    if(sel && !sel.isCollapsed && $("digest").contains(sel.anchorNode)) return;
-    var p=S.selHold||S.lastHover;
-    if(p && p.rng) showWordPop(p.r, p.word, p.ctx, p.rng);
-  }
 });
 $("digest").addEventListener("mouseup", function(e){
-  // a drag-selection answers on its own release: the popup stands where the
-  // selection is before any second gesture is asked for
-  if(S.generating||S.busy||S.bmArmed||e.button!==0) return;
+  // a Ctrl+drag-selection answers on its own release: the popup stands where
+  // the selection is before any second gesture is asked for. Ctrl rides the
+  // WHOLE gesture - the drag and its release both - so a plain drag never
+  // pops anything, and a plain click never did.
+  if(S.generating||S.busy||S.bmArmed||e.button!==0||!e.ctrlKey) return;
   var sel=window.getSelection();
   if(sel && !sel.isCollapsed && sel.rangeCount && $("digest").contains(sel.anchorNode)){
     var p=selPayload(sel);
@@ -1356,6 +1482,11 @@ $("digest").addEventListener("scroll", function(){
   if(S.pin && S.pin.range) pinPlateFromRect(S.pin.range.getBoundingClientRect());
   if(S.book && S.book.range) bookPlateFromRect(S.book.range.getBoundingClientRect());
   else if(S.bookFlash) bookPlateFromRect(S.bookFlash.getBoundingClientRect());
+  if(Date.now()-S.ttsAutoAt>120) S.ttsUserScrollAt=Date.now();  // a scroll that
+                                                                // wasn't the light's
+  if(S.ttsWord){                                 // the light re-stands on its word:
+    try{ readPlateFromRect(S.ttsWord.getBoundingClientRect()); }catch(err){}
+  }
   requestScrollSave();
 });
 
@@ -1703,8 +1834,24 @@ function handleHostMessage(m){
     popAns.style.display="block";
     break;
 
-  case "tts-state":      // the reader voice's state, straight from the engine
+  case "tts-state":      // the reader voice's state, straight from the engine.
+                         // n is the text session's epoch: a light only walks
+                         // its OWN read's words - this page's Play adopts the
+                         // epoch here, another seat's read takes the old light
+                         // down, and a done read takes it out entirely
     S.ttsPlaying=!!m.playing;
+    if(m.playing){
+      if(S.ttsRead && S.ttsRead.n===undefined) S.ttsRead.n=m.n;
+      else if(S.ttsRead && S.ttsRead.n!==m.n){
+        S.ttsRead=null; S.ttsWord=null; readPlateClear();
+      }
+    } else if(m.done && S.ttsRead && S.ttsRead.n===m.n){
+      S.ttsRead=null; S.ttsWord=null; readPlateClear();   // finished to the end:
+    }                                          // the light goes out with the voice
+    break;
+  case "tts-pos":        // where the voice is: one character seat in the text
+    if(S.ttsRead && S.ttsRead.n===m.n && typeof m.p==="number")  // it reads - the
+      readWordAt(m.p);           // nearest word stands its green and walks on
     break;
   case "tts-toast":      // nothing to play, no resume point, an engine that
     if(m.msg) toast(m.msg);   // could not be prepared - the card says it
@@ -1825,6 +1972,9 @@ function startGen(bypass, startOverride){
                  // is a new subject: its plate, popup and gold keeper are
                  // taken back (the saved seats stay - the read-back against
                  // the new text decides)
+  S.ttsRead=null; S.ttsWord=null; readPlateClear();   // the read's light goes with
+                 // it: a new subject is a new digest and the old map's nodes
+                 // are gone (the voice itself is told above)
   S.bmArmed=false; S.bookFlash=null; starPaint();
   overlay("",false); emptyState(true,true);
   // the model keeps its name while it works - the blank "Model: ..." felt
@@ -1856,6 +2006,8 @@ $("bReset").onclick=function(){
   post({type:"tts-stop"});                        // the Reset's whole board goes:
                                                  // the voice goes with it
   $("digest").innerHTML=""; closeWordPop(); dropPin(); dropBook();
+  S.ttsRead=null; S.ttsWord=null; readPlateClear();   // the read's light dies with
+                                                     // the whole board
   S.pinSeatNet=null; S.bookSeatNet=null;      // Reset is the whole board going:
   post({type:"pin-seat", op:"clear"});        // the pin's and the keeper's seats
   post({type:"book-seat", op:"clear"});       // die with the digest they rode

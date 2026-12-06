@@ -2152,6 +2152,11 @@ static void SumSendInitSeat(int seat) {
     if (seat == SUM_WEB)
         j += ",\"discord\":" + std::string(AiGetSetting("summary.discord.enabled", "0") == "1" ? "true" : "false");
     j += ",\"ttsPlaying\":" + std::string(SumTtsPlaying() ? "true" : "false");
+    j += ",\"ttsEpoch\":" + std::to_string(SumTtsEpoch());   // the light's epoch:
+                                                              // a reopened card
+                                                              // that adopts a
+                                                              // running read
+                                                              // knows its id
     j += ",\"model\":" + WxJsonStr(g_aiCfg.model);
     j += "}";
     SumPostSeat(seat, j);
@@ -2768,6 +2773,18 @@ static void SumTabStand(int seat) {
     else if (g_sumShown[seat]) SumHideSeat(seat, false);
 }
 
+// the walking light's beat: while a read is on the air the played PCM's own
+// position - the sentence the ear sits in and the fraction of it - becomes a
+// character seat in the exact text the voice was handed, and both cards hear
+// it. The page finds the word under that seat and stands the green there.
+static void SumTtsPosTick() {
+    int epoch = 0, pos = 0;
+    if (!SumTtsPosSnap(epoch, pos)) return;
+    std::string j = std::string("{\"cmd\":\"tts-pos\",\"n\":")
+                  + std::to_string(epoch) + ",\"p\":" + std::to_string(pos) + "}";
+    SumPostSeat(SUM_DOC, j);
+    SumPostSeat(SUM_WEB, j);
+}
 // ---- the summary's generation thread ----
 // `run` is the run token this thread was born under: a redirected Start bumps
 // g_sumRun, and every busy-flag write below is gated on still owning it - a

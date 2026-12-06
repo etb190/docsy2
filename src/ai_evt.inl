@@ -31,7 +31,9 @@ enum AiEvKind {
     AIEV_WORD_OUT,        // the word plate's Define/Explain answer: a: text;
                           // b: action ("define"/"explain"); key: the seat id;
                           // flag: ok
-    AIEV_TTS_STATE,       // flag: playing - the summary card's reader voice state
+    AIEV_TTS_STATE,       // flag: playing; gen: the text session's epoch; d: done
+                          // (the read finished to the end) - the summary card's
+                          // reader voice state + its walking light's rebase id
     AIEV_TTS_TOAST        // a: the toast text the summary card must show
 };
 struct AiDocIndex;                       // complete in ai_index.inl - the heavy

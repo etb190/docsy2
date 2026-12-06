@@ -881,9 +881,15 @@ static void AiHandleEvent(AiEv* e) {
     }
     case AIEV_TTS_STATE: {   // the reader voice's state lands on the UI thread
                              // - the only ground a webview post can cross - and
-                             // rides to both cards (either may have pressed Play)
+                             // rides to both cards (either may have pressed
+                             // Play). n is the text session's epoch (a new Play
+                             // bumps it, a resume keeps it), done marks a read
+                             // that reached the end - the card's walking light
+                             // rebases on n and goes out on done.
         std::string j = std::string("{\"cmd\":\"tts-state\",\"playing\":")
-                      + (e->flag ? "true" : "false") + "}";
+                      + (e->flag ? "true" : "false")
+                      + ",\"n\":" + std::to_string((long long)e->gen)
+                      + ",\"done\":" + std::string(e->d > 0.5 ? "true" : "false") + "}";
         SumPostSeat(SUM_DOC, j);
         SumPostSeat(SUM_WEB, j);
         break;

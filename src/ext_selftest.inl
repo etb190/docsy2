@@ -383,6 +383,23 @@ static int WxPersistTestRead(const std::wstring& outPath) {
     else { ok++; WxPtRep(rep, L"PASS bookmarks"); }
     if (!bareOk) { fails++; WxPtRep(rep, L"FAIL icon-only bookmark (the empty name grew text)"); }
     else { ok++; WxPtRep(rep, L"PASS icon-only bookmark"); }
+    {   // the reader light's own ground: every sentence's raw span must sit
+        // inside the text and reconstruct the sentence the splitter emitted -
+        // the played PCM walks to the words by these seats, a wrong seat walks
+        // the light to the wrong word
+        const char* src = "First one. Second one!\nThird...done";
+        std::vector<std::string> ss;
+        std::vector<TtsSentSpan> sp;
+        TtsSplitSentences(src, ss, &sp);
+        bool spanOk = (ss.size() == 3 && sp.size() == ss.size());
+        for (size_t k = 0; spanOk && k < ss.size(); k++) {
+            if (sp[k].b <= sp[k].a || sp[k].b > strlen(src)) { spanOk = false; break; }
+            if (std::string(src + sp[k].a, src + sp[k].b) != ss[k]) spanOk = false;
+        }
+        if (TtsUtf16Units("a\xc3\xa9z", 3) != 2) spanOk = false;   // a+é = 2 utf-16
+        if (!spanOk) { fails++; WxPtRep(rep, L"FAIL tts sentence spans (n=%d)", (int)ss.size()); }
+        else { ok++; WxPtRep(rep, L"PASS tts sentence spans"); }
+    }
     WxPtRep(rep, L"cross-process readback: %d ok, %d failed", ok, fails);
     WxPtRep(rep, L"read phase %s", fails ? L"FAILED" : L"PASSED");
     WxPtFinish(outPath, rep);

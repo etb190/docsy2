@@ -854,6 +854,10 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             SumRestoreTick();                          // last session's standing card
             return 0;                                  // waits out its build, then opens
         }
+        if (wp == 4725) {                              // the reader's walking light: the
+            SumTtsPosTick();                           // voice's position walks the words
+            return 0;                                  // green while a read plays
+        }
         if (wp == 4737) {                              // the summary's buffer kick: the
             KillTimer(h, 4737);                        // prefetch pump re-homed from the
             SumPrefetchKick();                         // window era to the frame's timers
