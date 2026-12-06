@@ -341,8 +341,15 @@ static bool OcrTessRecognizeGray(const unsigned char* gray, int w, int h,
 
 // The OCR raster's own road: a rendered SoftwareBitmap (Bgra8 - both the
 // PDFium flight's BMP decode and the engine fallback land there) -> gray ->
-// Tesseract. The buffer is read through IMemoryBufferByteAccess, the stride
-// from the plane description, and nothing but the gray copy outlives the lock.
+// Tesseract. The buffer is read through the ABI's IMemoryBufferByteAccess
+// (windows.foundation.h - the C++/WinRT projection of this interface does
+// not exist in every SDK; the ABI one always does), the stride from the
+// plane description, and nothing but the gray copy outlives the lock.
+#ifdef OCR_TESS_HARNESS
+// the harness fakes the ABI surface instead of the real header
+#else
+#include <windows.foundation.h>
+#endif
 static bool OcrSoftRecognize(const winrt::Windows::Graphics::Imaging::SoftwareBitmap& soft,
                              float kx, float ky, std::vector<TxtCell>& cells) {
     try {
@@ -351,7 +358,7 @@ static bool OcrSoftRecognize(const winrt::Windows::Graphics::Imaging::SoftwareBi
             ? soft : wg::SoftwareBitmap::Convert(soft, wg::BitmapPixelFormat::Bgra8);
         wg::BitmapBuffer buf = bmp.LockBuffer(wg::BitmapBufferAccessMode::Read);
         auto ref = buf.CreateReference();
-        auto acc = ref.as<winrt::Windows::Foundation::IMemoryBufferByteAccess>();
+        auto acc = ref.as<::ABI::Windows::Foundation::IMemoryBufferByteAccess>();
         BYTE* px = nullptr; UINT32 cap = 0;
         winrt::check_hresult(acc->GetBytePointer(&px, &cap));
         int stride = buf.GetPlaneDescription(0).Stride;

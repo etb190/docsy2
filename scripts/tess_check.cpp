@@ -10,8 +10,8 @@
 // ride along), KillerPDF's Sauvola threshold is set, the raster arrives as
 // packed gray (bpp 1, stride honored, KillerPDF's GrayCrop luma), and the
 // word harvest yields scaled cells in reading order with blank words gone.
-//   g++ -std=c++20 -D_WIN32 -Wno-deprecated-declarations -o tess_check
-//       scripts/tess_check.cpp && ./tess_check
+//   g++ -std=c++20 -D_WIN32 -DOCR_TESS_HARNESS -Wno-deprecated-declarations
+//       -Wno-changes-meaning -o tess_check scripts/tess_check.cpp && ./tess_check
 #include <sys/stat.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -191,13 +191,6 @@ static bool FpuEndsMatch(const void*, DWORD, const std::wstring&) { return false
 namespace winrt {
 inline void check_hresult(long hr) { if (hr != 0) { printf("  hresult: %ld\n", hr); abort(); } }
 namespace Windows {
-namespace Foundation {
-struct IMemoryBufferByteAccess {
-    unsigned char* px = nullptr;
-    unsigned int cap = 0;
-    long GetBytePointer(unsigned char** v, unsigned int* c) { *v = px; *c = cap; return 0; }
-};
-}
 namespace Graphics { namespace Imaging {
 enum class BitmapPixelFormat { Bgra8, Gray8 };
 enum class BitmapBufferAccessMode { Read };
@@ -233,6 +226,15 @@ struct SoftwareBitmap {
 };
 }}}
 } // namespace winrt
+
+// the ABI namespace the source's windows.foundation.h provides on Windows
+namespace ABI { namespace Windows { namespace Foundation {
+struct IMemoryBufferByteAccess {
+    unsigned char* px = nullptr;
+    unsigned int cap = 0;
+    long GetBytePointer(unsigned char** v, unsigned int* c) { *v = px; *c = cap; return 0; }
+};
+}}}
 
 // ================= the Tesseract C API, fake =================
 struct FakeApi {
