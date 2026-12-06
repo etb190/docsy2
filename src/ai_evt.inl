@@ -28,9 +28,11 @@ enum AiEvKind {
     AIEV_ED_TEXT, AIEV_TEST_OUT, AIEV_AXO_DONE,
     AIEV_SUM_PREFETCH,    // a: buffer digest (empty = failed); key: first page
     AIEV_SUM_TESTOUT,     // a: beaker probe output; flag: ok; gen: the run
-    AIEV_WORD_OUT         // the word plate's Define/Explain answer: a: text;
+    AIEV_WORD_OUT,        // the word plate's Define/Explain answer: a: text;
                           // b: action ("define"/"explain"); key: the seat id;
                           // flag: ok
+    AIEV_TTS_STATE,       // flag: playing - the summary card's reader voice state
+    AIEV_TTS_TOAST        // a: the toast text the summary card must show
 };
 struct AiDocIndex;                       // complete in ai_index.inl - the heavy
                                          // rider below only moves through here,

@@ -1,0 +1,655 @@
+// ============================================================
+//  Piper text-to-speech for the summary popups. The engine is
+//  rhasspy's piper.exe run as our own child: text rides stdin one
+//  sentence per line, raw 16-bit mono PCM rides stdout, waveOut
+//  plays the stream as it lands. The engine and the three voices
+//  (Arabic clartts, French siwis, English norman - the language
+//  the summary was written in picks the voice) live on the
+//  MACHINE, never in the repo: %LocalAppData%\Docsy2\Voices is
+//  their home, the user's Downloads\voices folder is scanned and
+//  its files copied home, and anything still missing is fetched
+//  once (the piper release zip, the Hugging Face voice files) and
+//  cached there forever. One worker thread owns every session
+//  road - process, pipes, audio buffers - so the UI thread only
+//  flips command flags and never blocks behind a download or a
+//  kill. Stop keeps the resume point (the sentence the played
+//  position sat in), a new Play takes the reader to the new word,
+//  and a resume with nothing behind it tells the user so in the
+//  card's own toast.
+// ============================================================
+
+#define TTS_BUFSZ 6144                                   // one audio buffer ≈ 139ms
+
+static std::atomic<bool> g_ttsPlaying{false};            // a session's audio is on the air
+
+// the toast and the state ride the AI event queue: the worker
+// thread cannot touch a webview, the UI-thread landing can
+static void TtsPostToast(const std::string& msg) {
+    AiEv* e = AiEvMake(AIEV_TTS_TOAST);
+    e->a = msg;
+    AiPost(e);
+}
+static void TtsPostState(bool playing) {
+    AiEv* e = AiEvMake(AIEV_TTS_STATE);
+    e->flag = playing;
+    AiPost(e);
+}
+
+// ---- the session's own state -------------------------------------------
+struct TtsSentGen { size_t a = 0, b = 0; };              // this sentence's span in
+                                                         // the generated PCM stream
+struct TtsBuf { WAVEHDR h{}; unsigned char* d = nullptr; bool prepared = false; };
+
+static struct TtsState {
+    std::mutex mx;
+    int cmd = 0;                                   // 1 play, 2 stop, 3 resume
+    std::string playText, playLang;                // the pending play's payload
+    bool thUp = false;                             // the worker exists
+
+    std::atomic<bool> stopReq{false};
+
+    // session memory (guard: mx)
+    bool started = false;                          // any session ever began (the
+                                                   // F-resume gate's memory)
+    std::vector<std::string> sents;                // the session's sentences
+    std::vector<TtsSentGen> gen;                   // per-sentence generated span
+    int resumeIdx = -1;                            // sentence to resume from;
+                                                   // -1 = nothing (finished or none)
+    std::string lang;                              // the session's own language
+
+    // engine roads (the worker thread's own ground, no lock held)
+    std::wstring exe, model;
+    unsigned rate = 22050;
+    HANDLE proc = nullptr, inWr = nullptr, outRd = nullptr;
+    HWAVEOUT hwo = nullptr;
+    TtsBuf buf[12];
+    int nbuf = 12, curBuf = 0;
+    TtsBuf* fill = nullptr;                        // the buffer being filled
+    std::atomic<long long> playedBytes{0};         // waveOut's played position
+    std::atomic<long long> generated{0};           // bytes emitted so far
+} g_tts;
+
+static const wchar_t* TtsVoiceBase(int v) {        // the user's chosen voices:
+    switch (v) {                                   // clartts reads Arabic, siwis
+    case 0: return L"ar_JO-clartts-medium";        // French, norman English -
+    case 1: return L"fr_FR-siwis-medium";          // everything else wears the
+    default: return L"en_US-norman-medium";        // English voice
+    }
+}
+static int TtsVoiceForLang(const std::string& lang) {
+    std::wstring l = WxW(lang);
+    for (wchar_t& c : l) c = (wchar_t)towlower(c);
+    if (l.find(L"arab") != std::wstring::npos) return 0;
+    if (l.find(L"fran") != std::wstring::npos || l.find(L"french") != std::wstring::npos) return 1;
+    return 2;
+}
+
+static std::wstring TtsDownloadsDir() {            // where the user's own voice
+    PWSTR p = nullptr;                             // files landed first
+    std::wstring r;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &p))) {
+        r = std::wstring(p) + L"\\Downloads\\voices";
+        CoTaskMemFree(p);
+    }
+    return r;
+}
+static bool TtsFetch(const std::wstring& url, std::vector<unsigned char>& out) {
+    std::wstring err;
+    if (!WxHttpGet(url, L"Docsy2/1.0 (+https://github.com/etb190/docsy2)", out, err)) {
+        WxLogf(L"tts: download failed %s - %s", url.c_str(), err.c_str());
+        return false;
+    }
+    return true;
+}
+static bool TtsWriteEntry(const std::wstring& dest, const std::string& name,
+                          const std::vector<unsigned char>& data) {
+    if (name.empty() || name.back() == '/') return true;   // a folder seat only
+    std::wstring w = dest + L"\\" + WxW(name);
+    for (wchar_t& c : w) if (c == L'/') c = L'\\';
+    std::wstring dir = w.substr(0, w.find_last_of(L'\\'));
+    WxMkdirs(dir);
+    return WxWriteFile(w, data.data(), data.size());
+}
+// the piper release zip: every entry lands under Voices keeping the zip's own
+// piper\ layout, so the exe keeps its espeak-ng-data and its dlls beside it
+static bool TtsUnzipEngine(const std::vector<unsigned char>& z, const std::wstring& dest) {
+    std::vector<ZipEnt> ents;
+    if (!ZipList(z.data(), z.size(), ents)) {
+        WxLogf(L"tts: the engine zip would not open");
+        return false;
+    }
+    for (const ZipEnt& e : ents) {
+        if (e.name.empty() || e.name.back() == '/') continue;
+        std::vector<unsigned char> d;
+        if (!ZipRead(z.data(), z.size(), e, d)) {
+            WxLogf(L"tts: engine entry %S would not extract", e.name.c_str());
+            return false;
+        }
+        TtsWriteEntry(dest, e.name, d);
+    }
+    return true;
+}
+static bool TtsFileExists(const std::wstring& p) {
+    return p.size() && GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+// the engine: wherever the user already put it, else one download and one
+// unzip into Voices\piper - and the machine keeps it from then on
+static bool TtsEnsureEngine() {
+    std::wstring home = WxAppDataDir(L"Voices"), dl = TtsDownloadsDir();
+    const wchar_t* cand[] = { L"\\piper\\piper.exe", L"\\piper.exe" };
+    for (const std::wstring& root : { home, dl })
+        for (const wchar_t* c : cand)
+            if (TtsFileExists(root + c)) { g_tts.exe = root + c; return true; }
+    WxLogf(L"tts: no piper engine on the machine - fetching the release zip");
+    std::vector<unsigned char> z;
+    if (!TtsFetch(L"https://github.com/rhasspy/piper/releases/latest/download/"
+                  L"piper_windows_amd64.zip", z) || z.size() < 64) return false;
+    if (!TtsUnzipEngine(z, home)) return false;
+    g_tts.exe = home + L"\\piper\\piper.exe";
+    return TtsFileExists(g_tts.exe);
+}
+// one voice file, by the summary's language: the user's Downloads\voices is
+// scanned first (and its match copied home - "move them to an appropriate
+// folder"), the cache in Voices answers after, Hugging Face fills any gap
+static bool TtsEnsureVoice(int v) {
+    std::wstring home = WxAppDataDir(L"Voices"), dl = TtsDownloadsDir();
+    const wchar_t* base = TtsVoiceBase(v);
+    std::wstring model = home + L"\\" + base + L".onnx";
+    if (TtsFileExists(model)) { g_tts.model = model; return true; }
+    WxMkdirs(home);
+    for (const std::wstring& root : { dl, home }) {
+        if (root.empty()) continue;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW((root + L"\\*.onnx").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            std::wstring f = fd.cFileName;
+            for (wchar_t& c : f) c = (wchar_t)towlower(c);
+            std::wstring bl = base;                        // the exact name, lowercased:
+            for (wchar_t& c : bl) c = (wchar_t)towlower(c);
+            bool hit = f.find(bl) != std::wstring::npos;
+            if (!hit) {                                // any voice the folder holds:
+                const wchar_t* keys[] = { L"ar_jo", L"clartt", L"fr_fr", L"siwis",
+                                          L"en_us", L"norman" };
+                int want = (v == 0) ? 0 : (v == 1) ? 2 : 4;
+                for (int k = 0; k < 6 && !hit; k++)
+                    if (f.find(keys[k]) != std::wstring::npos)
+                        hit = (k == want || k == want + 1);
+            }
+            if (!hit) continue;
+            std::wstring src = root + L"\\" + fd.cFileName;
+            std::wstring srcJson = src.substr(0, src.size() - 5) + L".onnx.json";
+            CopyFileW(src.c_str(), model.c_str(), FALSE);
+            if (TtsFileExists(srcJson))
+                CopyFileW(srcJson.c_str(),
+                          (home + L"\\" + base + L".onnx.json").c_str(), FALSE);
+            if (TtsFileExists(model)) {
+                WxLogf(L"tts: voice copied home from %s", src.c_str());
+                g_tts.model = model;
+                return true;
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    // nothing on the machine: the voice files come down once and stay
+    const wchar_t* sub = (v == 0) ? L"ar/ar_JO/clartts/medium/ar_JO-clartts-medium"
+                       : (v == 1) ? L"fr/fr_FR/siwis/medium/fr_FR-siwis-medium"
+                                  : L"en/en_US/norman/medium/en_US-norman-medium";
+    std::wstring u = L"https://huggingface.co/rhasspy/piper-voices/resolve/main/";
+    u += sub;
+    WxLogf(L"tts: fetching voice %s", base);
+    std::vector<unsigned char> b;
+    if (!TtsFetch(u + L".onnx", b) || b.size() < 4096) return false;
+    WxWriteFile(model, b.data(), b.size());
+    b.clear();
+    if (TtsFetch(u + L".onnx.json", b) && b.size() > 16)
+        WxWriteFile(home + L"\\" + base + L".onnx.json", b.data(), b.size());
+    if (!TtsFileExists(model)) return false;
+    g_tts.model = model;
+    return true;
+}
+static unsigned TtsRateOf(const std::wstring& model) {   // the voice's own rate
+    unsigned r = 22050;                                  // (medium = 22050; the
+    std::string raw;                                     // json is the ground truth)
+    if (WxReadFile(model + L".json", raw)) {
+        size_t p = raw.find("\"sample_rate\"");
+        if (p != std::string::npos) r = (unsigned)atoi(raw.c_str() + p + 13);
+        if (r < 8000 || r > 96000) r = 22050;
+    }
+    return r;
+}
+
+// ---- the summary's sentences --------------------------------------------
+// Sentence-per-line is the whole resume story: each line the worker writes is
+// one utterance, each utterance's audio span is remembered in the generated
+// stream, and the played position's span names the sentence F comes back to.
+static void TtsSplitSentences(const std::string& text, std::vector<std::string>& out) {
+    size_t n = text.size();
+    size_t a = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)text[i];
+        bool cut = false;
+        if (c == '\n') cut = true;
+        else if (c == '.' || c == '!' || c == '?') {
+            size_t k = i + 1;
+            while (k < n && (text[k] == '"' || text[k] == '\'' || text[k] == ')'
+                             || text[k] == '\r')) k++;
+            cut = (k >= n || (unsigned char)text[k] <= ' ');   // "3.14" holds
+        } else if (c == 0xe2 && i + 2 < n &&                   // U+2026, the …
+                   (unsigned char)text[i + 1] == 0x80 &&       // ellipsis in utf-8
+                   (unsigned char)text[i + 2] == 0xa6) {
+            i += 2; cut = true;
+        }
+        if (!cut) continue;
+        size_t e = i + 1;
+        while (a < e && (unsigned char)text[a] <= ' ') a++;
+        std::string s = text.substr(a, e - a);
+        while (!s.empty() && (unsigned char)s.back() <= ' ') s.pop_back();
+        if (!s.empty()) out.push_back(s);
+        a = i + 1;
+    }
+    if (a < n) {
+        while (a < n && (unsigned char)text[a] <= ' ') a++;
+        std::string s = text.substr(a);
+        while (!s.empty() && (unsigned char)s.back() <= ' ') s.pop_back();
+        if (!s.empty()) out.push_back(s);
+    }
+}
+
+// ---- the audio queue ------------------------------------------------------
+static void TtsQueuePush(const unsigned char* p, size_t n) {
+    while (n) {
+        if (!g_tts.fill) {                              // a free buffer, or the
+            TtsBuf* got = nullptr;                      // device itself paces us
+            for (int k = 0; k < g_tts.nbuf && !got; k++) {
+                TtsBuf& b = g_tts.buf[(g_tts.curBuf + k) % g_tts.nbuf];
+                if (b.h.dwFlags & WHDR_INQUEUE) continue;
+                if (b.prepared && (b.h.dwFlags & WHDR_DONE)) {
+                    waveOutUnprepareHeader(g_tts.hwo, &b.h, sizeof b.h);
+                    b.prepared = false;
+                }
+                if (!(b.h.dwFlags & WHDR_INQUEUE) && !b.prepared) {
+                    ZeroMemory(&b.h, sizeof b.h);
+                    b.h.lpData = (LPSTR)b.d;
+                    b.h.dwBufferLength = 0;
+                    waveOutPrepareHeader(g_tts.hwo, &b.h, sizeof b.h);
+                    b.prepared = true;
+                    g_tts.curBuf = (int)((&b - g_tts.buf) + 1) % g_tts.nbuf;
+                    got = &b;
+                }
+            }
+            if (!got) {                                 // every buffer is on the
+                Sleep(20);                              // air: the playback rate
+                if (g_tts.stopReq) return;              // is the pacing valve
+                continue;
+            }
+            g_tts.fill = got;
+        }
+        size_t room = (size_t)TTS_BUFSZ - g_tts.fill->h.dwBufferLength;
+        size_t c = min(room, n);
+        if (!c) {                                       // this one is full:
+            waveOutWrite(g_tts.hwo, &g_tts.fill->h, sizeof g_tts.fill->h);
+            g_tts.fill = nullptr;
+            continue;
+        }
+        memcpy(g_tts.fill->d + g_tts.fill->h.dwBufferLength, p, c);
+        g_tts.fill->h.dwBufferLength += (DWORD)c;
+        p += c; n -= c;
+        if (g_tts.fill->h.dwBufferLength >= (DWORD)TTS_BUFSZ) {
+            waveOutWrite(g_tts.hwo, &g_tts.fill->h, sizeof g_tts.fill->h);
+            g_tts.fill = nullptr;
+        }
+    }
+}
+static void TtsQueueFlush() {                           // the partial buffer goes
+    if (g_tts.fill && g_tts.fill->h.dwBufferLength) {   // to the air as it stands
+        waveOutWrite(g_tts.hwo, &g_tts.fill->h, sizeof g_tts.fill->h);
+    } else if (g_tts.fill) {
+        waveOutUnprepareHeader(g_tts.hwo, &g_tts.fill->h, sizeof g_tts.fill->h);
+        g_tts.fill->prepared = false;
+    }
+    g_tts.fill = nullptr;
+}
+static void TtsPollPlayed() {
+    if (!g_tts.hwo) return;
+    MMTIME mm{};
+    mm.wType = TIME_SAMPLES;
+    if (waveOutGetPosition(g_tts.hwo, &mm, sizeof mm) == MMSYSERR_NOERROR
+        && mm.wType == TIME_SAMPLES)
+        g_tts.playedBytes = (long long)mm.u.sample * 2;
+}
+static void TtsAudioDown() {                            // the session's whole
+    if (g_tts.fill) TtsQueueFlush();                    // audio road, torn down
+    if (g_tts.hwo) {
+        waveOutReset(g_tts.hwo);
+        for (int k = 0; k < g_tts.nbuf; k++) {
+            if (g_tts.buf[k].prepared)
+                waveOutUnprepareHeader(g_tts.hwo, &g_tts.buf[k].h, sizeof g_tts.buf[k].h);
+            g_tts.buf[k].prepared = false;
+            if (g_tts.buf[k].d) { free(g_tts.buf[k].d); g_tts.buf[k].d = nullptr; }
+        }
+        waveOutClose(g_tts.hwo);
+        g_tts.hwo = nullptr;
+    }
+    g_tts.fill = nullptr;
+}
+static void TtsProcDown() {
+    if (g_tts.proc) {
+        TerminateProcess(g_tts.proc, 0);
+        WaitForSingleObject(g_tts.proc, 2000);
+        CloseHandle(g_tts.proc); g_tts.proc = nullptr;
+    }
+    if (g_tts.inWr) { CloseHandle(g_tts.inWr); g_tts.inWr = nullptr; }
+    if (g_tts.outRd) { CloseHandle(g_tts.outRd); g_tts.outRd = nullptr; }
+}
+
+// one session: from the first sentence still unheard to the last, or until
+// stopReq. Everything here lives on the worker thread.
+static void TtsSession(const std::vector<std::string>& sents, int startIdx) {
+    g_tts.stopReq = false;
+    g_tts.generated = 0;
+    g_tts.playedBytes = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        g_tts.gen.assign(sents.size(), TtsSentGen{});
+        g_tts.resumeIdx = -1;
+        g_tts.started = true;
+    }
+    TtsPostState(true);
+
+    // the engine and the voice: the machine's own, or the one-time fetch
+    bool ok = TtsEnsureEngine();
+    if (ok) ok = TtsEnsureVoice(TtsVoiceForLang(g_tts.lang));
+    if (ok) g_tts.rate = TtsRateOf(g_tts.model);
+    if (g_tts.stopReq) ok = false;
+    if (!ok) {
+        TtsPostToast("The Piper voice engine could not be prepared - check the "
+                     "connection and press Play again. (The files download once "
+                     "and stay in Docsy2\\Voices.)");
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        g_tts.resumeIdx = startIdx;
+        TtsPostState(false);
+        g_ttsPlaying = false;
+        g_tts.stopReq = false;
+        return;
+    }
+
+    // the audio device: one open per session, the voice's own rate
+    WAVEFORMATEX wf{};
+    wf.wFormatTag = WAVE_FORMAT_PCM;
+    wf.nChannels = 1;
+    wf.nSamplesPerSec = g_tts.rate;
+    wf.wBitsPerSample = 16;
+    wf.nBlockAlign = 2;
+    wf.nAvgBytesPerSec = g_tts.rate * 2;
+    if (waveOutOpen(&g_tts.hwo, WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+        TtsPostToast("The audio device would not open - nothing else is holding it?");
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        g_tts.resumeIdx = startIdx;
+        TtsPostState(false);
+        g_ttsPlaying = false;
+        g_tts.stopReq = false;
+        return;
+    }
+    for (int k = 0; k < g_tts.nbuf; k++) {
+        g_tts.buf[k].d = (unsigned char*)malloc(TTS_BUFSZ);
+        g_tts.buf[k].prepared = false;
+    }
+
+    // the engine process: text rides stdin, raw PCM rides stdout
+    SECURITY_ATTRIBUTES sa{ sizeof sa, nullptr, TRUE };
+    HANDLE outWr = nullptr, inRd = nullptr;
+    if (!CreatePipe(&g_tts.outRd, &outWr, &sa, 0) ||
+        !CreatePipe(&inRd, &g_tts.inWr, &sa, 0)) {
+        TtsPostToast("The voice engine's pipes would not open.");
+        TtsAudioDown();
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        g_tts.resumeIdx = startIdx;
+        TtsPostState(false);
+        g_ttsPlaying = false;
+        g_tts.stopReq = false;
+        return;
+    }
+    SetHandleInformation(g_tts.outRd, HANDLE_FLAG_INHERIT, 0);   // our ends stay ours
+    SetHandleInformation(g_tts.inWr, HANDLE_FLAG_INHERIT, 0);
+    // stderr gets its own file, never the audio pipe: the runtime's warnings
+    // would land in the PCM stream as noise the ear hears
+    HANDLE errF = CreateFileW((WxAppDataDir(L"Voices") + L"\\piper-stderr.log").c_str(),
+                              FILE_APPEND_DATA, FILE_SHARE_READ, &sa, OPEN_ALWAYS, 0, nullptr);
+    if (errF == INVALID_HANDLE_VALUE)
+        errF = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa,
+                           OPEN_EXISTING, 0, nullptr);
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = inRd; si.hStdOutput = outWr; si.hStdError = errF;
+    std::wstring cl = L"\"" + g_tts.exe + L"\" --model \"" + g_tts.model +
+                      L"\" --output-raw";
+    std::vector<wchar_t> clm(cl.begin(), cl.end());
+    clm.push_back(0);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, clm.data(), nullptr, nullptr, TRUE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        TtsPostToast("The Piper engine would not start (is the antivirus holding it?).");
+        CloseHandle(outWr); CloseHandle(inRd);
+        if (errF != INVALID_HANDLE_VALUE) CloseHandle(errF);
+        g_tts.inWr = nullptr; g_tts.outRd = nullptr;
+        TtsProcDown(); TtsAudioDown();
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        g_tts.resumeIdx = startIdx;
+        TtsPostState(false);
+        g_ttsPlaying = false;
+        g_tts.stopReq = false;
+        return;
+    }
+    CloseHandle(outWr); CloseHandle(inRd);
+    if (errF != INVALID_HANDLE_VALUE) CloseHandle(errF);
+    g_tts.proc = pi.hProcess;                          // the thread handle rides
+    CloseHandle(pi.hThread);                           // with the process object
+
+    // the pump: sentence by sentence, the stream's own pace pacing the queue.
+    // A sentence is done when the pipe has gone quiet after speaking - piper
+    // then sits blocked on its stdin, so the quiet IS the sentence's end.
+    int sentIdx = startIdx;
+    const DWORD idle = 150;
+    bool died = false;
+    for (; sentIdx < (int)sents.size(); sentIdx++) {
+        if (g_tts.stopReq) break;
+        size_t genA = (size_t)g_tts.generated;
+        std::string line = sents[sentIdx] + "\n";
+        DWORD wrote = 0;
+        if (!WriteFile(g_tts.inWr, line.data(), (DWORD)line.size(), &wrote, nullptr)
+            || wrote != (DWORD)line.size()) {          // the engine died under us
+            died = true;
+            {
+                std::lock_guard<std::mutex> lk(g_tts.mx);
+                g_tts.gen[sentIdx].a = genA;
+                g_tts.gen[sentIdx].b = (size_t)g_tts.generated;
+                if (g_tts.resumeIdx < 0) g_tts.resumeIdx = sentIdx;
+            }
+            break;
+        }
+        long long since = 0;
+        unsigned long long lastData = GetTickCount64();
+        for (;;) {                                      // this sentence's audio,
+            if (g_tts.stopReq) break;                   // until the pipe goes quiet
+            DWORD avail = 0;
+            if (PeekNamedPipe(g_tts.outRd, nullptr, 0, nullptr, &avail, nullptr) && avail) {
+                unsigned char chunk[16384];
+                DWORD got = 0;
+                if (ReadFile(g_tts.outRd, chunk, min(avail, (DWORD)sizeof chunk),
+                             &got, nullptr) && got) {
+                    TtsQueuePush(chunk, got);
+                    g_tts.generated += got;
+                    since += got;
+                    lastData = GetTickCount64();
+                }
+            } else {
+                TtsPollPlayed();
+                if (g_tts.proc) {                       // an early exit is a death:
+                    DWORD code = 0;                     // a live piper stays blocked
+                    if (GetExitCodeProcess(g_tts.proc, &code)           // on stdin
+                        && code != STILL_ACTIVE) {
+                        DWORD avail2 = 0;
+                        if (!PeekNamedPipe(g_tts.outRd, nullptr, 0, nullptr,
+                                           &avail2, nullptr) || !avail2) {
+                            died = true;
+                            break;
+                        }
+                    }
+                }
+                if (since > 0 && GetTickCount64() - lastData > idle) break;
+                Sleep(15);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_tts.mx);
+            g_tts.gen[sentIdx].a = genA;
+            g_tts.gen[sentIdx].b = (size_t)g_tts.generated;
+            if (died && g_tts.resumeIdx < 0)
+                g_tts.resumeIdx = sentIdx;              // the sentence it died inside
+        }
+        if (g_tts.stopReq || died) break;
+    }
+    TtsQueueFlush();
+
+    // why the pump stopped: a stop keeps its resume point (the first sentence
+    // whose audio the played position has not walked past), a natural finish
+    // keeps none, a dead engine keeps the sentence it died inside
+    if (g_tts.stopReq) {
+        TtsPollPlayed();
+        long long pb = g_tts.playedBytes;
+        int resume = -1;
+        {
+            std::lock_guard<std::mutex> lk(g_tts.mx);
+            for (int j = startIdx; j < (int)sents.size(); j++) {
+                if (j >= (int)g_tts.gen.size() || g_tts.gen[j].b > (size_t)pb) {
+                    resume = j;                         // unheard: it is the point
+                    break;
+                }
+            }
+            g_tts.resumeIdx = (resume >= 0 && resume < (int)sents.size()) ? resume : -1;
+            if (g_tts.resumeIdx < 0) g_tts.started = false;   // the tail was the end
+        }
+    } else if (!died) {
+        // natural finish: let the last buffers play out, then the session is
+        // over - F has nothing to come back to
+        for (int k = 0; k < 400; k++) {
+            bool anyIn = false;
+            for (int b = 0; b < g_tts.nbuf; b++)
+                if (g_tts.buf[b].h.dwFlags & WHDR_INQUEUE) anyIn = true;
+            if (!anyIn) break;
+            TtsPollPlayed();
+            if (g_tts.stopReq) break;
+            Sleep(30);
+        }
+        std::lock_guard<std::mutex> lk(g_tts.mx);
+        g_tts.resumeIdx = -1;
+        g_tts.started = false;
+    } else {
+        // a dead engine: the voice's files may be incomplete - say so, the
+        // machine keeps the resume point and the next F retries the sentence
+        TtsPostToast("The voice engine stopped early - its files in "
+                     "Docsy2\\Voices may be incomplete.");
+    }
+
+    TtsProcDown();
+    TtsAudioDown();
+    TtsPostState(false);
+    g_ttsPlaying = false;
+    g_tts.stopReq = false;                             // the stop has landed: the
+                                                       // next F is a fresh resume
+}
+
+// the worker: one thread for the app's lifetime, commands off the flag, the
+// UI never blocking behind a download or a kill
+static void TtsWorker() {
+    for (;;) {
+        int cmd = 0;
+        std::string text, lang;
+        {
+            std::lock_guard<std::mutex> lk(g_tts.mx);
+            cmd = g_tts.cmd;
+            if (cmd == 1) {
+                text = g_tts.playText; lang = g_tts.playLang;
+                g_tts.playText.clear(); g_tts.playLang.clear();
+            }
+            g_tts.cmd = 0;
+        }
+        if (cmd == 1) {                                 // play: a brand-new session
+            std::vector<std::string> sents;
+            TtsSplitSentences(text, sents);
+            if (sents.empty()) {
+                TtsPostToast("There is no text to read - generate a summary first.");
+            } else {
+                {
+                    std::lock_guard<std::mutex> lk(g_tts.mx);
+                    g_tts.sents = sents;
+                    g_tts.lang = lang;
+                }
+                g_ttsPlaying = true;
+                TtsSession(sents, 0);
+            }
+        } else if (cmd == 2) {                          // stop: F's silence - and
+            if (g_ttsPlaying) g_tts.stopReq = true;     // only a live session takes
+                                                        // it (a stale flag here would
+                                                        // eat every later resume)
+        } else if (cmd == 3) {                          // resume: F's comeback
+            bool landing = false;
+            {
+                std::lock_guard<std::mutex> lk(g_tts.mx);
+                landing = g_tts.stopReq;                // a stop is still winding
+            }                                           // down: this F waits for
+            if (!landing && !g_ttsPlaying) {            // the next one
+                std::vector<std::string> sents;
+                int from = -1;
+                bool ever = false;
+                {
+                    std::lock_guard<std::mutex> lk(g_tts.mx);
+                    sents = g_tts.sents;
+                    from = g_tts.resumeIdx;
+                    ever = g_tts.started;
+                }
+                if (!ever || sents.empty()) {
+                    TtsPostToast("You have no point to resume from because you "
+                                 "didn't start it - click a word in the summary "
+                                 "and press Play.");
+                } else if (from < 0 || from >= (int)sents.size()) {
+                    TtsPostToast("Nothing to play - the reading already finished "
+                                 "to the end.");
+                } else {
+                    g_ttsPlaying = true;
+                    TtsSession(sents, from);
+                }
+            }
+        }
+        Sleep(40);
+    }
+}
+static void TtsEnsureWorker() {
+    std::lock_guard<std::mutex> lk(g_tts.mx);
+    if (!g_tts.thUp) {
+        g_tts.thUp = true;
+        std::thread([]() { TtsWorker(); }).detach();
+    }
+}
+
+// ---- the UI thread's own three roads --------------------------------------
+static void SumTtsPlay(const std::string& text, const std::string& lang) {
+    TtsEnsureWorker();
+    std::lock_guard<std::mutex> lk(g_tts.mx);
+    g_tts.cmd = 1;
+    g_tts.playText = text;
+    g_tts.playLang = lang;
+}
+static void SumTtsStop() {
+    TtsEnsureWorker();
+    std::lock_guard<std::mutex> lk(g_tts.mx);
+    g_tts.cmd = 2;
+}
+static void SumTtsResume() {
+    TtsEnsureWorker();
+    std::lock_guard<std::mutex> lk(g_tts.mx);
+    g_tts.cmd = 3;
+}
+static bool SumTtsPlaying() { return g_ttsPlaying; }

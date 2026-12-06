@@ -2149,9 +2149,21 @@ static void SumSendInitSeat(int seat) {
         }
         g_sumInitDoc[SUM_WEB] = g_sumWebDocId;
     }
+    if (seat == SUM_WEB)
+        j += ",\"discord\":" + std::string(AiGetSetting("summary.discord.enabled", "0") == "1" ? "true" : "false");
+    j += ",\"ttsPlaying\":" + std::string(SumTtsPlaying() ? "true" : "false");
     j += ",\"model\":" + WxJsonStr(g_aiCfg.model);
     j += "}";
     SumPostSeat(seat, j);
+    // the Discord toggle's wish rides every init: a popup opened with the
+    // toggle standing ON displays the presence, standing OFF stops it -
+    // the engine's own start and shutdown are both idempotent
+    if (AiGetSetting("summary.discord.enabled", "0") == "1") {
+        DiscordPresenceStart();
+        DiscordPresenceNotify();
+    } else {
+        DiscordPresenceShutdown();
+    }
 }
 static void SumEnsureSeat(int seat) {
     if (seat < 0 || seat >= SUM_SEATS || g_sumCtr[seat] || g_sumBuilding[seat]) return;
@@ -3090,6 +3102,18 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
             ClientToScreen(g.main, &o);
             g_sumDragOff[seat] = { pt.x - o.x, pt.y - o.y };   // the gesture's client start
         }
+    } else if (t == "tts-play") {
+        // the word popup's green Play: the page ships the text from the clicked
+        // word or selection to the digest's end, in the summary's own language -
+        // the language picks the voice, and a second Play replaces the first
+        const crxk::J* tx = m.get("text"), * lg = m.get("lang");
+        std::string text = tx && tx->t == 's' ? tx->s : "";
+        std::string lang = lg && lg->t == 's' ? lg->s : "";
+        SumTtsPlay(text, lang);
+    } else if (t == "tts-stop") {                  // F's silence: the resume point
+        SumTtsStop();                              // stays behind with the sentence
+    } else if (t == "tts-resume") {                // F's comeback - or the toast
+        SumTtsResume();                            // that says there is nothing
     } else if (t == "word-action") {
         // the word plate's Define and Explain (Avalanche's popup actions): a
         // small buffered pass on the seat's own thread, the answer riding back
@@ -3206,6 +3230,12 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
             if (k->s == "summary.range") {
                 int r = atoi(v->s.c_str());
                 if (r > 0) g_sumRange = r;
+            }
+            if (k->s == "summary.discord.enabled") {   // the toggle's law, spoken:
+                if (v->s == "1") {                     // ON means DISPLAY - the
+                    DiscordPresenceStart();            // presence opens; OFF means
+                    DiscordPresenceNotify();           // STOP - it clears and the
+                } else DiscordPresenceShutdown();      // pipe closes
             }
         }
     } else if (t == "save-digest") {

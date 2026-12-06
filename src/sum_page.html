@@ -206,6 +206,11 @@ body.ctrlhover #digest{cursor:pointer;}
 #wordPop .wpBtn{flex:1; background:var(--rowhover); color:var(--text); border:1px solid var(--line);
   border-radius:5px; padding:5px 10px; font-size:11.5px; cursor:pointer; font-family:inherit;}
 #wordPop .wpBtn:hover{background:#505050; border-color:#606060;}
+#wordPop .wpPlay{width:100%; margin-top:6px; display:flex; align-items:center; justify-content:center; gap:7px;
+  background:#1e8e3e; color:#fff; border:1px solid #2aa14a; border-radius:8px;
+  padding:7px 10px; font-size:12.5px; font-weight:600; cursor:pointer; letter-spacing:.2px;}
+#wordPop .wpPlay:hover{background:#23a047; border-color:#31b754;}
+#wordPop .wpPlay svg{flex:0 0 auto;}
 #wordAns{display:none; background:var(--pane); border:1px solid var(--line); border-radius:5px;
   padding:7px 9px; font-size:12px; line-height:1.45; color:var(--text);
   white-space:pre-wrap; word-break:break-word; max-height:220px; overflow-y:auto;
@@ -428,6 +433,10 @@ html,body{margin:0; background-color:#141414 !important;}
           <button class="wpBtn" id="wpExplain">Explain</button>
           <button class="wpBtn" id="wpSearch">Search</button>
         </div>
+        <button class="wpPlay" id="wpPlay" title="Read aloud from here">
+          <svg width="11" height="12" viewBox="0 0 11 12"><path d="M1.2 1.1 L10.2 6 L1.2 10.9 Z" fill="#fff"/></svg>
+          <span>Play</span>
+        </button>
         <div id="wordAns"></div>
       </div>
       <div id="emptyState">
@@ -532,6 +541,8 @@ var S = {
   bufferEnabled: true,
   recapEnabled: false,
   discordEnabled: false,
+  ttsPlaying: false,   // the reader voice's state, as the host last told it -
+                       // F stops and F resumes ride this flag
   genStartTime: 0,
   model: "",
   book: null,        // {s,e,w,range} - the gold bookmark: one per summary
@@ -1108,6 +1119,19 @@ window.addEventListener("keyup", function(e){
   if(e.key==="Control") document.body.classList.remove("ctrlhover");
 });
 window.addEventListener("blur", function(){ document.body.classList.remove("ctrlhover"); });
+/* ---- The reader voice: F stops, F resumes ----
+   One key for the whole read: while the voice is on the air F takes it down
+   (the resume point stays behind - the sentence being spoken), and a stopped
+   read comes back to that sentence on the next F. An F with nothing behind it
+   - no text, or no started read - answers in the card's own toast. */
+window.addEventListener("keydown", function(e){
+  if((e.key==="f"||e.key==="F") && !e.ctrlKey && !e.altKey && !e.metaKey){
+    var t=e.target;
+    if(t && t.tagName && (t.tagName==="INPUT"||t.tagName==="SELECT"||t.tagName==="TEXTAREA")) return;
+    if(S.ttsPlaying) post({type:"tts-stop"});
+    else post({type:"tts-resume"});
+  }
+});
 /* A mousedown outside the popup folds it - the popup only: the pin and its
    green survive every fold now, and the ONLY mouse gesture that takes them
    down is a plain left click on the card's own content. Controls, the close
@@ -1159,6 +1183,29 @@ $("wpSearch").addEventListener("click", function(){
   var q=S.pin.word; if(q.length>300) q=q.slice(0,300);   // a whole selection is a
                                                          // query, but a bounded one
   post({type:"word-search", word:q});
+  closeWordPop();
+});
+/* ---- The green Play: read aloud from the pinned word or selection ----
+   The read starts at the pin and runs to the digest's end: the pin's live
+   range walks out to the digest's last node and its toString IS the text -
+   the rendered words, already free of markdown, exactly what the eyes see.
+   The summary's own language rides along: Arabic reads with the Arabic voice,
+   French with the French one, everything else with the English one. */
+function ttsTextFromPin(){
+  if(!S.pin || !S.pin.range) return "";
+  try{
+    var d=$("digest"), r=document.createRange();
+    r.setStart(S.pin.range.startContainer, S.pin.range.startOffset);
+    r.setEnd(d, d.childNodes.length);
+    return r.toString();
+  }catch(err){ return ""; }
+}
+$("wpPlay").addEventListener("click", function(){
+  if(!S.pin) return;
+  var txt=ttsTextFromPin();
+  if(!txt || !txt.trim()){ toast("Nothing to play - there is no text after this point."); return; }
+  var c=curSel();
+  post({type:"tts-play", text:txt, lang:c.lang});
   closeWordPop();
 });
 /* ---- Edge and corner resize ----
@@ -1213,26 +1260,28 @@ function updateWordHighlight(e){
     }
   }
   if(!range || !range.startContainer || range.startContainer.nodeType!==Node.TEXT_NODE){
-    hideWordPlate(); return;
+    hideWordPlate(); S.lastHover=null; return;      // no word under the pointer:
+                                                    // the click-to-pin's ammunition
+                                                    // dies with the hover
   }
   var textNode=range.startContainer;
   var offset=range.startOffset;
   var str=textNode.nodeValue||"";
   if(offset>=str.length) offset=str.length-1;
-  if(offset<0){ hideWordPlate(); return; }
+  if(offset<0){ hideWordPlate(); S.lastHover=null; return; }
 
   function isWordChar(c){
     return c && /\w|[\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF]/.test(c);
   }
   if(!isWordChar(str[offset])){
     if(offset>0 && isWordChar(str[offset-1])) offset--;
-    else { hideWordPlate(); return; }
+    else { hideWordPlate(); S.lastHover=null; return; }
   }
 
   var wStart=offset, wEnd=offset;
   while(wStart>0 && isWordChar(str[wStart-1])) wStart--;
   while(wEnd<str.length && isWordChar(str[wEnd])) wEnd++;
-  if(wStart>=wEnd){ hideWordPlate(); return; }
+  if(wStart>=wEnd){ hideWordPlate(); S.lastHover=null; return; }
 
   var wordRange=document.createRange();
   wordRange.setStart(textNode, wStart);
@@ -1241,7 +1290,7 @@ function updateWordHighlight(e){
   var wrapR=$("digestWrap").getBoundingClientRect();
 
   if(x<r.left-2 || x>r.right+2 || y<r.top-2 || y>r.bottom+2){
-    hideWordPlate(); return;
+    hideWordPlate(); S.lastHover=null; return;
   }
 
   if(!pinned){                               // a standing pin keeps its own
@@ -1272,6 +1321,29 @@ $("digest").addEventListener("click", function(e){
   if(e.ctrlKey && !S.generating && !S.busy){
     var p=S.selHold||S.lastHover;
     if(p) showWordPop(p.r, p.word, p.ctx, p.rng);
+    return;
+  }
+  // a plain click is the reader's own pin now: the word under the click (or
+  // the selection it just collapsed) opens the popup, green Play and all -
+  // the read-aloud law. A drag-selection's own popup already stands (mouseup
+  // below), and an armed bookmark click plants, not pins.
+  if(!e.ctrlKey && e.button===0 && !S.generating && !S.busy && !S.bmArmed
+     && $("digest").contains(e.target)){
+    var sel=window.getSelection();
+    if(sel && !sel.isCollapsed && $("digest").contains(sel.anchorNode)) return;
+    var p=S.selHold||S.lastHover;
+    if(p && p.rng) showWordPop(p.r, p.word, p.ctx, p.rng);
+  }
+});
+$("digest").addEventListener("mouseup", function(e){
+  // a drag-selection answers on its own release: the popup stands where the
+  // selection is before any second gesture is asked for
+  if(S.generating||S.busy||S.bmArmed||e.button!==0) return;
+  var sel=window.getSelection();
+  if(sel && !sel.isCollapsed && sel.rangeCount && $("digest").contains(sel.anchorNode)){
+    var p=selPayload(sel);
+    if(p && !(pop.style.display==="flex" && S.pin && S.pin.word===p.word))
+      showWordPop(p.r, p.word, p.ctx, p.rng);
   }
 });
 $("digest").addEventListener("mouseleave", hideWordPlate);
@@ -1461,6 +1533,9 @@ function handleHostMessage(m){
     if(m.buffer!==undefined) S.bufferEnabled=!!m.buffer;
     if(m.recap!==undefined) S.recapEnabled=!!m.recap;
     if(m.discord!==undefined) S.discordEnabled=!!m.discord;
+    if(m.ttsPlaying!==undefined) S.ttsPlaying=!!m.ttsPlaying;   // a reopened card
+                                                                // re-learns whether
+                                                                // the voice is on
     $("swPing").classList.toggle("on", S.pingEnabled);
     $("swBuffer").classList.toggle("on", S.bufferEnabled);
     $("swRecap").classList.toggle("on", S.recapEnabled);
@@ -1628,6 +1703,12 @@ function handleHostMessage(m){
     popAns.style.display="block";
     break;
 
+  case "tts-state":      // the reader voice's state, straight from the engine
+    S.ttsPlaying=!!m.playing;
+    break;
+  case "tts-toast":      // nothing to play, no resume point, an engine that
+    if(m.msg) toast(m.msg);   // could not be prepared - the card says it
+    break;
   case "error":
     if(S.gen!==m.gen) return;
     S.generating=false;
@@ -1737,6 +1818,8 @@ function startGen(bypass, startOverride){
   if(startOverride!==undefined) S.start=startOverride;
   var c=curSel();
   S.gen++; S.generating=true; S.full=""; S.shown=0; S.incoming=[];
+  post({type:"tts-stop"});                        // a new run is a new subject: the
+                                                  // reader voice stands down
   S.genStartTime=Date.now();
   $("digest").innerHTML=""; closeWordPop(); dropPin(); dropBook();  // a new run
                  // is a new subject: its plate, popup and gold keeper are
@@ -1770,6 +1853,8 @@ function saveCurrentDigest(){
 $("bStart").onclick=function(){ startGen(false); };
 $("bReset").onclick=function(){
   S.gen++; S.generating=false; S.full=""; S.shown=0; S.incoming=[]; typeStop();
+  post({type:"tts-stop"});                        // the Reset's whole board goes:
+                                                 // the voice goes with it
   $("digest").innerHTML=""; closeWordPop(); dropPin(); dropBook();
   S.pinSeatNet=null; S.bookSeatNet=null;      // Reset is the whole board going:
   post({type:"pin-seat", op:"clear"});        // the pin's and the keeper's seats

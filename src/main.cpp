@@ -23,6 +23,7 @@ void StartWordBridge();
 #include "crx_unpack.inl"
 #include "ai_evt.inl"
 #include "extensions.inl"
+#include "sum_tts.inl"        // Piper TTS: the summary popups' read-aloud voice
 #include "bookmarks.inl"
 #include "browser.inl"
 #include "history.inl"
@@ -608,7 +609,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     SessionRestore(argc > 1 ? argv[1] : nullptr);   // every open document rides back in,
                                                     // through the drop queue's road; a file
                                                     // on the line joins last and leads
-    DiscordPresenceStart();
+    if (AiGetSetting("summary.discord.enabled", "0") == "1")
+        DiscordPresenceStart();             // the Discord toggle's own law at boot:
+                                            // on means the presence DISPLAYS, off
+                                            // means the engine never starts
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     return 0;

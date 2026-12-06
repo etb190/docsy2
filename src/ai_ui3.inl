@@ -879,6 +879,21 @@ static void AiHandleEvent(AiEv* e) {
         }
         break;
     }
+    case AIEV_TTS_STATE: {   // the reader voice's state lands on the UI thread
+                             // - the only ground a webview post can cross - and
+                             // rides to both cards (either may have pressed Play)
+        std::string j = std::string("{\"cmd\":\"tts-state\",\"playing\":")
+                      + (e->flag ? "true" : "false") + "}";
+        SumPostSeat(SUM_DOC, j);
+        SumPostSeat(SUM_WEB, j);
+        break;
+    }
+    case AIEV_TTS_TOAST:     // the voice road's own words for the user: nothing
+                             // to play, no resume point, an engine that could
+                             // not be prepared - the card's toast says it
+        SumPostSeat(SUM_DOC, "{\"cmd\":\"tts-toast\",\"msg\":" + WxJsonStr(e->a) + "}");
+        SumPostSeat(SUM_WEB, "{\"cmd\":\"tts-toast\",\"msg\":" + WxJsonStr(e->a) + "}");
+        break;
     default:
         break;
     }
