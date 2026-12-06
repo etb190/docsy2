@@ -612,11 +612,24 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
         int ow, oh;
         OcrRasterSize(D.pw[0], D.ph[0], ow, oh);
         auto soft = RenderSoft(D, 0, ow, oh);
-        bool got = soft && OcrSoftRecognize(soft, (float)D.pw[0] / ow, (float)D.ph[0] / oh, words);
+        OcrDiag diag;
+        int minG = -1, maxG = -1, gw = 0, gh = 0; long long sumG = -1;
+        bool got = soft && OcrSoftRecognize(soft, (float)D.pw[0] / ow, (float)D.ph[0] / oh, words,
+                                            &diag, &minG, &maxG, &sumG, &gw, &gh);
         if (!got && engine.rfind(L"tesseract", 0) == 0) engine = L"tesseract (no words)";
         std::wstring out = L"ocrtest.txt";
         for (int a = 3; a < argc; a++) if (!wcsncmp(argv[a], L"out=", 4)) out = argv[a] + 4;
-        std::wstring text = engine;
+        // the report's first lines say WHY a read came back empty: the raster the
+        // engine was handed (its gray stats - a blank page reads min=max=255), the
+        // recognizer's own verdict, what the iterator yielded, and the whole-page
+        // text head. CI greps the words below them.
+        char dg[320];
+        _snprintf_s(dg, sizeof(dg), _TRUNCATE,
+                    "diag raster=%dx%d gray=%d..%d mean=%lld rc=%d words=%d textLen=%d",
+                    gw, gh, minG, maxG, sumG < 0 ? -1LL : (long long)(sumG / max(1, gw * gh)),
+                    diag.rc, diag.words, diag.textLen);
+        std::wstring text = engine + L"\n" + TessWide(dg);
+        if (diag.head.size()) text += L"\n" + TessWide(diag.head.c_str());
         for (auto& c2 : words) text += L"\n" + c2.text;
         HANDLE h = CreateFileW(out.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                FILE_ATTRIBUTE_NORMAL, nullptr);

@@ -54,17 +54,26 @@
 
 // ---- KillerPDF's GrayCrop luma: BGRA bytes -> one gray byte (pure) ----
 static void OcrTessGrayFromBgra(const unsigned char* px, int stride, int w, int h,
-                                std::vector<unsigned char>& gray) {
+                                std::vector<unsigned char>& gray,
+                                int* lo = nullptr, int* hi = nullptr, long long* sum = nullptr) {
     gray.assign((size_t)w * (size_t)h, 255);
     if (!px || w <= 0 || h <= 0) return;
+    int mn = 255, mx = 0; long long acc = 0;
     for (int y = 0; y < h; y++) {
         const unsigned char* row = px + (size_t)y * (size_t)stride;
         unsigned char* out = gray.data() + (size_t)y * (size_t)w;
         for (int x = 0; x < w; x++) {
             const unsigned char* p = row + (size_t)x * 4;
-            out[x] = (unsigned char)((p[0] * 114 + p[1] * 587 + p[2] * 299 + 500) / 1000);
+            int g = (p[0] * 114 + p[1] * 587 + p[2] * 299 + 500) / 1000;
+            out[x] = (unsigned char)g;
+            if (g < mn) mn = g;
+            if (g > mx) mx = g;
+            acc += g;
         }
     }
+    if (lo) *lo = mn;
+    if (hi) *hi = mx;
+    if (sum) *sum = acc;
 }
 
 #ifdef _WIN32
@@ -83,6 +92,7 @@ typedef int (*TessFnIterNext)(void*, int);
 typedef void (*TessFnIterDelete)(void*);
 typedef void (*TessFnDeleteText)(char*);
 typedef void (*TessFnClear)(void*);
+typedef char* (*TessFnGetText)(void*);
 
 static std::mutex g_ocrTessM;
 static HMODULE g_tessLept = nullptr;        // leptonica-1.82.0.dll
@@ -105,6 +115,7 @@ static TessFnIterNext f_TessIterNext = nullptr;
 static TessFnIterDelete f_TessIterDelete = nullptr;
 static TessFnDeleteText f_TessDeleteText = nullptr;
 static TessFnClear f_TessClear = nullptr;
+static TessFnGetText f_TessGetText = nullptr;
 
 static std::string TessUtf8(const std::wstring& w) {
     int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
@@ -217,6 +228,7 @@ static bool TessLoad() {
         { "TessResultIteratorDelete", (void**)&f_TessIterDelete },
         { "TessDeleteText", (void**)&f_TessDeleteText },
         { "TessBaseAPIClear", (void**)&f_TessClear },
+        { "TessBaseAPIGetUTF8Text", (void**)&f_TessGetText },
     };
     for (auto& b : binds)
         if (!(*b.out = (void*)GetProcAddress(g_tessMod, b.name))) return false;
@@ -302,14 +314,25 @@ static std::wstring OcrTessEngineName() {
 
 // One grayscale page through Tesseract: word boxes in image pixels scaled by
 // (kx, ky) into page DIPs, one TxtCell per word, reading order as the
-// iterator yields it (TtLines re-groups into visual lines below).
+// iterator yields it (TtLines re-groups into visual lines below). The diag,
+// when asked, records what the engine actually saw and said - the --ocrtest
+// report reads it, so a zero-word read on a real machine says WHY.
+struct OcrDiag {
+    int rc = -99;                // TessBaseAPIRecognize's verdict
+    int words = -1;              // what the iterator yielded
+    int textLen = -1;            // the whole-page UTF8 text's length
+    std::string head;            // its first 240 bytes
+};
 static bool OcrTessRecognizeGray(const unsigned char* gray, int w, int h,
-                                 float kx, float ky, std::vector<TxtCell>& cells) {
+                                 float kx, float ky, std::vector<TxtCell>& cells,
+                                 OcrDiag* diag = nullptr) {
     if (!gray || w <= 0 || h <= 0) return false;
     std::lock_guard<std::mutex> lk(g_ocrTessM);
     if (!TessReadyLocked()) return false;
     f_TessSetImage(g_tessApi, gray, w, h, 1, w);
-    if (f_TessRecognize(g_tessApi, nullptr) != 0) { f_TessClear(g_tessApi); return false; }
+    int rc = f_TessRecognize(g_tessApi, nullptr);
+    if (diag) diag->rc = rc;
+    if (rc != 0) { f_TessClear(g_tessApi); return false; }
     bool got = false;
     if (void* it = f_TessGetIterator(g_tessApi)) {
         do {                                     // apiexample.c's own loop shape:
@@ -334,6 +357,15 @@ static bool OcrTessRecognizeGray(const unsigned char* gray, int w, int h,
             if (t) f_TessDeleteText(t);
         } while (f_TessIterNext(it, OCR_TESS_RIL_WORD));
         f_TessIterDelete(it);
+    }
+    if (diag) {
+        diag->words = (int)cells.size();
+        if (char* all = f_TessGetText(g_tessApi)) {
+            diag->textLen = (int)strlen(all);
+            diag->head = all;
+            if (diag->head.size() > 240) diag->head.resize(240);
+            f_TessDeleteText(all);
+        }
     }
     f_TessClear(g_tessApi);
     return got;
@@ -361,7 +393,9 @@ IMemoryBufferByteAccess : IUnknown {
 };
 }
 static bool OcrSoftRecognize(const winrt::Windows::Graphics::Imaging::SoftwareBitmap& soft,
-                             float kx, float ky, std::vector<TxtCell>& cells) {
+                             float kx, float ky, std::vector<TxtCell>& cells,
+                             OcrDiag* diag = nullptr, int* minG = nullptr, int* maxG = nullptr,
+                             long long* sumG = nullptr, int* gw = nullptr, int* gh = nullptr) {
     try {
         namespace wg = winrt::Windows::Graphics::Imaging;
         wg::SoftwareBitmap bmp = (soft.BitmapPixelFormat() == wg::BitmapPixelFormat::Bgra8)
@@ -373,10 +407,12 @@ static bool OcrSoftRecognize(const winrt::Windows::Graphics::Imaging::SoftwareBi
         winrt::check_hresult(acc->GetBytePointer(&px, &cap));
         int stride = buf.GetPlaneDescription(0).Stride;
         int w = bmp.PixelWidth(), h = bmp.PixelHeight();
+        if (gw) *gw = w;
+        if (gh) *gh = h;
         if (!px || w <= 0 || h <= 0) return false;
         std::vector<unsigned char> gray;
-        OcrTessGrayFromBgra(px, stride, w, h, gray);
-        return OcrTessRecognizeGray(gray.data(), w, h, kx, ky, cells);
+        OcrTessGrayFromBgra(px, stride, w, h, gray, minG, maxG, sumG);
+        return OcrTessRecognizeGray(gray.data(), w, h, kx, ky, cells, diag);
     } catch (...) { return false; }
 }
 #endif // _WIN32

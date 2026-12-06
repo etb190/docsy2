@@ -291,6 +291,14 @@ static int TessResultIteratorNext(void* it, int) { return ++((FakeIter*)it)->idx
 static void TessResultIteratorDelete(void* it) { delete (FakeIter*)it; }
 static void TessDeleteText(char* s) { free(s); }
 static void TessBaseAPIClear(void* h) { auto* a = (FakeApi*)h; a->img = nullptr; }
+static char* TessBaseAPIGetUTF8Text(void* h) {
+    (void)h;
+    std::string all;
+    for (auto& w : g_words) { all += Utf8(w); all += " "; }
+    char* s = (char*)malloc(all.size() + 1);
+    memcpy(s, all.c_str(), all.size() + 1);
+    return s;
+}
 } // extern "C"
 
 inline void* GetProcAddress(HMODULE, const char* name) {
@@ -309,6 +317,7 @@ inline void* GetProcAddress(HMODULE, const char* name) {
     if (n == "TessResultIteratorDelete") return (void*)TessResultIteratorDelete;
     if (n == "TessDeleteText") return (void*)TessDeleteText;
     if (n == "TessBaseAPIClear") return (void*)TessBaseAPIClear;
+    if (n == "TessBaseAPIGetUTF8Text") return (void*)TessBaseAPIGetUTF8Text;
     return nullptr;
 }
 
@@ -404,6 +413,14 @@ int main() {
         Expect(box0 && box2, "boxes scaled by (kx, ky) into page DIPs");
     }
     Expect(g_api && g_api->img == nullptr, "TessBaseAPIClear released the raster copy");
+
+    printf("the diag report\n");
+    std::vector<TxtCell> cells2;
+    OcrDiag diag;
+    bool ok2 = OcrSoftRecognize(soft, 1.0f, 1.0f, cells2, &diag);
+    Expect(ok2 && diag.rc == 0 && diag.words == 3, "diag records the recognize verdict and the word count");
+    Expect(diag.textLen > 0 && diag.head.find("Tiny") != std::string::npos,
+           "diag carries the whole-page text head");
 
     printf("%d/%d checks passed\n", g_total - g_failed, g_total);
     return g_failed ? 1 : 0;
