@@ -95,9 +95,38 @@ static void CrashLogWrite(const char* kind, void* addr, unsigned long code) {
     CloseHandle(h);
 }
 static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
-    if (ep && ep->ExceptionRecord)
+    if (ep && ep->ExceptionRecord) {
         CrashLogWrite("exception", ep->ExceptionRecord->ExceptionAddress,
                       ep->ExceptionRecord->ExceptionCode);
+        // an access violation says MORE than its PC: which address it touched
+        // and whether the access was a read or a write. A fault on a write to
+        // static memory reads as corruption; one near the stack base reads as
+        // exhaustion - the two fixes are worlds apart, so the record carries
+        // the distinction.
+        if (ep->ExceptionRecord->ExceptionCode == 0xC0000005 &&
+            ep->ExceptionRecord->ExceptionInformationCount >= 2) {
+            void* acc = (void*)ep->ExceptionRecord->ExceptionInformation[1];
+            const char* rw = ep->ExceptionRecord->ExceptionInformation[0]
+                                 ? "WRITE" : "READ";
+            ULONG_PTR lo = 0, hi = 0;
+            GetCurrentThreadStackLimits(&lo, &hi);
+            HANDLE h;
+            std::wstring root = WxAppDataDir(L"AI");
+            wchar_t pth[MAX_PATH];
+            lstrcpyW(pth, root.c_str()); lstrcatW(pth, L"\\crash.log");
+            char line[256];
+            int n = _snprintf_s(line, sizeof(line), _TRUNCATE,
+                "[crash] access %s addr=%p stack=[%p..%p]\r\n\r\n",
+                rw, acc, (void*)lo, (void*)hi);
+            HANDLE f = CreateFileW(pth, FILE_APPEND_DATA,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (f != INVALID_HANDLE_VALUE) {
+                DWORD w = 0; WriteFile(f, line, (DWORD)n, &w, nullptr); CloseHandle(f);
+            }
+            (void)h;
+        }
+    }
     return EXCEPTION_CONTINUE_SEARCH;   // the default death, now with a record
 }
 static void CrashTerminate() {
