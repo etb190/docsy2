@@ -52,6 +52,13 @@ struct TxtPage {
                                       // when a pump crossed the page first)
     std::vector<TxtCell> cells;
     std::vector<TxtLine> lines;
+    bool sparse = false;              // the ink audit caught this text layer sitting
+                                      // on only part of the page's ink (a publisher's
+                                      // hidden scan-OCR missed lines, an encoding the
+                                      // engine half-decodes): the layer keeps serving -
+                                      // partial selection beats none - but the page is
+                                      // parked for the OCR flight, whose read wins the
+                                      // cache when it lands
 };
 struct FRect { float x, y, w, h; };   // selection quad in page DIPs
 

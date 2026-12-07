@@ -639,6 +639,28 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
                     sumG < 0 ? -1LL : (long long)(sumG / max(1, gw * gh)),
                     diag.rc, diag.words, diag.textLen);
         std::wstring text = engine + L"\n" + TessWide(dg);
+        // the layer audit: the sample has no text layer (none), the partial
+        // variant carries an INVISIBLE layer that maps only some lines - the
+        // shape of a publisher's hidden scan-OCR that missed lines, whose
+        // holes the ink audit must catch (CI greps layer=sparse there, and
+        // greps the words the layer HIDES below: the engine reads them whole)
+        {
+            TxtPage nat; nat.w = D.pw[0]; nat.h = D.ph[0];
+            bool natOk = false;
+            try { natOk = TtNativeBuild(D, 0, nat); } catch (...) { natOk = false; }
+            char la[96];
+            if (!natOk) {
+                strcpy_s(la, sizeof(la), "layer=none");
+            } else {
+                int holes = 0;
+                bool sparse = false;
+                try { sparse = TtLayerSparse(D, 0, nat.cells, &holes); }
+                catch (...) { sparse = false; }
+                _snprintf_s(la, sizeof(la), _TRUNCATE, "layer=%s holes=%d",
+                            sparse ? "sparse" : "full", holes);
+            }
+            text += L"\n" + TessWide(la);
+        }
         if (diag.head.size()) text += L"\n" + TessWide(diag.head.c_str());
         for (auto& c2 : words) text += L"\n" + c2.text;
         HANDLE h = CreateFileW(out.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,

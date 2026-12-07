@@ -1062,6 +1062,70 @@ static bool TtNativeBuild(DocState& D, int i, TxtPage& pt) {
     }
     return !pt.cells.empty();
 }
+// The ink audit: does the text layer actually sit on the page's ink? A
+// publisher's hidden OCR layer can cover only part of a page - their own
+// scan-OCR missed lines, or an encoding the engine half-decodes - and the
+// native-first order then caches the holes forever: whole lines select as
+// nothing, the exact patch the screenshots caught (the SAME lines missing on
+// every build, through two entirely different OCR raster roads - the holes
+// are fixed in the file, not in the recognizer). This renders the page
+// small, finds the rows that carry ink, and counts how many of them no cell
+// covers. A layer that leaves whole line-bands bare is sparse: it keeps
+// serving (partial selection beats none) but the page parks for the flight,
+// whose read wins the cache when it lands - AiOcrArrive audits both layers
+// and keeps the fuller one.
+static bool TtLayerSparse(DocState& D, int i, const std::vector<TxtCell>& cells, int* holesOut) {
+    if (holesOut) *holesOut = 0;
+    int flip = D.pflip.count(i) ? D.pflip[i] : 0;
+    if (flip) return false;                 // mirrored render: the cells' geometry is
+                                            // not the raster's - give the layer the benefit
+    int aw = 480;                           // the audit needs line-band geometry,
+                                            // not pixels: a small render is ~5ms
+    int ah = (int)(aw * (double)D.ph[i] / (D.pw[i] > 1 ? (double)D.pw[i] : 1.0) + 0.5);
+    if (ah < 32) ah = 32;
+    if (ah > 4000) ah = 4000;
+    std::vector<unsigned char> gray;
+    int gw = 0, gh = 0, minG = -1, maxG = -1;
+    long long sumG = -1;
+    int rot = D.prot.count(i) ? D.prot[i] : 0;
+    if (!FpuRenderGrayPage(D.path, i, aw, ah, rot, flip, gray, &gw, &gh, &minG, &maxG, &sumG) ||
+        gray.empty() || !gw || !gh || sumG < 0)
+        return false;                       // no raster: the layer keeps the page
+    int thr = (int)(sumG / ((double)gw * gh)) - 60;   // adaptive: a light scan's text
+    if (thr < 100) thr = 100;                         // still reads as ink, JPEG noise
+    if (thr > 200) thr = 200;                         // on white still reads as paper
+    // per-row coverage by the cells (cells live in the same render space the
+    // raster does - TtNativeBuild rotated them there itself)
+    std::vector<unsigned char> covered(gh, 0);
+    double sy = (double)gh / (D.ph[i] > 1 ? (double)D.ph[i] : 1.0);
+    for (const auto& c : cells) {
+        if (c.r - c.l < 0.5f) continue;     // a degenerate box selects nothing
+        int y0 = (int)(c.t * sy), y1 = (int)(c.b * sy);
+        if (y0 < 0) y0 = 0;
+        if (y1 > gh) y1 = gh;
+        for (int y = y0; y < y1; y++) covered[y] = 1;
+    }
+    int inkRows = 0, holeRows = 0;
+    const unsigned char* p = gray.data();
+    int inkThr = gw / 200 < 4 ? 4 : gw / 200;
+    for (int y = 0; y < gh; y++) {
+        const unsigned char* row = p + (size_t)y * gw;
+        int dark = 0;
+        for (int x = 0; x < gw; x += 2) if (row[x] < thr) dark++;   // stride 2: the
+        if (dark * 2 < inkThr) continue;                            // bands, not the pixels
+        inkRows++;
+        if (!covered[y]) holeRows++;
+    }
+    if (holesOut) *holesOut = holeRows;
+    // worth keeping sits on nearly everything; worth replacing leaves whole
+    // line-bands bare (>= 10% of the ink rows, at least one text line's worth
+    // of hole, and a page that carries real ink at all). The layer must also
+    // cover SOMETHING (>= 10 ink rows): a layer that touches no ink at all is
+    // the photo-with-caption shape, where an OCR storm helps nobody.
+    int coveredRows = inkRows - holeRows;
+    return inkRows >= 20 && coveredRows >= 10 && holeRows >= 8 && holeRows * 10 >= inkRows;
+}
+
 // Per-page text geometry, built lazily on first touch (cursor, press or a
 // selection slice) and LRU-capped at 48 pages, so a 2,000-page book never
 // pre-extracts.
@@ -1071,8 +1135,14 @@ static TxtPage* TtFor(DocState& D, int i) {
     // A parked shell (the pumps' "OCR in flight" marker) is not the page's
     // text: serving it made every pump-crossed page go dead for the rest of
     // the session - selectable at launch, gone a little later, back after a
-    // restart. A parked page rebuilds here, on the touch that wants it.
-    if (it != D.txt.end() && !it->second.parked) { it->second.tick = ++D.tick; return &it->second; }
+    // restart. An EMPTY parked page rebuilds here, on the touch that wants
+    // it. A parked page WITH cells serves instead - the sparse-audit park
+    // keeps the layer's partial selection alive while the flight reads the
+    // page, and a rebuild per mouse-move would re-run the audit's render on
+    // the thread a drag lives on.
+    if (it != D.txt.end() && (!it->second.parked || !it->second.cells.empty())) {
+        it->second.tick = ++D.tick; return &it->second;
+    }
     TxtPage pt; pt.w = D.pw[i]; pt.h = D.ph[i];
     // KillerPDF's engine text layer first (pdf_text.inl): the PDF's own text,
     // decoded letter by letter through the fonts' ToUnicode CMaps and standard
@@ -1081,6 +1151,16 @@ static TxtPage* TtFor(DocState& D, int i) {
     try { native = TtNativeBuild(D, i, pt); } catch (...) { native = false; }
     if (native) {
         TtLines(pt);        // TtLines sorts every RTL line into reading order itself
+        // the ink audit: a layer that sits on only part of the page's ink
+        // keeps serving (the user selects what the layer has) but parks the
+        // page for the flight - whose read replaces this cache wholesale when
+        // it lands (AiOcrArrive audits both and keeps the fuller one)
+        int holes = 0;
+        try { pt.sparse = TtLayerSparse(D, i, pt.cells, &holes); } catch (...) { pt.sparse = false; }
+        if (pt.sparse) {
+            OcrTessKick();
+            if (g_ttfOcrKick && g_ttfOcrKick(D, i)) pt.parked = true;
+        }
     } else {
         pt.cells.clear();
         pt.lines.clear();

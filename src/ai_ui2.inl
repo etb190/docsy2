@@ -389,7 +389,13 @@ static void AiOcrArrive(AiOcrPayload* pl) {
     g_ocrFlight.busy = false;
     g_ocrFlight.page = -1;
     DocState& D = DVF();
-    if (!path.empty() && path == D.path && page >= 0 && page < D.n && !D.txt.count(page)) {
+    auto hit = D.txt.find(page);
+    // install over an UNCACHED page or a PARKED shell (TtFor's sparse-audit
+    // park, the pumps' placeholders - the flight those parks asked for is
+    // THIS landing), never over a live entry: a page somebody already built
+    // keeps what it built
+    bool blocked = hit != D.txt.end() && !hit->second.parked;
+    if (!path.empty() && path == D.path && page >= 0 && page < D.n && !blocked) {
         TxtPage pt; pt.w = D.pw[page]; pt.h = D.ph[page];
         // The engine text layer first, KillerPDF's own order: a page the
         // extractor can read caches its OWN letters, never the flight's OCR
@@ -405,6 +411,37 @@ static void AiOcrArrive(AiOcrPayload* pl) {
         try { native = TtNativeBuild(D, page, pt); } catch (...) { native = false; }
         if (native) {
             TtLines(pt);        // TtLines sorts every RTL line into reading order itself
+            // the ink audit: a native layer that sits on only part of the
+            // page's ink (a publisher's hidden scan-OCR missed lines) loses
+            // to the flight's read when that read covers more of the page -
+            // the holes are fixed in the FILE, so the native-first order
+            // would otherwise cache them forever
+            int nh = 0;
+            bool nsparse = false;
+            try { nsparse = TtLayerSparse(D, page, pt.cells, &nh); } catch (...) { nsparse = false; }
+            bool adoptOcr = false;
+            std::vector<TxtCell> scaled;
+            if (nsparse && ok && !cells.empty()) {
+                float kx = pt.w / max(1, ow), ky = pt.h / max(1, oh);
+                scaled.reserve(cells.size());
+                for (auto& c : cells) {
+                    TxtCell t2;
+                    t2.text = std::move(c.text);
+                    t2.l = c.l * kx; t2.t = c.t * ky; t2.r = c.r * kx; t2.b = c.b * ky;
+                    t2.word = (int)scaled.size();
+                    scaled.push_back(std::move(t2));
+                }
+                int ohh = 0;
+                try { adoptOcr = !TtLayerSparse(D, page, scaled, &ohh) || ohh + 8 < nh; }
+                catch (...) { adoptOcr = false; }
+            }
+            if (adoptOcr) {
+                pt.cells = std::move(scaled);
+                TtLines(pt);
+                TtSplitChars(pt);   // word boxes -> letter-granular cells, like the
+            } else {                // scan path below
+                pt.sparse = nsparse;
+            }
         } else if (ok && !cells.empty()) {
             float kx = pt.w / max(1, ow), ky = pt.h / max(1, oh);
             for (auto& c : cells) {
@@ -426,8 +463,18 @@ static void AiOcrArrive(AiOcrPayload* pl) {
             // read used to install an empty page permanently: the pumps walked a
             // scanned book, the low-res raster lost whole pages of print, and
             // every page they crossed went dead for selection until a restart -
-            // exactly "whole scores of pages for some reason".
+            // exactly "whole scores of pages for some reason". A sparse native
+            // layer the audit parked keeps its cells (the landing replaces a
+            // shell that was serving partial selection - dropping its cells
+            // would blank a page the user was reading mid-drag): partial
+            // selection beats none while the next flight retries.
             pt.parked = true;
+            if (hit != D.txt.end() && !hit->second.cells.empty()) {
+                pt.cells = std::move(hit->second.cells);
+                pt.lines = std::move(hit->second.lines);
+                pt.sparse = hit->second.sparse;
+                TtLines(pt);
+            }
         }
         pt.tick = ++D.tick;
         D.txt[page] = std::move(pt);
@@ -495,10 +542,29 @@ static void AiRangeTick() {
             try { native = TtNativeBuild(D, p - 1, nat); } catch (...) { native = false; }
             if (native) {
                 TtLines(nat);   // TtLines sorts every RTL line into reading order itself
+                // the ink audit: a layer sitting on only part of the page's
+                // ink (a publisher's hidden scan-OCR missed lines) parks the
+                // page for the flight - the entry stays parked WITH its cells
+                // (partial text beats none, and the landing replaces it: the
+                // arrival installs over parked shells), and this pump breaks
+                // exactly like the scanned-page park below
+                int holes = 0;
+                try { nat.sparse = TtLayerSparse(D, p - 1, nat.cells, &holes); }
+                catch (...) { nat.sparse = false; }
+                // one attempt per page: a page the audit already parked (its
+                // flight failed and the failure park kept the sparse cells, or
+                // one is flying right now) must not re-kick every tick - a
+                // page that keeps failing would loop this pump forever. The
+                // failed park caches the layer LIVE (below), the pump reads
+                // its partial text and moves on.
+                bool prevSparse = it != D.txt.end() && it->second.sparse;
+                bool flying = nat.sparse && !prevSparse && AiOcrPrewarm(D, p - 1);
+                nat.parked = flying;
                 nat.tick = ++D.tick;
                 D.txt[p - 1] = std::move(nat);
                 TtTrim(D, p - 1);
                 it = D.txt.find(p - 1);
+                if (flying) { parked = true; break; }   // the landing re-kicks this pump
             } else if (it == D.txt.end()) {
                 // No engine text: fire the OCR flight (its render is the only
                 // this-thread step) and PARK - the old pump called TtFor here
@@ -821,6 +887,17 @@ static void AiIndexTick() {
         try { native = TtNativeBuild(D, p, nat); } catch (...) { native = false; }
         if (native) {
             TtLines(nat);   // TtLines sorts every RTL line into reading order itself
+            // the ink audit, as in the range pump: a sparse layer parks the
+            // page (with its cells) for the flight, whose landing replaces
+            // this entry wholesale
+            int holes = 0;
+            try { nat.sparse = TtLayerSparse(D, p, nat.cells, &holes); }
+            catch (...) { nat.sparse = false; }
+            // one attempt per page, as in the range pump: an already-parked
+            // sparse page (flight failed or flying) caches live and moves on
+            bool prevSparse = it != D.txt.end() && it->second.sparse;
+            bool flying = nat.sparse && !prevSparse && AiOcrPrewarm(D, p);
+            nat.parked = flying;
             nat.tick = ++D.tick;
             D.txt[p] = std::move(nat);   // replaces a parked shell under the same key
             TtTrim(D, p);
