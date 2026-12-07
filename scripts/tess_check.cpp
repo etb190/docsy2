@@ -10,8 +10,8 @@
 // ride along), KillerPDF's Sauvola threshold is set, the raster arrives as
 // packed gray (bpp 1, stride honored, KillerPDF's GrayCrop luma), and the
 // word harvest yields scaled cells in reading order with blank words gone.
-//   g++ -std=c++20 -D_WIN32 -DOCR_TESS_HARNESS -Wno-deprecated-declarations
-//       -Wno-changes-meaning -o tess_check scripts/tess_check.cpp && ./tess_check
+//   g++ -std=c++20 -D_WIN32 -Wno-deprecated-declarations -Wno-changes-meaning
+//       -o tess_check scripts/tess_check.cpp && ./tess_check
 #include <sys/stat.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -190,55 +190,6 @@ inline int MultiByteToWideChar(unsigned, int, const char* u, int n, wchar_t* out
 // pdf_fpu.inl owns the real one; the harness forces the extract road
 static bool FpuEndsMatch(const void*, DWORD, const std::wstring&) { return false; }
 
-// ================= winrt surface, fake =================
-namespace winrt {
-inline void check_hresult(long hr) { if (hr != 0) { printf("  hresult: %ld\n", hr); abort(); } }
-namespace Windows {
-namespace Graphics { namespace Imaging {
-enum class BitmapPixelFormat { Bgra8, Gray8 };
-enum class BitmapBufferAccessMode { Read };
-struct BitmapPlaneDescription { int StartOffset = 0, Stride = 0, Width = 0, Height = 0; };
-struct BitmapBuffer {
-    BitmapPlaneDescription plane;
-    unsigned char* px = nullptr;
-    unsigned int cap = 0;
-    BitmapPlaneDescription GetPlaneDescription(int) { return plane; }
-    struct ConcreteAccess {   // one virtual, the same vtable shape the source's
-                              // ocr_abi::IMemoryBufferByteAccess wears in the harness
-        unsigned char* px; unsigned int cap;
-        ConcreteAccess(unsigned char* p, unsigned int c) : px(p), cap(c) {}
-        virtual long GetBytePointer(unsigned char** v, unsigned int* c) { *v = px; *c = cap; return 0; }
-    };
-    struct Ref {
-        unsigned char* px; unsigned int cap;
-        alignas(8) unsigned char sto[64];
-        template <class T> struct Acc { Ref* r; T* operator->() { return reinterpret_cast<T*>(r->sto); } };
-        template <class T> Acc<T> as() { static_assert(sizeof(T) <= sizeof(sto)); new (sto) ConcreteAccess{px, cap}; return Acc<T>{this}; }
-    };
-    Ref CreateReference() { return Ref{px, cap}; }
-};
-struct SoftwareBitmap {
-    BitmapPixelFormat fmt = BitmapPixelFormat::Bgra8;
-    int w = 0, h = 0, stride = 0;
-    unsigned char* data = nullptr;
-    int PixelWidth() const { return w; }
-    int PixelHeight() const { return h; }
-    BitmapBuffer LockBuffer(BitmapBufferAccessMode) {
-        return BitmapBuffer{{0, stride, w, h}, data, (unsigned int)(stride * h)};
-    }
-    static SoftwareBitmap Convert(const SoftwareBitmap& s, BitmapPixelFormat f) {
-        SoftwareBitmap r = s;
-        r.fmt = f;
-        return r;
-    }
-    ::winrt::Windows::Graphics::Imaging::BitmapPixelFormat BitmapPixelFormat() const { return fmt; }
-};
-}}}
-} // namespace winrt
-
-// the source declares ocr_abi::IMemoryBufferByteAccess itself; the fake
-// SoftwareBitmap hands the pointer to whatever face as<T>() asks for
-
 // ================= the Tesseract C API, fake =================
 struct FakeApi {
     std::string datapath, lang;
@@ -321,6 +272,17 @@ inline void* GetProcAddress(HMODULE, const char* name) {
     return nullptr;
 }
 
+// pdf_text.inl's declaration, faked: the harness feeds raw bytes where the
+// app feeds raw deflate (crx_unpack.inl's real inflate is Windows-side)
+namespace crxk {
+static bool Inflate(const unsigned char* src, size_t n,
+                    std::vector<unsigned char>& out, size_t limit) {
+    if (n > limit) return false;
+    out.assign(src, src + n);
+    return true;
+}
+}
+
 // ================= the file under test =================
 #include "../src/txt_types.h"   // the app gets it through common.h; the real
                                  // header compiles everywhere (no Windows here)
@@ -391,12 +353,13 @@ int main() {
         unsigned char* p = px.data() + STR + 3 * 4;
         p[0] = 10; p[1] = 20; p[2] = 30; p[3] = 255;
     }
-    winrt::Windows::Graphics::Imaging::SoftwareBitmap soft;
-    soft.w = W; soft.h = H; soft.stride = STR; soft.data = px.data();
-
     std::vector<TxtCell> cells;
-    bool ok = OcrSoftRecognize(soft, 0.5f, 2.0f, cells);
-    Expect(ok, "recognition answered through the SoftwareBitmap road");
+    std::vector<unsigned char> gray;
+    int lo = -1, hi = -1; long long sum = -1;
+    OcrTessGrayFromBgra(px.data(), STR, W, H, gray, &lo, &hi, &sum);
+    bool ok = OcrTessRecognizeGray(gray.data(), W, H, 0.5f, 2.0f, cells);
+    Expect(ok, "recognition answered through the direct gray road");
+    Expect(lo == 22 && hi == 255 && sum >= 0, "the gray's stats ride out with it");
     Expect(g_api && g_api->bpp == 1 && g_api->bpl == W, "the raster arrived packed gray (bpp 1, stride = width)");
     Expect(g_graySeen.size() == (size_t)W * H && g_graySeen[W + 3] == 22, "the luma conversion (KillerPDF's GrayCrop) is right");
     Expect(g_graySeen.size() == (size_t)W * H && g_graySeen[0] == 255, "white paper stays white");
@@ -417,7 +380,7 @@ int main() {
     printf("the diag report\n");
     std::vector<TxtCell> cells2;
     OcrDiag diag;
-    bool ok2 = OcrSoftRecognize(soft, 1.0f, 1.0f, cells2, &diag);
+    bool ok2 = OcrTessRecognizeGray(gray.data(), W, H, 1.0f, 1.0f, cells2, &diag);
     Expect(ok2 && diag.rc == 0 && diag.words == 3, "diag records the recognize verdict and the word count");
     Expect(diag.textLen > 0 && diag.head.find("Tiny") != std::string::npos,
            "diag carries the whole-page text head");

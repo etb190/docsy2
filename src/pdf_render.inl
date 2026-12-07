@@ -279,9 +279,12 @@ struct RRes {
     int w, h, rot, flip;                    // pages: rot = the packed Ent key (quarter | flip<<4)
     HBITMAP b;                              // may be null: a failed thumb caches its null as a placeholder
     unsigned long long seq;
-    winrt::Windows::Graphics::Imaging::SoftwareBitmap soft{ nullptr };   // OCR jobs only:
-                                            // the flight's raster - the drain hands it
-                                            // to the recognition, never into a cache
+    winrt::Windows::Graphics::Imaging::SoftwareBitmap soft{ nullptr };   // OCR jobs only, and
+                                            // only when the OS recognizer must answer - the
+                                            // flight's raster, handed to the recognition,
+                                            // never into a cache
+    std::vector<unsigned char> gray;        // OCR jobs only: the render walked straight
+    int gw = 0, gh = 0;                     // into 8-bit gray - Tesseract's own pixels
 };
 static std::vector<RJob> g_rq;              // pending, consumed by the worker
 static std::vector<RRes> g_rqDone;          // finished, drained on the UI thread
@@ -345,14 +348,23 @@ static DWORD WINAPI RqWorker(LPVOID) {
         HBITMAP b = nullptr;
         winrt::Windows::Graphics::Imaging::SoftwareBitmap soft{ nullptr };
         try {
+            std::vector<unsigned char> ogray;
+            int ogw = 0, ogh = 0;
             if (j.kind == RJ_OCR) {
                 // the OCR flight's raster rides the same PDFium-first road:
                 // garbage pixels would feed the recognizer garbage text, and
                 // that text poisons the selection layer, the AI index and the
-                // summarizer alike
-                bool used = false;
-                soft = FpuRenderSoftPage(j.path, j.page, j.w, j.h, j.rot, j.flip, &used);
-                if (!used) soft = RenderSoftDoc(j.doc, j.page, j.w, j.h, j.rot, j.flip);
+                // summarizer alike. Tesseract eats the gray road - the render's
+                // own pixels, no BMP re-encode, no WinRT decoder - and the
+                // software roundtrip only renders when the OS recognizer must
+                // answer (the bundled engine could not be had)
+                if (OcrTessUsable())
+                    FpuRenderGrayPage(j.path, j.page, j.w, j.h, j.rot, j.flip, ogray, &ogw, &ogh);
+                if (ogray.empty()) {
+                    bool used = false;
+                    soft = FpuRenderSoftPage(j.path, j.page, j.w, j.h, j.rot, j.flip, &used);
+                    if (!used) soft = RenderSoftDoc(j.doc, j.page, j.w, j.h, j.rot, j.flip);
+                }
             } else {
                 bool used = false;
                 b = FpuRenderPage(j.path, j.page, j.w, j.h, j.rot, j.flip, &used);
@@ -362,9 +374,11 @@ static DWORD WINAPI RqWorker(LPVOID) {
         {
             std::lock_guard<std::mutex> lk(g_rqM);
             int protp = j.rot, flipp = j.flip;
-            g_rqDone.push_back(RRes{ j.docId, j.page, j.kind, j.w, j.h,
-                                     j.kind == RJ_PAGE ? (protp | (flipp << 4)) : 0, flipp, b, j.seq,
-                                     std::move(soft) });
+            RRes rr{ j.docId, j.page, j.kind, j.w, j.h,
+                     j.kind == RJ_PAGE ? (protp | (flipp << 4)) : 0, flipp, b, j.seq,
+                     std::move(soft) };
+            if (j.kind == RJ_OCR) { rr.gray = std::move(ogray); rr.gw = ogw; rr.gh = ogh; }
+            g_rqDone.push_back(std::move(rr));
         }
         if (g.view) PostMessageW(g.view, WM_APP + 2, 0, 0);   // the drain paints the result
     }
@@ -925,6 +939,12 @@ static int FdMatch(const TxtPage& pt, const std::wstring& query, bool matchCase,
 
 // ---------------- text selection app glue ----------------
 
+// The scanned pages' OCR ask, installed by ai_ui2.inl once its flight exists:
+// TtFor parks a scan and this kicks the flight instead of recognizing on the
+// UI thread. Null before ai_ui2's registrar runs (a boot instant) - the page
+// just parks empty and the next touch asks again.
+static bool (*g_ttfOcrKick)(DocState& D, int page) = nullptr;
+
 // The one OCR engine, created on first touch from the user's languages (no pack
 // means selection is quietly off). Shared by the synchronous build below and by
 // the AI pumps' async prewarm, so both faces read the same engine. When the
@@ -1064,70 +1084,20 @@ static TxtPage* TtFor(DocState& D, int i) {
     } else {
         pt.cells.clear();
         pt.lines.clear();
-        try {
-            // Windows.Data.Pdf exposes no text layer, so scanned pages take the
-            // built-in OCR pass over a fresh render: one box per recognized word,
-            // scaled back to page DIPs, feeding KillerPDF's exact cell pipeline
-            // below. Built lazily on first touch and LRU-capped, so a 2,000-page
-            // book never OCRs what you never touch. The raster rides OcrRasterSize
-            // (KillerPDF's OcrRenderMax budget): the old 2x-at-1600-wide render
-            // OCR'd an A4 at ~144 dpi and lost footnote-size print whole pages at
-            // a time. The recognizer is KillerPDF's own - the bundled Tesseract
-            // (ocr_tess.inl), the engine the reference reader actually ships, with
-            // Sauvola thresholding for the gray sheets one whole-page Otsu split
-            // loses - and the OS recognizer only answers when Tesseract cannot be
-            // had: it is two steps weaker, and one missing language pack away
-            // from reading every scan as nothing.
-            int ow, oh;
-            OcrRasterSize(D.pw[i], D.ph[i], ow, oh);
-            float kx = pt.w / ow, ky = pt.h / oh;
-            std::vector<TxtCell> words;
-            int rot = D.prot.count(i) ? D.prot[i] : 0;
-            int flip = D.pflip.count(i) ? D.pflip[i] : 0;
-            if (OcrTessReady()) {
-                auto soft = RenderSoft(D, i, ow, oh);
-                if (soft) OcrSoftRecognize(soft, kx, ky, words);
-                if (words.empty()) {
-                    // the software roundtrip failed or read nothing: the direct
-                    // HBITMAP road still answers - no BMP re-encode, no decoder,
-                    // no WinRT - the same pixels straight into 8-bit gray
-                    std::vector<unsigned char> gray;
-                    int gw = 0, gh = 0;
-                    if (FpuRenderGrayPage(D.path, i, ow, oh, rot, flip, gray, &gw, &gh))
-                        OcrTessRecognizeGray(gray.data(), gw, gh, kx, ky, words);
-                }
-            }
-            if (words.empty()) {
-                // the OS recognizer stays the fallback - two steps weaker, and
-                // one missing language pack away from reading every scan as
-                // nothing, but it answers where the bundled engine cannot
-                auto soft = RenderSoft(D, i, ow, oh);
-                if (soft) {
-                    auto s_ocr = OcrEngineGet();
-                    if (s_ocr) {
-                        auto res = s_ocr.RecognizeAsync(soft).get();
-                        for (winrt::Windows::Media::Ocr::OcrLine line : res.Lines())
-                            for (winrt::Windows::Media::Ocr::OcrWord wd : line.Words()) {
-                                auto r = wd.BoundingRect();
-                                if (r.Width <= 0 || r.Height <= 0 || wd.Text().empty()) continue;
-                                TxtCell c;
-                                c.text = std::wstring(wd.Text());
-                                c.l = r.X * kx; c.t = r.Y * ky;
-                                c.r = c.l + r.Width * kx; c.b = c.t + r.Height * ky;
-                                words.push_back(std::move(c));
-                            }
-                    }
-                }
-            }
-            for (auto& c : words) {
-                c.word = (int)pt.cells.size();   // one OCR box = one word,
-                                                 // GroupWords' role here
-                pt.cells.push_back(std::move(c));
-            }
-        } catch (...) { /* no OCR engine / render failure: selection is just not offered here */ }
-        TtLines(pt);
-        TtSplitChars(pt);   // word boxes -> KillerPDF's letter-granular cells (RTL
-                            // lines tile their chars right-to-left, in logical order)
+        // Windows.Data.Pdf exposes no text layer, so scanned pages take the
+        // built-in OCR pass over a fresh render: one box per recognized word,
+        // scaled back to page DIPs, feeding KillerPDF's exact cell pipeline
+        // below. The raster rides OcrRasterSize (KillerPDF's OcrRenderMax
+        // budget): the old 2x-at-1600-wide render OCR'd an A4 at ~144 dpi and
+        // lost footnote-size print whole pages at a time. The recognizer is
+        // KillerPDF's own - the bundled Tesseract (ocr_tess.inl) - but the
+        // read NEVER runs here: this is the UI thread, a Tesseract page costs
+        // hundreds of milliseconds, and a drag lives on this thread's frame
+        // budget (the last build froze on every scanned page it walked). The
+        // page parks and the flight kicks instead - the OCR thread does the
+        // read, the arrival rebuilds, and the next touch selects.
+        OcrTessKick();
+        pt.parked = g_ttfOcrKick && g_ttfOcrKick(D, i);
     }
     pt.tick = ++D.tick;
     D.txt[i] = std::move(pt);

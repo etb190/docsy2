@@ -188,10 +188,14 @@ static void AiOcrArrive(AiOcrPayload* pl);   // lands on the UI thread (WM_APP +
 
 static bool AiOcrPrewarm(DocState& D, int pageIdx) {
     if (g_ocrFlight.busy) return true;      // a page is already flying: the caller parks
-    if ((!OcrTessReady() && !OcrEngineGet()) || !D.n || pageIdx < 0 || pageIdx >= D.n)
+    OcrTessKick();                          // the engine's init runs on its own thread;
+                                            // this one never waits for it
+    if ((!OcrTessUsable() && !OcrEngineGet()) || !D.n || pageIdx < 0 || pageIdx >= D.n)
         return false;                       // no recognizer at all: the pump reads the
                                             // page as it is (the bundled Tesseract stands
-                                            // in for the OS pack the machine never had)
+                                            // in for the OS pack the machine never had,
+                                            // and while its engine boots the flight flies
+                                            // anyway - the OCR thread waits for the boot)
     if (!D.id || !D.doc) return false;      // no render seat to ride (never for a
                                             // live document; the guard keeps the
                                             // flight from parking on a dead ask)
@@ -215,10 +219,19 @@ static bool AiOcrPrewarm(DocState& D, int pageIdx) {
     return true;   // parked; the drain's arrival re-kicks the waiting pump
 }
 
+// TtFor's scanned pages park and ask through here: the flight owns every OCR
+// read, so the UI thread never pays for one (see pdf_render.inl's TtFor).
+static bool AiOcrKickFor(DocState& D, int page) { return AiOcrPrewarm(D, page); }
+static struct AiOcrKickInstall {
+    AiOcrKickInstall() { g_ttfOcrKick = &AiOcrKickFor; }
+} g_ocrKickInstall;
+
 static void AiOcrFlightArrive(int docId, int page,
-                              winrt::Windows::Graphics::Imaging::SoftwareBitmap soft);
-                             // the drain's landing - the recognition starts there;
-                             // defined below, beside AiOcrArrive and the pumps it re-kicks
+                              winrt::Windows::Graphics::Imaging::SoftwareBitmap soft,
+                              std::vector<unsigned char>&& gray, int gw, int gh);
+                             // the drain's landing - the gray rides to the OCR thread,
+                             // the software bitmap stays for the OS fallback; defined
+                             // below, beside AiOcrArrive and the pumps it re-kicks
 
 // ---- the range extraction pump (one OCR page per tick) ----
 struct AiRangeJob {
@@ -234,14 +247,78 @@ struct AiRangeJob {
 };
 static AiRangeJob g_range;
 
-// The drain landed the flight's raster: the recognition starts HERE - one
-// async call, never a wait - and the boxes ride home on WM_APP + 72 exactly
-// as they always have. A render that failed parks its page empty through the
-// same arrival (ok=false): re-firing would just re-queue the same failing
-// raster forever. A result nobody waits for (the document died mid-flight,
-// the seat moved on) frees the flight and re-kicks the waiting pumps itself.
+// ---- the OCR thread ----
+// Tesseract's reads live on their OWN thread: the render worker hands over the
+// gray raster it just walked, this thread recognizes (hundreds of milliseconds
+// a page - time the UI thread and the render queue must never wait behind),
+// and the boxes post home on WM_APP + 72 exactly as the OS recognizer's async
+// completion always posted them. One slot: the flight is one page at a time.
+struct AiOcrGrayJob {
+    std::wstring path;
+    int page = -1, ow = 0, oh = 0;
+    std::vector<unsigned char> gray;
+    int gw = 0, gh = 0;
+};
+static std::mutex g_ocrTxM;
+static std::condition_variable g_ocrTxCv;
+static AiOcrGrayJob* g_ocrTxJob = nullptr;
+static bool g_ocrTxQuit = false;
+static HANDLE g_ocrTxThread = nullptr;
+
+static DWORD WINAPI AiOcrTxThread(LPVOID) {
+    for (;;) {
+        AiOcrGrayJob* j = nullptr;
+        {
+            std::unique_lock<std::mutex> lk(g_ocrTxM);
+            g_ocrTxCv.wait(lk, [] { return g_ocrTxQuit || g_ocrTxJob; });
+            if (g_ocrTxQuit) break;
+            j = g_ocrTxJob;
+            g_ocrTxJob = nullptr;
+        }
+        AiOcrPayload* pl = new AiOcrPayload();
+        pl->path = j->path;
+        pl->page = j->page;
+        pl->ow = j->ow; pl->oh = j->oh;
+        OcrDiag diag;
+        std::vector<TxtCell> words;
+        bool read = false;
+        try { read = OcrTessRecognizeGray(j->gray.data(), j->gw, j->gh, 1.0f, 1.0f, words, &diag); }
+        catch (...) { read = false; }
+        pl->ok = read || diag.rc == 0;       // a failed read parks through ok=false; a
+                                             // zero-word read parks through empty cells -
+                                             // neither is the page's verdict (TtFor
+                                             // rebuilds both on the next touch)
+        pl->cells = std::move(words);
+        delete j;
+        if (g.main) PostMessageW(g.main, WM_APP + 72, 0, (LPARAM)pl);
+        else { delete pl; g_ocrFlight.busy = false; }   // no frame left to land on
+    }
+    return 0;
+}
+static void AiOcrTxEnsure() {
+    if (!g_ocrTxThread)
+        g_ocrTxThread = CreateThread(nullptr, 0, AiOcrTxThread, nullptr, 0, nullptr);
+}
+static void AiOcrGrayPost(AiOcrGrayJob* j) {
+    AiOcrTxEnsure();
+    {
+        std::lock_guard<std::mutex> lk(g_ocrTxM);
+        delete g_ocrTxJob;                   // one slot: a stale ask dies unpublished
+        g_ocrTxJob = j;
+    }
+    g_ocrTxCv.notify_one();
+}
+
+// The drain landed the flight's raster: the gray rides to the OCR thread (the
+// recognition never blocks this thread - the last build froze the UI on every
+// walked page), the software bitmap stays only for the OS recognizer's async
+// road, and a render that failed parks its page empty through the same
+// arrival (ok=false): re-firing would just re-queue the same failing raster
+// forever. A result nobody waits for (the document died mid-flight, the seat
+// moved on) frees the flight and re-kicks the waiting pumps itself.
 static void AiOcrFlightArrive(int docId, int page,
-                              winrt::Windows::Graphics::Imaging::SoftwareBitmap soft) {
+                              winrt::Windows::Graphics::Imaging::SoftwareBitmap soft,
+                              std::vector<unsigned char>&& gray, int gw, int gh) {
     DocState* D = DocById(docId);
     bool ours = g_ocrFlight.busy && g_ocrFlight.docId == docId &&
                 g_ocrFlight.page == page && D && !D->path.empty();
@@ -256,6 +333,17 @@ static void AiOcrFlightArrive(int docId, int page,
     pl->path = D->path;
     pl->page = page;
     pl->ow = g_ocrFlight.ow; pl->oh = g_ocrFlight.oh;
+    if (!gray.empty()) {          // the bundled engine's road: the OCR thread owns
+        AiOcrGrayJob* j = new AiOcrGrayJob();   // the payload from here on
+        j->path = pl->path;
+        j->page = page;
+        j->ow = pl->ow; j->oh = pl->oh;
+        j->gray = std::move(gray);
+        j->gw = gw; j->gh = gh;
+        delete pl;
+        AiOcrGrayPost(j);
+        return;
+    }
     if (!soft) {   // the render failed: the page reads empty, the pump moves on
         pl->ok = false;
         if (g.main) PostMessageW(g.main, WM_APP + 72, 0, (LPARAM)pl);
@@ -263,36 +351,10 @@ static void AiOcrFlightArrive(int docId, int page,
         return;
     }
     pl->ok = true;
-    // Tesseract first - the bundled engine, run right here on the render worker
-    // the raster just landed on: synchronous, no async hop, the payload posted
-    // exactly as the OS recognizer's completion used to post it. A raster the
-    // software roundtrip failed or read nothing still gets the direct road -
-    // the page's pixels straight into gray, no BMP re-encode, no WinRT - so a
-    // render hiccup never parks a readable scan empty. The OS recognizer stays
-    // the fallback for a machine the embedded engine could not be had on (stub
-    // resources in a local build, a dll that would not load) - the same async
-    // completion road it always flew.
-    std::vector<TxtCell> words;
-    bool tessOk = false;
-    try { tessOk = OcrTessReady() && OcrSoftRecognize(soft, 1.0f, 1.0f, words); }
-    catch (...) { tessOk = false; }             // the engine vanished mid-read: the
-                                                // page parks empty, the pump moves on
-    if (!tessOk && OcrTessReady()) {
-        try {
-            std::vector<unsigned char> gray;
-            int gw = 0, gh = 0;
-            int rot = D && D->prot.count(page) ? D->prot[page] : 0;
-            int flip = D && D->pflip.count(page) ? D->pflip[page] : 0;
-            if (D && FpuRenderGrayPage(D->path, page, pl->ow, pl->oh, rot, flip, gray, &gw, &gh))
-                tessOk = OcrTessRecognizeGray(gray.data(), gw, gh, 1.0f, 1.0f, words);
-        } catch (...) { tessOk = false; }
-    }
-    if (tessOk) {
-        pl->cells = std::move(words);
-        if (g.main) PostMessageW(g.main, WM_APP + 72, 0, (LPARAM)pl);
-        else { delete pl; g_ocrFlight.busy = false; }   // no frame left to land on
-        return;
-    }
+    // the OS recognizer's road - the bundled engine could not be had (stub
+    // resources in a local build, a dll that would not load): the same async
+    // completion it always flew, started here on the render worker and landing
+    // on WM_APP + 72, never a wait
     try {
         auto op = OcrEngineGet().RecognizeAsync(soft);
         op.Completed([pl](auto&& async, auto&&) {

@@ -1,8 +1,9 @@
 // Generated at build time: the CI job overwrites this file with
-//   502 RCDATA "tesseract50.dll"
-//   503 RCDATA "leptonica-1.82.0.dll"
-//   504 RCDATA "eng.traineddata"
-// when the OCR engine files are in the build tree, so the exe carries
+//   502 RCDATA "tesseract50.dll.deflate"
+//   503 RCDATA "leptonica-1.82.0.dll.deflate"
+//   504 RCDATA "eng.traineddata.deflate"
+// when the OCR engine files are in the build tree (deflated by
+// ci/deflate_embeds.py - the exe inflates each on first use), so the exe carries
 // KillerPDF's own Tesseract recognizer inside (resources 502/503/504,
 // extracted to %LOCALAPPDATA%\Docsy\ocr\ and %LOCALAPPDATA%\Docsy\tessdata\
 // on first use by TessLoad/TessReadyLocked in ocr_tess.inl - the scanned

@@ -44,6 +44,8 @@
 #define DOCSY_OCR_TESS_INL
 
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -100,6 +102,7 @@ static HMODULE g_tessMod = nullptr;         // tesseract50.dll
 static bool g_tessLoadTried = false;
 static void* g_tessApi = nullptr;
 static bool g_tessInitTried = false;
+static bool g_tessInitFailed = false;
 static std::wstring g_tessLangs;            // what the engine answered with
 static TessFnCreate f_TessCreate = nullptr;
 static TessFnDelete f_TessDelete = nullptr;
@@ -131,16 +134,29 @@ static std::wstring TessWide(const char* u) {
     return w;
 }
 
-// One embedded RCDATA blob (tess_embed.rc: the CI job writes the three lines
-// when the files are in the build tree; local builds keep the stub, this
-// answers null, and the OS recognizer stays the engine).
+// One embedded RCDATA blob, DEFLATED (tess_embed.rc: the CI job writes the
+// three lines when the files are in the build tree; local builds keep the
+// stub, this answers null, and the OS recognizer stays the engine). The exe
+// was 21MB with the OCR engine aboard and half of it was bytes deflate takes
+// out for free - the same raw-deflate road the embedded pages ride, inflated
+// here once per resource into the file's real bytes.
 static bool TessResource(int id, const void** data, DWORD* len) {
     HRSRC hs = FindResourceW(nullptr, MAKEINTRESOURCEW(id), (LPCWSTR)RT_RCDATA);
     HGLOBAL hg = hs ? LoadResource(nullptr, hs) : nullptr;
     const void* d = hg ? LockResource(hg) : nullptr;
     DWORD l = hs ? SizeofResource(nullptr, hs) : 0;
     if (!d || !l) return false;
-    *data = d; *len = l;
+    static std::vector<unsigned char> s_bins[3];    // one per resource id slot
+    static const void* s_ptr[3] = { nullptr, nullptr, nullptr };
+    static DWORD s_len[3] = { 0, 0, 0 };
+    int slot = id - 502;                             // 502/503/504 -> 0/1/2
+    if (slot < 0 || slot > 2) return false;
+    if (!s_ptr[slot]) {
+        if (!crxk::Inflate((const unsigned char*)d, l, s_bins[slot], 1LL << 26)) return false;
+        s_ptr[slot] = s_bins[slot].data();
+        s_len[slot] = (DWORD)s_bins[slot].size();
+    }
+    *data = s_ptr[slot]; *len = s_len[slot];
     return true;
 }
 
@@ -290,6 +306,7 @@ static bool TessReadyLocked() {
     };
     if (!tryInit(g_tessLangs) && !tryInit(L"eng") && !tryInit(order[0])) {
         if (g_tessApi) { f_TessDelete(g_tessApi); g_tessApi = nullptr; }
+        g_tessInitFailed = true;
         return false;
     }
     // KillerPDF's TesseractOcrFallback: Tesseract's default is one Otsu
@@ -297,6 +314,10 @@ static bool TessReadyLocked() {
     // splits at the paper's edge and every word on the sheet is lost.
     // Sauvola thresholds each neighborhood against its own background.
     f_TessSetVariable(g_tessApi, "thresholding_method", "2");
+    // the raster carries no DPI of its own; without the hint the layout
+    // heuristics guess 70 and mis-space the lines of a 300-dpi scan
+    f_TessSetVariable(g_tessApi, "user_defined_dpi", "300");
+    f_TessSetVariable(g_tessApi, "tessedit_do_invert", "0");
     return true;
 }
 
@@ -304,6 +325,24 @@ static bool TessReadyLocked() {
 static bool OcrTessReady() {
     std::lock_guard<std::mutex> lk(g_ocrTessM);
     return TessReadyLocked();
+}
+
+// The UI thread's asks - none of them inits, and the probe never locks into a
+// read: a Tesseract page costs hundreds of milliseconds, and the thread a drag
+// lives on must never pay it, not even by waiting behind a background page's
+// read (that stall was the chug). The kick starts the engine's one init on its
+// own thread; by the time a scan is touched it is usually already up.
+static bool OcrTessReadyFast() { return g_tessApi != nullptr; }
+static bool OcrTessPending() {                 // init started, still running
+    std::lock_guard<std::mutex> lk(g_ocrTessM);
+    return g_tessApi == nullptr && g_tessInitTried && !g_tessInitFailed;
+}
+static bool OcrTessUsable() { return OcrTessReadyFast() || OcrTessPending(); }
+static void OcrTessKick() {
+    static std::atomic<bool> s_kicked{false};
+    bool expect = false;
+    if (!s_kicked.compare_exchange_strong(expect, true)) return;
+    try { std::thread([] { OcrTessReady(); }).detach(); } catch (...) {}
 }
 
 // Which engine answered (the --ocrtest report's first line).
@@ -371,50 +410,10 @@ static bool OcrTessRecognizeGray(const unsigned char* gray, int w, int h,
     return got;
 }
 
-// The OCR raster's own road: a rendered SoftwareBitmap (Bgra8 - both the
-// PDFium flight's BMP decode and the engine fallback land there) -> gray ->
-// Tesseract. The buffer is read through IMemoryBufferByteAccess, the stride
-// from the plane description, and nothing but the gray copy outlives the
-// lock. The interface is declared here, not borrowed: its C++/WinRT
-// projection does not exist in every SDK and its MIDL header hides in
-// different folders across them - but the face is frozen ABI (one method,
-// a fixed IID out of windows.foundation.idl), and declaring it locally
-// binds the same way GetProcAddress binds everything else in this app.
-// (The harness neutralizes the attribute: __declspec is MSVC's.)
-#ifndef OCR_TESS_HARNESS
-#define OCR_TESS_UUID(x) __declspec(uuid(x))
-#else
-#define OCR_TESS_UUID(x)
-#endif
-namespace ocr_abi {
-struct OCR_TESS_UUID("4B1D78F1-47CB-4C1C-870C-AB18D75C4AE6")   // IMemoryBufferByteAccess
-IMemoryBufferByteAccess : IUnknown {
-    virtual HRESULT STDMETHODCALLTYPE GetBytePointer(BYTE** value, UINT32* capacity) = 0;
-};
-}
-static bool OcrSoftRecognize(const winrt::Windows::Graphics::Imaging::SoftwareBitmap& soft,
-                             float kx, float ky, std::vector<TxtCell>& cells,
-                             OcrDiag* diag = nullptr, int* minG = nullptr, int* maxG = nullptr,
-                             long long* sumG = nullptr, int* gw = nullptr, int* gh = nullptr) {
-    try {
-        namespace wg = winrt::Windows::Graphics::Imaging;
-        wg::SoftwareBitmap bmp = (soft.BitmapPixelFormat() == wg::BitmapPixelFormat::Bgra8)
-            ? soft : wg::SoftwareBitmap::Convert(soft, wg::BitmapPixelFormat::Bgra8);
-        wg::BitmapBuffer buf = bmp.LockBuffer(wg::BitmapBufferAccessMode::Read);
-        auto ref = buf.CreateReference();
-        auto acc = ref.as<ocr_abi::IMemoryBufferByteAccess>();
-        BYTE* px = nullptr; UINT32 cap = 0;
-        winrt::check_hresult(acc->GetBytePointer(&px, &cap));
-        int stride = buf.GetPlaneDescription(0).Stride;
-        int w = bmp.PixelWidth(), h = bmp.PixelHeight();
-        if (gw) *gw = w;
-        if (gh) *gh = h;
-        if (!px || w <= 0 || h <= 0) return false;
-        std::vector<unsigned char> gray;
-        OcrTessGrayFromBgra(px, stride, w, h, gray, minG, maxG, sumG);
-        return OcrTessRecognizeGray(gray.data(), w, h, kx, ky, cells, diag);
-    } catch (...) { return false; }
-}
+// (The old SoftwareBitmap road is gone: the roundtrip answered null headless
+// and read patchy on a real machine - Tesseract now eats the direct gray
+// road everywhere, and the OS recognizer keeps its own bitmap road.)
+
 #endif // _WIN32
 
 #endif // DOCSY_OCR_TESS_INL

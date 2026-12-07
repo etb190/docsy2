@@ -29,9 +29,11 @@ static DocState* DocById(int id) {          // the render results' owner lookup:
 }
 
 static void AiOcrFlightArrive(int docId, int page,
-                              winrt::Windows::Graphics::Imaging::SoftwareBitmap soft);
+                              winrt::Windows::Graphics::Imaging::SoftwareBitmap soft,
+                              std::vector<unsigned char>&& gray, int gw, int gh);
                        // the OCR flight's raster landed (defined in ai_ui2.inl):
-                       // the drain hands it over and the recognition starts there
+                       // the drain hands the gray to the OCR thread and the software
+                       // bitmap to the OS fallback - the recognition starts there
 
 // The worker's finished renders land here on the UI thread: each result
 // re-validated against what the owner still wants (the page may have been
@@ -44,7 +46,7 @@ static void RqDrain() {
     bool viewInv = false;
     for (auto& r : done) {
         if (r.kind == RJ_OCR) {
-            AiOcrFlightArrive(r.docId, r.page, r.soft);   // never a cache entry:
+            AiOcrFlightArrive(r.docId, r.page, r.soft, std::move(r.gray), r.gw, r.gh);   // never a cache entry:
                                                           // the flight owns it
             continue;
         }

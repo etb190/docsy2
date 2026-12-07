@@ -120,10 +120,20 @@ static bool FpuEndsMatch(const void* data, DWORD len, const std::wstring& path) 
 static HMODULE FpuEmbedded() {
     HRSRC hs = FindResourceW(nullptr, MAKEINTRESOURCEW(501), (LPCWSTR)RT_RCDATA);
     HGLOBAL hg = hs ? LoadResource(nullptr, hs) : nullptr;
-    const void* data = hg ? LockResource(hg) : nullptr;
-    DWORD len = hs ? SizeofResource(nullptr, hs) : 0;
-    if (!data || !len) return nullptr;               // a build without the dll: the
+    const void* rdata = hg ? LockResource(hg) : nullptr;
+    DWORD rlen = hs ? SizeofResource(nullptr, hs) : 0;
+    if (!rdata || !rlen) return nullptr;             // a build without the dll: the
                                                      // engine render stands in
+    // the build carries the dll DEFLATED (ci/deflate_embeds.py - the exe was
+    // 21MB with the OCR engine aboard, and half of that was bytes deflate
+    // takes out for free): the same raw-deflate road crxk::Inflate serves for
+    // the embedded pages, inflated here once into the dll's real bytes
+    static std::vector<BYTE> s_bin;
+    if (s_bin.empty()) {
+        if (!crxk::Inflate((const unsigned char*)rdata, rlen, s_bin, 1LL << 26)) return nullptr;
+    }
+    const void* data = s_bin.data();
+    DWORD len = (DWORD)s_bin.size();
     wchar_t root[MAX_PATH];
     DWORD rl = GetEnvironmentVariableW(L"LOCALAPPDATA", root, MAX_PATH);
     if (!rl || rl >= MAX_PATH - 32) return nullptr;
