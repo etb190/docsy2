@@ -113,6 +113,7 @@ using std::min; using std::max;
 #include <winrt/Windows.Data.Pdf.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.Media.Ocr.h>
+#include <winrt/Windows.Globalization.h>   // the OCR engine's Language for the pack fallback
 #include <wrl/client.h>
 #include <wrl/event.h>   // Microsoft::WRL::Callback: the WebView2 COM event lambdas
 #include <webview2.h>    // the WebView2 SDK - CI fetches the Microsoft.Web.WebView2 package

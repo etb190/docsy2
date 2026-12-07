@@ -934,6 +934,20 @@ static winrt::Windows::Media::Ocr::OcrEngine OcrEngineGet() {
     if (!s_tried) {
         s_tried = true;
         s_ocr = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages();
+        if (!s_ocr) {
+            // the user's UI languages carry no OCR pack, but a pack for the
+            // books they read may still be installed: any installed recognizer
+            // beats silence - the old getter turned selection quietly off and
+            // every scanned page read as nothing (the "fails to detect basic
+            // text, whole scores of pages" the screenshots caught)
+            try {
+                for (auto&& code : winrt::Windows::Media::Ocr::OcrEngine::AvailableRecognizerCodes()) {
+                    s_ocr = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(
+                        winrt::Windows::Globalization::Language(winrt::hstring(code)));
+                    if (s_ocr) break;
+                }
+            } catch (...) { s_ocr = nullptr; }
+        }
     }
     return s_ocr;
 }
@@ -1029,6 +1043,48 @@ static bool TtNativeBuild(DocState& D, int i, TxtPage& pt) {
     }
     return !pt.cells.empty();
 }
+// The hidden-layer hole detector: no raster, no worker, no engine touch - the
+// layer's own cells carry the verdict. Cluster the page's word boxes into
+// horizontal bands the way a reader's eye does; a REAL text layer's bands
+// follow the page's line pitch, and an interior gap of about a missing line's
+// height between two real bands means the publisher's OCR layer skipped those
+// lines - the exact holes the user's screenshots caught (mid-page lines dead
+// while their neighbors select). A trailing gap is just the page ending, a
+// leading one a heading's space; only an interior one convicts.
+static bool TtLayerHoled(const TxtPage& pt) {
+    std::vector<const TxtCell*> cs;
+    std::vector<float> hs;
+    for (const TxtCell& c : pt.cells) {
+        if (c.text.empty() || c.b <= c.t) continue;
+        cs.push_back(&c);
+        hs.push_back(c.b - c.t);
+    }
+    if ((int)cs.size() < 6) return false;    // too little text to judge
+    std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
+    const float h = std::max(1.0f, hs[hs.size() / 2]);   // the median cell height
+    std::sort(cs.begin(), cs.end(),
+              [](const TxtCell* a, const TxtCell* b) { return a->t < b->t; });
+    struct Band { float top, bottom; int cells; };
+    std::vector<Band> bands;
+    float top = cs[0]->t, bottom = cs[0]->b;
+    int n = 1;
+    for (size_t k = 1; k < cs.size(); k++) {
+        const TxtCell* c = cs[k];
+        if (c->t > bottom + 0.6f * h) {      // past the page's own leading: a new band
+            bands.push_back({ top, bottom, n });
+            top = c->t; n = 0;
+        }
+        bottom = std::max(bottom, c->b);
+        n++;
+    }
+    bands.push_back({ top, bottom, n });
+    for (size_t k = 1; k < bands.size(); k++)
+        if (bands[k - 1].cells >= 2 && bands[k].cells >= 2 &&
+            bands[k].top - bands[k - 1].bottom >= h)   // a missing line's worth,
+                return true;                           // between two real bands
+    return false;
+}
+
 // Per-page text geometry, built lazily on first touch (cursor, press or a
 // selection slice) and LRU-capped at 48 pages, so a 2,000-page book never
 // pre-extracts.
@@ -1046,9 +1102,19 @@ static TxtPage* TtFor(DocState& D, int i) {
     // encodings - English, Arabic, French, whatever the text layer carries.
     bool native = false;
     try { native = TtNativeBuild(D, i, pt); } catch (...) { native = false; }
-    if (native) {
+    // A hidden publisher layer that maps only SOME of a page's lines used to
+    // pass as the page's verdict: the native build "succeeded", so the OCR
+    // fallback below never fired, and every line the layer's own OCR missed
+    // stayed dead for the life of the cache. The geometry detector above
+    // catches that, and the page takes the SAME Windows OCR pass the pure-scan
+    // fallback has run since day one - no rasters, no workers, no new engine,
+    // once on the page's first touch, LRU-cached like every other read.
+    bool holed = native && TtLayerHoled(pt);
+    if (native && !holed) {
         TtLines(pt);        // TtLines sorts every RTL line into reading order itself
     } else {
+        int natN = (int)pt.cells.size();   // the layer's own read: the bar the
+                                           // recognizer must clear to win the page
         pt.cells.clear();
         pt.lines.clear();
         try {
@@ -1084,9 +1150,20 @@ static TxtPage* TtFor(DocState& D, int i) {
                 }
             }
         } catch (...) { /* no OCR pack / render failure: selection is just not offered here */ }
-        TtLines(pt);
-        TtSplitChars(pt);   // word boxes -> KillerPDF's letter-granular cells (RTL
-                            // lines tile their chars right-to-left, in logical order)
+        if (holed && (int)pt.cells.size() < natN + 2) {
+            // the recognizer read the page no fuller than the file's own layer:
+            // the layer keeps the page - never a worse read than the file's own,
+            // and a heading's spacing must not trade the glyphs' letters for the
+            // recognizer's guess at them
+            pt.cells.clear();
+            pt.lines.clear();
+            try { native = TtNativeBuild(D, i, pt); } catch (...) { native = false; }
+            TtLines(pt);    // native letters are already letter-granular
+        } else {
+            TtLines(pt);
+            TtSplitChars(pt);   // word boxes -> KillerPDF's letter-granular cells (RTL
+                                // lines tile their chars right-to-left, in logical order)
+        }
     }
     pt.tick = ++D.tick;
     D.txt[i] = std::move(pt);
