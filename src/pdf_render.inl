@@ -1132,7 +1132,8 @@ static bool TtLayerSparseRaster(const unsigned char* gray, int gw, int gh,
         for (int y = y0; y < y1; y++) covered[y] = 1;
     }
     int inkRows = 0, holeRows = 0;
-    const unsigned char* p = gray.data();
+    const unsigned char* p = gray;          // the caller's raster, not a buffer:
+                                            // no .data() on a raw pointer
     int inkThr = gw / 200 < 4 ? 4 : gw / 200;
     for (int y = 0; y < gh; y++) {
         const unsigned char* row = p + (size_t)y * gw;

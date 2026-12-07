@@ -30,7 +30,9 @@ static DocState* DocById(int id) {          // the render results' owner lookup:
 
 static void AiOcrFlightArrive(int docId, int page,
                               winrt::Windows::Graphics::Imaging::SoftwareBitmap soft,
-                              std::vector<unsigned char>&& gray, int gw, int gh);
+                              std::vector<unsigned char>&& gray, int gw, int gh,
+                              std::vector<unsigned char>&& agray, int agw, int agh,
+                              bool audit);
                        // the OCR flight's raster landed (defined in ai_ui2.inl):
                        // the drain hands the gray to the OCR thread and the software
                        // bitmap to the OS fallback - the recognition starts there
