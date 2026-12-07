@@ -104,7 +104,7 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
         // exhaustion - the two fixes are worlds apart, so the record carries
         // the distinction.
         if (ep->ExceptionRecord->ExceptionCode == 0xC0000005 &&
-            ep->ExceptionRecord->ExceptionInformationCount >= 2) {
+            ep->ExceptionRecord->NumberParameters >= 2) {
             void* acc = (void*)ep->ExceptionRecord->ExceptionInformation[1];
             const char* rw = ep->ExceptionRecord->ExceptionInformation[0]
                                  ? "WRITE" : "READ";
