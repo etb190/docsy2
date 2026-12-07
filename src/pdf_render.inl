@@ -970,6 +970,29 @@ static int FdMatch(const TxtPage& pt, const std::wstring& query, bool matchCase,
 // TtFor parks a scan and this kicks the flight instead of recognizing on the
 // UI thread. Null before ai_ui2's registrar runs (a boot instant) - the page
 // just parks empty and the next touch asks again.
+// ---- the crash-aware safe mode ------------------------------------------
+// The crash log's 85 records all raise inside the Windows heap (the stacks
+// land in the next allocator that runs - 76x the D3D/AMD driver path, the
+// rest in WebView2 and docsy's own handlers), meaning something corrupts
+// the heap earlier and detection lands wherever allocates next. Until that
+// writer is found, the app opens DEGRADED instead of DEAD: a session that
+// did not end through WM_DESTROY (session.ok missing at launch) starts
+// with the OCR pipeline idle - no flights, no audit jobs, no recognizer
+// boot, none of the extra renders build 44+ added. Reading, rendering and
+// selection work as ever; one normal close re-arms everything.
+static bool g_safeMode = false;
+static std::wstring SessionMarkPath() { return WxAppDataDir(L"AI") + L"\\session.ok"; }
+static bool SessionEndedBadly() {                     // no marker = the last run died
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    return !GetFileAttributesExW(SessionMarkPath().c_str(), GetFileExInfoStandard, &fa);
+}
+static void SessionMarkClear() { DeleteFileW(SessionMarkPath().c_str()); }
+static void SessionMarkClean() {                      // written on the way out, WM_DESTROY
+    HANDLE h = CreateFileW(SessionMarkPath().c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+}
+
 static bool (*g_ttfOcrKick)(DocState& D, int page) = nullptr;
 static bool (*g_ttfAuditKick)(DocState& D, int page) = nullptr;   // the ink audit's
                                             // enqueue: a 480px raster job on the render

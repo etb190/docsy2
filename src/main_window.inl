@@ -1007,6 +1007,9 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         SessionSaveAll();                    // the view, the doc, the panels ride out
                                              // first - before any controller closes
+        SessionMarkClean();                  // a clean end: the next launch re-arms the
+                                             // OCR pipeline (safe mode only bites after
+                                             // a session that died without this)
         DiscordPresenceShutdown();
         RqShutdown();                        // the render worker ends before the queues die
         SvShutdown();                        // the save thread's write-out finishes (a temp is

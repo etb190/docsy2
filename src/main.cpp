@@ -696,6 +696,12 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
                                             // read is on the air the voice's own
                                             // position walks the words green -
                                             // the tick no-ops when none plays
+    // the safe-mode verdict, before anything restores: a session.ok left by
+    // the last run means it ended cleanly, so everything arms; its absence
+    // means that run died - this one stands the OCR pipeline down
+    g_safeMode = SessionEndedBadly();
+    SessionMarkClear();
+    if (g_safeMode) CrashLogWrite("safemode", nullptr, 0);
     SessionRestore(argc > 1 ? argv[1] : nullptr);   // every open document rides back in,
                                                     // through the drop queue's road; a file
                                                     // on the line joins last and leads
