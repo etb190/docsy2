@@ -923,6 +923,101 @@ static int FdMatch(const TxtPage& pt, const std::wstring& query, bool matchCase,
     return matches;
 }
 
+// The hidden-layer hole detector: no raster, no worker, no engine touch - the
+// layer's own cells carry the verdict. Cluster the page's word boxes into
+// horizontal bands the way a reader's eye does; a REAL text layer's bands
+// follow the page's line pitch, and an interior gap of about a missing line's
+// height between two real bands means the publisher's OCR layer skipped those
+// lines - the exact holes the user's screenshots caught (mid-page lines dead
+// while their neighbors select). A trailing gap is just the page ending, a
+// leading one a heading's space; only an interior one convicts.
+static bool TtLayerHoled(const TxtPage& pt) {
+    std::vector<const TxtCell*> cs;
+    std::vector<float> hs;
+    for (const TxtCell& c : pt.cells) {
+        if (c.text.empty() || c.b <= c.t) continue;
+        cs.push_back(&c);
+        hs.push_back(c.b - c.t);
+    }
+    if ((int)cs.size() < 6) return false;    // too little text to judge
+    std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
+    const float h = std::max(1.0f, hs[hs.size() / 2]);   // the median cell height
+    std::sort(cs.begin(), cs.end(),
+              [](const TxtCell* a, const TxtCell* b) { return a->t < b->t; });
+    struct Band { float top, bottom; int cells; };
+    std::vector<Band> bands;
+    float top = cs[0]->t, bottom = cs[0]->b;
+    int n = 1;
+    for (size_t k = 1; k < cs.size(); k++) {
+        const TxtCell* c = cs[k];
+        // a cell joins the band while it hangs inside the band's lowest extent
+        // (a letter's own top never sits below its line's bottom); anything
+        // lower opens the next band. The tiny fuzz absorbs box padding only -
+        // the join used to ride a fraction of the letter height, which is
+        // looser than a book's real leading and smeared adjacent lines into
+        // one band, hiding every hole behind it.
+        if (c->t > bottom + 0.1f * h) {      // past the band's extent: a new band
+            bands.push_back({ top, bottom, n });
+            top = c->t;
+            bottom = c->b;
+            n = 1;
+        } else {
+            bottom = std::max(bottom, c->b);
+            n++;
+        }
+    }
+    bands.push_back({ top, bottom, n });
+    if (bands.size() < 3) return false;    // two bands carry no interior verdict
+    // the page's own leading: its TIGHTEST gap between real bands is real
+    // text's, so the bar rides it - a hole's gap is the leading plus a missing
+    // line's pitch on top, which paragraph spacing never reaches (and pages
+    // whose holes outnumber their gaps still convict, where a median would
+    // learn the holes as normal)
+    float lead = bands[1].top - bands[0].bottom;
+    for (size_t k = 2; k < bands.size(); k++) {
+        float g = bands[k].top - bands[k - 1].bottom;
+        if (g < lead) lead = g;
+    }
+    for (size_t k = 1; k < bands.size(); k++)
+        if (bands[k - 1].cells >= 2 && bands[k].cells >= 2 &&
+            bands[k].top - bands[k - 1].bottom >= lead + 1.4f * h)
+            return true;
+    return false;
+}
+
+// The layer/OCR merge: the hidden layer's letters keep every line they really
+// map, the recognizer's letters land only where the layer left voids - the
+// dead lines and the dead half-lines the hole detector caught. A recognizer
+// letter that sits on a native letter is dropped: the file's own glyphs,
+// diacritics included, always win, and nothing copies out doubled. The test is
+// pure box math - vertical bands that touch, and x-ranges sharing at least 40%
+// of the recognizer letter's width (its tiles are proportional estimates cut
+// out of the word box; the layer's boxes are the font's own).
+static void TtMergeLayer(const std::vector<TxtCell>& nat,
+                         const std::vector<TxtCell>& ocr,
+                         std::vector<TxtCell>& out) {
+    out = nat;
+    if (ocr.empty()) return;
+    if (nat.empty()) { out = ocr; return; }
+    std::vector<const TxtCell*> ns;                   // the native letters sorted
+    for (const TxtCell& c : nat) ns.push_back(&c);    // by top, so each recognizer
+    std::sort(ns.begin(), ns.end(),                   // letter tests a thin band
+              [](const TxtCell* a, const TxtCell* b) { return a->t < b->t; });
+    for (const TxtCell& oc : ocr) {
+        bool dup = false;
+        for (const TxtCell* nc : ns) {
+            if (nc->t > oc.b) break;                  // everything lower sits past it
+            if (nc->b < oc.t) continue;               // the bands do not touch
+            float nd = (nc->t + nc->b) * 0.5f, od = (oc.t + oc.b) * 0.5f;
+            float sep = nd > od ? nd - od : od - nd;
+            if (sep > max(0.7f * (nc->b - nc->t), 3.0f)) continue;   // another line
+            float x0 = max(oc.l, nc->l), x1 = min(oc.r, nc->r);
+            if (x1 > x0 && (x1 - x0) >= 0.4f * (oc.r - oc.l)) { dup = true; break; }
+        }
+        if (!dup) out.push_back(oc);
+    }
+}
+
 // ---------------- text selection app glue ----------------
 
 // The one OCR engine, created on first touch from the user's languages (no pack
@@ -1029,48 +1124,6 @@ static bool TtNativeBuild(DocState& D, int i, TxtPage& pt) {
     }
     return !pt.cells.empty();
 }
-// The hidden-layer hole detector: no raster, no worker, no engine touch - the
-// layer's own cells carry the verdict. Cluster the page's word boxes into
-// horizontal bands the way a reader's eye does; a REAL text layer's bands
-// follow the page's line pitch, and an interior gap of about a missing line's
-// height between two real bands means the publisher's OCR layer skipped those
-// lines - the exact holes the user's screenshots caught (mid-page lines dead
-// while their neighbors select). A trailing gap is just the page ending, a
-// leading one a heading's space; only an interior one convicts.
-static bool TtLayerHoled(const TxtPage& pt) {
-    std::vector<const TxtCell*> cs;
-    std::vector<float> hs;
-    for (const TxtCell& c : pt.cells) {
-        if (c.text.empty() || c.b <= c.t) continue;
-        cs.push_back(&c);
-        hs.push_back(c.b - c.t);
-    }
-    if ((int)cs.size() < 6) return false;    // too little text to judge
-    std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
-    const float h = std::max(1.0f, hs[hs.size() / 2]);   // the median cell height
-    std::sort(cs.begin(), cs.end(),
-              [](const TxtCell* a, const TxtCell* b) { return a->t < b->t; });
-    struct Band { float top, bottom; int cells; };
-    std::vector<Band> bands;
-    float top = cs[0]->t, bottom = cs[0]->b;
-    int n = 1;
-    for (size_t k = 1; k < cs.size(); k++) {
-        const TxtCell* c = cs[k];
-        if (c->t > bottom + 0.6f * h) {      // past the page's own leading: a new band
-            bands.push_back({ top, bottom, n });
-            top = c->t; n = 0;
-        }
-        bottom = std::max(bottom, c->b);
-        n++;
-    }
-    bands.push_back({ top, bottom, n });
-    for (size_t k = 1; k < bands.size(); k++)
-        if (bands[k - 1].cells >= 2 && bands[k].cells >= 2 &&
-            bands[k].top - bands[k - 1].bottom >= h)   // a missing line's worth,
-                return true;                           // between two real bands
-    return false;
-}
-
 // Per-page text geometry, built lazily on first touch (cursor, press or a
 // selection slice) and LRU-capped at 48 pages, so a 2,000-page book never
 // pre-extracts.
@@ -1099,8 +1152,10 @@ static TxtPage* TtFor(DocState& D, int i) {
     if (native && !holed) {
         TtLines(pt);        // TtLines sorts every RTL line into reading order itself
     } else {
-        int natN = (int)pt.cells.size();   // the layer's own read: the bar the
-                                           // recognizer must clear to win the page
+        // The layer's letters survive everything below; park them while the
+        // recognizer reads the raster into word boxes.
+        std::vector<TxtCell> nat;
+        if (holed) nat = std::move(pt.cells);
         pt.cells.clear();
         pt.lines.clear();
         try {
@@ -1136,15 +1191,20 @@ static TxtPage* TtFor(DocState& D, int i) {
                 }
             }
         } catch (...) { /* no OCR pack / render failure: selection is just not offered here */ }
-        if (holed && (int)pt.cells.size() < natN + 2) {
-            // the recognizer read the page no fuller than the file's own layer:
-            // the layer keeps the page - never a worse read than the file's own,
-            // and a heading's spacing must not trade the glyphs' letters for the
-            // recognizer's guess at them
-            pt.cells.clear();
-            pt.lines.clear();
-            try { native = TtNativeBuild(D, i, pt); } catch (...) { native = false; }
-            TtLines(pt);    // native letters are already letter-granular
+        if (holed) {
+            // The merge at KillerPDF's own granularity: the layer's letters keep
+            // every line they really map, the recognizer's letters fill only the
+            // voids. The OCR words take the same TtLines + TtSplitChars ride the
+            // pure-scan path has always shipped, so both sides meet as letters -
+            // the old count-based bar compared OCR words against the layer's
+            // letters and could never clear it, which is how the holes shipped
+            // a second time.
+            TxtPage oc; oc.w = pt.w; oc.h = pt.h;
+            oc.cells = std::move(pt.cells);
+            TtLines(oc);
+            TtSplitChars(oc);
+            TtMergeLayer(nat, oc.cells, pt.cells);
+            TtLines(pt);       // the merged letters rebuild the page's lines
         } else {
             TtLines(pt);
             TtSplitChars(pt);   // word boxes -> KillerPDF's letter-granular cells (RTL
