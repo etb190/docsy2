@@ -970,16 +970,12 @@ static int FdMatch(const TxtPage& pt, const std::wstring& query, bool matchCase,
 // TtFor parks a scan and this kicks the flight instead of recognizing on the
 // UI thread. Null before ai_ui2's registrar runs (a boot instant) - the page
 // just parks empty and the next touch asks again.
-// ---- the crash-aware safe mode ------------------------------------------
-// The crash log's 85 records all raise inside the Windows heap (the stacks
-// land in the next allocator that runs - 76x the D3D/AMD driver path, the
-// rest in WebView2 and docsy's own handlers), meaning something corrupts
-// the heap earlier and detection lands wherever allocates next. Until that
-// writer is found, the app opens DEGRADED instead of DEAD: a session that
-// did not end through WM_DESTROY (session.ok missing at launch) starts
-// with the OCR pipeline idle - no flights, no audit jobs, no recognizer
-// boot, none of the extra renders build 44+ added. Reading, rendering and
-// selection work as ever; one normal close re-arms everything.
+// ---- the crash marker (diagnostics only) ---------------------------------
+// session.ok is written on the way out of WM_DESTROY; a launch that finds
+// it missing logs a safemode line into crash.log so a dead session is a
+// fact in the record, not a user's word. It gates NOTHING: build 50 stood
+// the OCR pipeline down on a book that needs it (the user's page kept its
+// holes and the fix looked broken) - the marker only observes.
 static bool g_safeMode = false;
 static std::wstring SessionMarkPath() { return WxAppDataDir(L"AI") + L"\\session.ok"; }
 static bool SessionEndedBadly() {                     // no marker = the last run died
@@ -1133,6 +1129,7 @@ static bool TtNativeBuild(DocState& D, int i, TxtPage& pt) {
 // layers and keeps the fuller one. PURE PIXEL MATH: no PDFium, no GDI, no
 // render on the calling thread - build 47 rendered here and the app died at
 // launch for it.
+// ---------------- sparse audit core (verbatim-portable raster math) ----------------
 static bool TtLayerSparseRaster(const unsigned char* gray, int gw, int gh,
                                 double pageW, double pageH,
                                 const std::vector<TxtCell>& cells, int* holesOut) {
@@ -1178,8 +1175,24 @@ static bool TtLayerSparseRaster(const unsigned char* gray, int gw, int gh,
     int lineRows = gh / 110 < 3 ? 3 : gh / 110;
     int coveredRows = inkRows - holeRows;
     return inkRows >= lineRows * 3 && coveredRows >= lineRows * 2 &&
-           holeRows >= lineRows && holeRows * 10 >= inkRows;
+           holeRows >= lineRows && holeRows * 20 >= inkRows;   // 5% of the ink
+                                                               // rows, not 10: the
+                                                               // publisher's scan-OCR
+                                                               // misses the first and
+                                                               // last lines of
+                                                               // paragraphs - two dead
+                                                               // lines in a served page
+                                                               // are ~5% and were never
+                                                               // caught at 10%; a lone
+                                                               // dead footer (~2.5%)
+                                                               // stays quiet, and a
+                                                               // false positive only
+                                                               // books one flight whose
+                                                               // adopt comparison keeps
+                                                               // the native layer
 }
+
+// ---------------- sparse audit app glue ----------------
 
 // Per-page text geometry, built lazily on first touch (cursor, press or a
 // selection slice) and LRU-capped at 48 pages, so a 2,000-page book never

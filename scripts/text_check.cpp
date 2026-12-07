@@ -17,6 +17,7 @@
 #include "txt_types.h"
 
 #include <cstdio>
+#include <cstring>
 #include <cwctype>
 #include <cfloat>
 #include <algorithm>
@@ -30,6 +31,7 @@ template <class T> static T min(T a, T b) { return a < b ? a : b; }
 template <class T> static T max(T a, T b) { return a < b ? b : a; }
 
 #include "sel_core.inc"
+#include "sel_audit.inc"
 
 // ------------------------------------------------------------------ tests --
 static int g_failed = 0, g_total = 0;
@@ -197,6 +199,50 @@ int main() {
         TtSplitChars(en);
         Expect(en.cells.size() == 3 && en.cells[0].text == L"c" && en.cells[0].l == 50,
                "LTR tiles stay left-to-right");
+    }
+
+    // ---- the sparse audit's verdict (the user's book, in numbers) ---------
+    // build 50 shipped with the gate deaf to exactly the shape their pages
+    // carry: a handful of dead paragraph-boundary lines in an otherwise
+    // served layer (~5% of the ink rows) sailed under the 10% floor and no
+    // OCR ever flew to fill them. These rasters pin the new verdict.
+    {
+        const int GW = 480, GH = 640, BAND = 4, SPACING = 16, NBANDS = 40;
+        std::vector<unsigned char> gray((size_t)GW * GH, 230);   // paper
+        for (int b = 0; b < NBANDS; b++)
+            for (int y = b * SPACING; y < b * SPACING + BAND && y < GH; y++)
+                memset(&gray[(size_t)y * GW], 40, GW);           // a text line's ink
+        auto cover = [&](std::vector<int> dead) {                // cells over every
+            std::vector<TxtCell> cells;                          // band except `dead`
+            int skip = 0;
+            for (int b = 0; b < NBANDS; b++) {
+                bool isDead = skip < (int)dead.size() && dead[skip] == b;
+                if (isDead) { skip++; continue; }
+                TxtCell c; c.l = 40; c.r = 440; c.t = (float)(b * SPACING);
+                c.b = (float)(b * SPACING + BAND); c.word = (int)cells.size();
+                cells.push_back(c);
+            }
+            return cells;
+        };
+        int holes = -1;
+        // the regression shape: TWO dead paragraph-boundary lines (8 of 160
+        // ink rows, exactly 5%) - build 49's gate said "not sparse", the
+        // rescue never flew, the holes stayed forever
+        bool sparse = TtLayerSparseRaster(gray.data(), GW, GH, GW, GH,
+                                          cover({3, 11}), &holes);
+        Expect(sparse && holes == 2 * BAND,
+               "two dead paragraph lines (5% of ink) ARE sparse now");
+        // a lone dead footer stays quiet - no OCR storm over page furniture
+        sparse = TtLayerSparseRaster(gray.data(), GW, GH, GW, GH,
+                                     cover({NBANDS - 1}), &holes);
+        Expect(!sparse, "one dead footer line (2.5%) stays quiet");
+        // a served page keeps itself - no flight, no adoption
+        sparse = TtLayerSparseRaster(gray.data(), GW, GH, GW, GH, cover({}), &holes);
+        Expect(!sparse && holes == 0, "a fully covered layer is not sparse");
+        // paper only, no ink at all: nothing to audit
+        std::vector<unsigned char> blank((size_t)GW * GH, 230);
+        Expect(!TtLayerSparseRaster(blank.data(), GW, GH, GW, GH, cover({}), &holes),
+               "a blank page audits to not-sparse");
     }
 
     printf("%d checks, %d failed\n", g_total, g_failed);

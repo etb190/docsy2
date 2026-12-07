@@ -187,10 +187,6 @@ static void AiOcrArrive(AiOcrPayload* pl);   // lands on the UI thread (WM_APP +
                                              // defined below, beside the pumps it re-kicks
 
 static bool AiOcrPrewarm(DocState& D, int pageIdx) {
-    if (g_safeMode) return false;            // the crash-aware stand-down: the last
-                                             // session died, so this one reads and
-                                             // selects without the OCR pipeline until
-                                             // a normal close re-arms it
     if (g_ocrFlight.busy) return true;      // a page is already flying: the caller parks
     OcrTessKick();                          // the engine's init runs on its own thread;
                                             // this one never waits for it
@@ -237,7 +233,6 @@ static struct AiOcrKickInstall {
 static std::mutex g_auditQm;
 static std::set<int> g_auditQ;              // pages with an audit job pending
 static bool AiAuditKick(DocState& D, int i) {
-    if (g_safeMode) return false;            // no audit renders either, same law
     if (!D.id || !D.doc || i < 0 || i >= D.n) return false;
     if (D.pflip.count(i) && D.pflip[i]) return false;   // mirrored render: the cells'
                                                         // geometry is not the raster's
@@ -533,7 +528,11 @@ static void AiOcrArrive(AiOcrPayload* pl) {
                 try { adoptOcr = !agray.empty() &&
                                  (!TtLayerSparseRaster(agray.data(), agw, agh, pt.w, pt.h,
                                                        scaled, &ohh) ||
-                                  ohh + agh / 80 < nh); }
+                                  ohh + agh / 110 < nh); }   // the margin is ONE text
+                                                             // line's worth, the same
+                                                             // unit the verdict itself
+                                                             // counts in - a two-line
+                                                             // rescue must survive it
                 catch (...) { adoptOcr = false; }
             }
             if (adoptOcr) {
