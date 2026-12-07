@@ -606,6 +606,54 @@ static void AiRangeStart(const std::wstring& path, int first, int last, int what
                                            // idle tail scales with what the
                                            // pages actually cost (see AiRangeTick)
 }
+// ---- the heapwatch session driver (--aitest) ------------------------------
+// CI-only: replays the churn of a real reading session - fresh page builds,
+// parks and rebuilds, OCR prewarms whose landings install and adopt, the
+// screenshot composite - under the heap-validating build (DOC_HEAPWATCH),
+// where every allocation walks the whole heap and freed blocks stay
+// poisoned. A corrupter is caught at the heap operation RIGHT AFTER its
+// write, with a stack in crash.log, instead of minutes later inside
+// whichever allocation happens to run next (the user's record #86).
+static bool g_hwOn = false;
+static int g_hwCycles = 6, g_hwCycle = 0, g_hwPage = 0, g_hwShots = 0;
+static std::wstring g_hwDoc, g_hwOut;
+static void AiHwTick() {
+    if (!g_hwOn) { KillTimer(g.main, 4716); return; }
+    DocState& D = DVF();
+    if (!D.n || D.path != g_hwDoc) {
+        if (!g_hwDoc.empty()) Open(D, g_hwDoc);   // the normal Ctrl+O road
+        return;
+    }
+    int i = g_hwPage++;
+    TtFor(D, i);                        // a fresh native build (+ its audit booking)
+    auto it = D.txt.find(i);
+    if (it != D.txt.end()) it->second.parked = true;   // the pumps' park shell
+    TtFor(D, i);                        // a rebuild under the park shell
+    if ((g_hwCycle + i) % 3 == 0) AiOcrPrewarm(D, i);  // flights book; landings
+                                                       // install and adopt
+    if (g_hwPage >= D.n) {
+        g_hwPage = 0; g_hwCycle++;
+        RECT rc; GetClientRect(g.main, &rc);
+        wchar_t png[520];
+        _snwprintf_s(png, _TRUNCATE, L"%s\aihw-%d.png", g_hwOut.c_str(), g_hwCycle);
+        if (Shot(png, rc.right, rc.bottom) == 0) g_hwShots++;
+        DeleteFileW(png);
+        if (g_hwCycle >= g_hwCycles) {  // done: the report, then a clean exit
+            KillTimer(g.main, 4716);
+            std::wstring rep = g_hwOut + L"\aihw.txt";
+            HANDLE h = CreateFileW(rep.c_str(), GENERIC_WRITE, 0, nullptr,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                char b[160];
+                int n = _snprintf_s(b, sizeof(b), _TRUNCATE,
+                    "aihw ok pages=%d shots=%d cycles=%d\r\n",
+                    D.n, g_hwShots, g_hwCycle);
+                DWORD w = 0; WriteFile(h, b, (DWORD)n, &w, nullptr); CloseHandle(h);
+            }
+            PostQuitMessage(0);
+        }
+    }
+}
 static void AiRangeTick() {
     if (!g_range.active) { KillTimer(g.main, 4714); return; }
     if ((g_range.what == 0 || g_range.what == 3) && !g_sumCtr[SUM_DOC]) return;

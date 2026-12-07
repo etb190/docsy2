@@ -218,6 +218,43 @@ jobs:
           }
           "layer audit passed: the partial layer was caught and the engine read past it" | Out-File -Append ocrtest-log.txt
           Get-Content ocrtest-log.txt
+      - name: Heapwatch session driver (the crash hunt)
+        shell: pwsh
+        run: |
+          # A second exe with the CRT debug heap: every allocation walks the
+          # whole heap and freed blocks stay poisoned, so a corrupter is
+          # caught at the heap operation RIGHT AFTER its write, with docsy's
+          # own stack in crash.log. Plain release builds find the corruption
+          # minutes later, wherever allocates next (the user's record #86).
+          "heapwatch session driver" | Out-File hwlog.txt
+          $env:WX_BUILD_NUM = "$env:GITHUB_RUN_NUMBER"
+          cl /nologo /std:c++20 /utf-8 /EHsc /O1 /GS- /GL /MT /DNDEBUG /DUNICODE /D_UNICODE /DDOC_HEAPWATCH /D"WX_BUILD_NUM=$env:GITHUB_RUN_NUMBER" /I"wv2\build\native\include" /Fe:docsy-hw.exe src\main.cpp src\word_bridge.cpp src\docsy.res src\pdfium.res src\tess.res /link /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /LTCG /MAP:docsy-hw.map /MAPINFO:EXPORTS /FILEALIGN:512 /NODEFAULTLIB:libucrt.lib /MANIFEST:EMBED /MANIFESTINPUT:src\app.manifest /LIBPATH:"wv2\build\native\x64" WebView2LoaderStatic.lib advapi32.lib comctl32.lib winmm.lib ws2_32.lib winhttp.lib ucrt.lib > hwbuild.log 2>&1
+          if (-not (Test-Path .\docsy-hw.exe)) { Get-Content hwbuild.log; exit 1 }
+          python ci/make_aitest_doc.py aitest.pdf
+          $hw = "$env:RUNNER_TEMP\hw"; New-Item -ItemType Directory -Force -Path $hw | Out-Null
+          $cl = "$env:LOCALAPPDATA\Docsy\AI\crash.log"
+          if (Test-Path $cl) { Remove-Item $cl -Force }
+          $p = Start-Process .\docsy-hw.exe -ArgumentList '--aitest',"doc=$PWD\aitest.pdf","out=$hw" -PassThru
+          if (-not $p.WaitForExit(300000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; "driver timed out after 300s" | Out-File -Append hwlog.txt; Get-Content $cl -ErrorAction SilentlyContinue | Out-File -Append hwlog.txt; Get-Content hwlog.txt; exit 1 }
+          "driver exit: $($p.ExitCode)" | Out-File -Append hwlog.txt
+          if ($p.ExitCode -ne 0) { Get-Content $cl -ErrorAction SilentlyContinue | Out-File -Append hwlog.txt; Get-Content hwlog.txt; exit 1 }
+          Get-Content "$hw\aihw.txt" | Out-File -Append hwlog.txt
+          $hits = Select-String -Path $cl -Pattern 'heapwatch' -ErrorAction SilentlyContinue
+          if ($hits) { "HEAP CORRUPTION CAUGHT:" | Out-File -Append hwlog.txt; Get-Content $cl | Out-File -Append hwlog.txt; Get-Content hwlog.txt; exit 1 }
+          "heapwatch green: no corruption through the full session churn" | Out-File -Append hwlog.txt
+          Get-Content hwlog.txt
+
+      - name: Upload heapwatch evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: heapwatch
+          path: |
+            hwlog.txt
+            docsy-hw.map
+            crash.log
+          if-no-files-found: ignore
+
       - name: Publish
         if: always() && steps.persist.conclusion == 'success'
         shell: bash

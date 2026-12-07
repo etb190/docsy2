@@ -4,6 +4,7 @@ static void AiOverlayLayout(bool early);    // the AI panel's bounds ride every 
                                              // rides common.h's prototype (specified once per scope)
 static void AiIndexTick();                  // the AI workers' pumps ride the main timer
 static void AiRangeTick();
+static void AiHwTick();                     // the heapwatch driver (ai_ui2.inl)
 static void AiHandleEvent(AiEv* e);
 static void AiOcrArrive(AiOcrPayload* pl);  // the OCR flight's landing (async page text)
 
@@ -839,6 +840,7 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == 4713) { AiIndexTick(); return 0; }   // the AI index's OCR pump: one
                                                        // page per tick, like the find scan
         if (wp == 4714) { AiRangeTick(); return 0; }   // the AI range extraction's pump
+        if (wp == 4716) { AiHwTick(); return 0; }      // the heapwatch driver's churn
         if (wp == 4721) {                              // the summary seat's idle prewarm:
             KillTimer(h, 4721);                        // one shot, two and a half seconds
             SumPrewarm();                              // in - the navigator is built and

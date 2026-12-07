@@ -105,7 +105,30 @@ static void CrashTerminate() {
     abort();   // the default terminate's own end
 }
 
+#ifdef DOC_HEAPWATCH
+#include <crtdbg.h>
+// the heap-validating build: every allocation walks the whole heap and freed
+// blocks stay poisoned, so a corrupter is caught at the heap operation RIGHT
+// AFTER its write - a plain release build finds it minutes later, wherever
+// allocates next (the user's record #86 detonated inside the range pump's
+// tick, twenty-one minutes after launch). The report hook turns the CRT's
+// heap verdict into a crash.log record with a stack, then fails fast.
+static int HeapWatchHook(int type, wchar_t*, int* ret) {
+    if (type == 2 /* _CRT_ERROR */) {
+        CrashLogWrite("heapwatch", nullptr, (unsigned long)type);
+        TerminateProcess(GetCurrentProcess(), 0xDEAD0045ul);
+    }
+    if (ret) *ret = 0;
+    return 0;
+}
+#endif
+
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
+#ifdef DOC_HEAPWATCH
+    _CrtSetReportHookW(HeapWatchHook);
+    _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_CHECK_ALWAYS_DF |
+                   _CRTDBG_DELAY_FREE_MEM_DF);
+#endif
     SetUnhandledExceptionFilter(CrashFilter);
     std::set_terminate(CrashTerminate);
     // the persistence self-test runs before anything else - no bridge, no
@@ -167,6 +190,17 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     // app probes 127.0.0.1:8791-8799 once and routes its AI traffic there
     StartWordBridge();
     int argc = 0; wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool aitest = argc >= 2 && !lstrcmpW(argv[1], L"--aitest");
+    if (aitest) {   // the heapwatch driver's parameters, read before the window:
+                    // doc=<path> to open, cycles=<n> of churn, out=<dir> for the
+                    // report and the shot pngs
+        for (int a = 2; a < argc; a++) {
+            const wchar_t* v = argv[a];
+            if (wcsncmp(v, L"doc=", 4) == 0) g_hwDoc = v + 4;
+            else if (wcsncmp(v, L"out=", 4) == 0) g_hwOut = v + 4;
+            else if (wcsncmp(v, L"cycles=", 7) == 0) g_hwCycles = _wtoi(v + 7);
+        }
+    }
     bool shot = argc >= 4 && !lstrcmpW(argv[1], L"--shot");
     bool ocrtest = argc >= 3 && !lstrcmpW(argv[1], L"--ocrtest");
     g.quiet = shot || ocrtest; g.hinst = hi; g_sync = shot || ocrtest;   // shots render
@@ -689,6 +723,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
                    wr.right - wr.left, wr.bottom - wr.top, FALSE);
     ShowWindow(g.main, zoomed ? SW_SHOWMAXIMIZED : show);
     UpdateWindow(g.main);
+    if (aitest) {                            // the heapwatch driver: a reader
+        g_hwOn = true;                       // session's churn under heap validation
+        SetTimer(g.main, 4716, 500, nullptr);
+    }
     SetTimer(g.main, 4721, 2500, nullptr);   // the summary navigator's idle prewarm:
                                              // its hidden seat builds itself before
                                              // the first click needs it
