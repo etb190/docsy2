@@ -113,7 +113,7 @@ static void CrashTerminate() {
 // allocates next (the user's record #86 detonated inside the range pump's
 // tick, twenty-one minutes after launch). The report hook turns the CRT's
 // heap verdict into a crash.log record with a stack, then fails fast.
-static int HeapWatchHook(int type, wchar_t*, int* ret) {
+static int HeapWatchHook(int type, char*, int* ret) {
     if (type == 2 /* _CRT_ERROR */) {
         CrashLogWrite("heapwatch", nullptr, (unsigned long)type);
         TerminateProcess(GetCurrentProcess(), 0xDEAD0045ul);
@@ -125,7 +125,7 @@ static int HeapWatchHook(int type, wchar_t*, int* ret) {
 
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
 #ifdef DOC_HEAPWATCH
-    _CrtSetReportHookW(HeapWatchHook);
+    _CrtSetReportHook(HeapWatchHook);
     _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_CHECK_ALWAYS_DF |
                    _CRTDBG_DELAY_FREE_MEM_DF);
 #endif
