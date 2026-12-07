@@ -987,34 +987,157 @@ static bool TtLayerHoled(const TxtPage& pt) {
 
 // The layer/OCR merge: the hidden layer's letters keep every line they really
 // map, the recognizer's letters land only where the layer left voids - the
-// dead lines and the dead half-lines the hole detector caught. A recognizer
-// letter that sits on a native letter is dropped: the file's own glyphs,
-// diacritics included, always win, and nothing copies out doubled. The test is
-// pure box math - vertical bands that touch, and x-ranges sharing at least 40%
-// of the recognizer letter's width (its tiles are proportional estimates cut
-// out of the word box; the layer's boxes are the font's own).
+// dead lines and the dead half-lines the hole detector caught. The hard part
+// is that the two sides' boxes speak different dialects: the layer's letters
+// carry the font's own tight boxes, the recognizer's words carry ink-hugging
+// boxes padded for ascenders and diacritics and drifted a couple of DIPs off
+// the glyphs. Let those boxes speak raw and the page doubles - padded tiles
+// graze past the layer's letters and survive the dedupe, then smear a band's
+// bottom past the next line's top until TtLines merges physical lines and
+// x-sorting interleaves their words into garbage. So the merge makes the
+// recognizer's words conform to the layer's geometry instead:
+//
+//   - every word is assigned to the native band it vertically overlaps (the
+//     layer's bands are tight and trustworthy), and its letters snap to that
+//     band's exact extent - the padding evaporates;
+//   - a word the band's native letters already span is dropped whole (whole-
+//     word x-coverage survives the drift that breaks thin-tile overlap tests);
+//   - only a word over a true void survives, cut into letters with the same
+//     proportional tiles TtSplitChars has always shipped (an RTL word tiles
+//     from the right), trimmed once more per tile against the band's letters;
+//   - words no band reached keep the recognizer's OWN line ordinal (Windows
+//     hands the words over grouped per line), snapped to their line's median
+//     extent - no geometric clustering to smear.
+//
+// Words arrive in the cells the OCR loop pushed (one box = one word, the
+// line ordinal in c.line); letters leave in out, and TtLines rebuilds the
+// merged page's lines afterwards.
 static void TtMergeLayer(const std::vector<TxtCell>& nat,
-                         const std::vector<TxtCell>& ocr,
+                         const std::vector<TxtCell>& words,
                          std::vector<TxtCell>& out) {
     out = nat;
-    if (ocr.empty()) return;
-    if (nat.empty()) { out = ocr; return; }
-    std::vector<const TxtCell*> ns;                   // the native letters sorted
-    for (const TxtCell& c : nat) ns.push_back(&c);    // by top, so each recognizer
-    std::sort(ns.begin(), ns.end(),                   // letter tests a thin band
-              [](const TxtCell* a, const TxtCell* b) { return a->t < b->t; });
-    for (const TxtCell& oc : ocr) {
-        bool dup = false;
-        for (const TxtCell* nc : ns) {
-            if (nc->t > oc.b) break;                  // everything lower sits past it
-            if (nc->b < oc.t) continue;               // the bands do not touch
-            float nd = (nc->t + nc->b) * 0.5f, od = (oc.t + oc.b) * 0.5f;
-            float sep = nd > od ? nd - od : od - nd;
-            if (sep > max(0.7f * (nc->b - nc->t), 3.0f)) continue;   // another line
-            float x0 = max(oc.l, nc->l), x1 = min(oc.r, nc->r);
-            if (x1 > x0 && (x1 - x0) >= 0.4f * (oc.r - oc.l)) { dup = true; break; }
+    if (words.empty()) return;
+    if (nat.empty()) {                       // nothing to conform to: the pure-scan
+        for (const TxtCell& w : words) {     // shape - words as they came
+            out.push_back(w);
         }
-        if (!dup) out.push_back(oc);
+        return;
+    }
+
+    // the native bands: the layer's letters clustered the way TtLines clusters
+    // them, plus each band's letters kept sorted by x for the coverage tests
+    struct Band { float top = 0, bottom = 0; std::vector<int> byX; };
+    float hMed = 0;
+    {
+        std::vector<float> hs;
+        for (const TxtCell& c : nat) if (c.b > c.t) hs.push_back(c.b - c.t);
+        if (hs.empty()) return;
+        std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
+        hMed = max(1.0f, hs[hs.size() / 2]);
+    }
+    std::vector<int> order(nat.size());
+    for (int k = 0; k < (int)nat.size(); k++) order[k] = k;
+    std::sort(order.begin(), order.end(),
+              [&](int a, int b) { return nat[a].t < nat[b].t; });
+    std::vector<Band> bands;
+    for (int k : order) {
+        const TxtCell& c = nat[k];
+        if (bands.empty() || c.t > bands.back().bottom + 0.1f * hMed)
+            bands.push_back(Band{ c.t, c.b, {} });
+        else if (c.b > bands.back().bottom) bands.back().bottom = c.b;
+        bands.back().byX.push_back(k);
+    }
+    for (Band& b : bands)
+        std::sort(b.byX.begin(), b.byX.end(),
+                  [&](int a, int c) { return nat[a].l < nat[c].l; });
+
+    // the two streams number their words independently and TtLines groups per
+    // band by that ordinal - a same-id pair in one band would fuse a layer
+    // word with its filler, so the recognizer's words ride past the layer's
+    // whole id range
+    int idBase = 0;
+    for (const TxtCell& c : nat) idBase = max(idBase, c.word + 1);
+
+    // the strong-character probe: a word's tiles run in its own reading
+    // direction (an Arabic word's logical first letter is its rightmost tile)
+    auto rtlWord = [](const std::wstring& t) {
+        for (wchar_t ch : t) {
+            if ((ch >= 0x0590 && ch <= 0x05FF) || (ch >= 0x0600 && ch <= 0x06FF)) return true;
+            if ((ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z')) return false;
+        }
+        return false;
+    };
+    // cut one word into letter tiles across its box, snapped to a band extent;
+    // keep is the per-tile verdict (0 = keep, 1 = sits on a native letter)
+    auto cutWord = [&](const TxtCell& w, float top, float bottom,
+                       const std::vector<int>* natives) {
+        int n = max(1, (int)w.text.size());
+        float wl = (w.r - w.l) / n;
+        bool rtl = rtlWord(w.text);
+        for (int j = 0; j < n; j++) {
+            int tile = rtl ? (n - 1 - j) : j;
+            TxtCell c;
+            c.text.assign(1, w.text[j]);
+            c.l = w.l + wl * tile; c.r = w.l + wl * (tile + 1);
+            c.t = top; c.b = bottom;
+            c.word = w.word + idBase;
+            if (natives) {                   // the layer's own glyphs win the stretch
+                bool dup = false;
+                for (int qi : *natives) {
+                    const TxtCell& nc = nat[qi];
+                    if (nc.l > c.r) break;   // sorted by x: the rest sits past it
+                    if (nc.r < c.l) continue;
+                    float x0 = max(c.l, nc.l), x1 = min(c.r, nc.r);
+                    if (x1 > x0 && (x1 - x0) >= 0.4f * (c.r - c.l)) { dup = true; break; }
+                }
+                if (dup) continue;
+            }
+            out.push_back(std::move(c));
+        }
+    };
+
+    // pass one: words that reach a native band
+    std::vector<const TxtCell*> stray;       // words no band reached
+    for (const TxtCell& w : words) {
+        if (w.text.empty() || w.r <= w.l || w.b <= w.t) continue;
+        float wh = w.b - w.t;
+        int best = -1; float bestOv = 0;
+        for (int k = 0; k < (int)bands.size(); k++) {
+            float ov = min(w.b, bands[k].bottom) - max(w.t, bands[k].top);
+            if (ov > bestOv) { bestOv = ov; best = k; }
+        }
+        if (best < 0 || bestOv < 0.5f * wh) { stray.push_back(&w); continue; }
+        const Band& b = bands[best];
+        // whole-word x-coverage: the drift that breaks a thin tile's overlap
+        // test cannot hide a word the layer already names
+        float cover = 0;
+        for (int qi : b.byX) {
+            const TxtCell& nc = nat[qi];
+            if (nc.l >= w.r) break;
+            if (nc.r > w.l) cover += min(w.r, nc.r) - max(w.l, nc.l);
+        }
+        if (cover >= 0.6f * (w.r - w.l)) continue;   // the layer owns this stretch
+        cutWord(w, b.top, b.bottom, &b.byX);
+    }
+
+    // pass two: the strays, grouped by the recognizer's own line ordinal and
+    // snapped to their line's median extent - its boxes pad, its LINE grouping
+    // is the truth, and the median keeps one padded box from smearing it
+    if (!stray.empty()) {
+        std::sort(stray.begin(), stray.end(),
+                  [](const TxtCell* a, const TxtCell* b) { return a->line < b->line; });
+        size_t i = 0;
+        while (i < stray.size()) {
+            size_t j = i;
+            while (j < stray.size() && stray[j]->line == stray[i]->line) j++;
+            std::vector<float> ts, bs;
+            for (size_t k = i; k < j; k++) { ts.push_back(stray[k]->t); bs.push_back(stray[k]->b); }
+            std::nth_element(ts.begin(), ts.begin() + ts.size() / 2, ts.end());
+            std::nth_element(bs.begin(), bs.begin() + bs.size() / 2, bs.end());
+            float top = ts[ts.size() / 2], bottom = max(bs[bs.size() / 2], top + 0.5f * hMed);
+            for (size_t k = i; k < j; k++) cutWord(*stray[k], top, bottom, nullptr);
+            i = j;
+        }
     }
 }
 
@@ -1176,7 +1299,9 @@ static TxtPage* TtFor(DocState& D, int i) {
                 if (soft) {
                     auto res = s_ocr.RecognizeAsync(soft).get();
                     float kx = pt.w / ow, ky = pt.h / oh;
+                    int ln = 0;                      // the recognizer's own line
                     for (winrt::Windows::Media::Ocr::OcrLine line : res.Lines())
+                    {
                         for (winrt::Windows::Media::Ocr::OcrWord wd : line.Words()) {
                             auto r = wd.BoundingRect();
                             if (r.Width <= 0 || r.Height <= 0 || wd.Text().empty()) continue;
@@ -1186,8 +1311,12 @@ static TxtPage* TtFor(DocState& D, int i) {
                             c.r = c.l + r.Width * kx; c.b = c.t + r.Height * ky;
                             c.word = (int)pt.cells.size();   // one OCR box = one word,
                                                              // GroupWords' role here
+                            c.line = ln;      // the merge trusts the recognizer's own
+                                              // line grouping over its padded boxes
                             pt.cells.push_back(std::move(c));
                         }
+                        ln++;
+                    }
                 }
             }
         } catch (...) { /* no OCR pack / render failure: selection is just not offered here */ }
@@ -1199,11 +1328,11 @@ static TxtPage* TtFor(DocState& D, int i) {
             // the old count-based bar compared OCR words against the layer's
             // letters and could never clear it, which is how the holes shipped
             // a second time.
-            TxtPage oc; oc.w = pt.w; oc.h = pt.h;
-            oc.cells = std::move(pt.cells);
-            TtLines(oc);
-            TtSplitChars(oc);
-            TtMergeLayer(nat, oc.cells, pt.cells);
+            std::vector<TxtCell> merged;
+            TtMergeLayer(nat, pt.cells, merged);   // word boxes in, letters out,
+                                                   // conformed to the layer's bands
+            pt.cells = std::move(merged);
+            pt.lines.clear();
             TtLines(pt);       // the merged letters rebuild the page's lines
         } else {
             TtLines(pt);
