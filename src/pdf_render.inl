@@ -347,9 +347,9 @@ static DWORD WINAPI RqWorker(LPVOID) {
         }
         HBITMAP b = nullptr;
         winrt::Windows::Graphics::Imaging::SoftwareBitmap soft{ nullptr };
+        std::vector<unsigned char> ogray;    // the OCR job's gray, out at this scope:
+        int ogw = 0, ogh = 0;                // the done-push after the catch moves it
         try {
-            std::vector<unsigned char> ogray;
-            int ogw = 0, ogh = 0;
             if (j.kind == RJ_OCR) {
                 // the OCR flight's raster rides the same PDFium-first road:
                 // garbage pixels would feed the recognizer garbage text, and
