@@ -264,7 +264,9 @@ static std::condition_variable g_rqCv;
 static bool g_rqQuit = false;
 static HANDLE g_rqThread = nullptr;
 static unsigned long long g_rqSeq = 0;      // bump on every ask; the worker answers the newest first
-enum { RJ_PAGE, RJ_THUMB, RJ_OCR };   // OCR: the summary flight's OcrRasterSize text raster
+enum { RJ_PAGE, RJ_THUMB, RJ_OCR, RJ_AUDIT };   // OCR: the flight's OcrRasterSize text
+                                                // raster; AUDIT: the ink audit's 480px
+                                                // raster, no recognition on it
 struct RJob {
     int docId, page, kind;
     int w, h, rot, flip;                    // rot: quarter-turns; flip: 1=X 2=Y (RenderCore's own bits)
@@ -285,6 +287,13 @@ struct RRes {
                                             // never into a cache
     std::vector<unsigned char> gray;        // OCR jobs only: the render walked straight
     int gw = 0, gh = 0;                     // into 8-bit gray - Tesseract's own pixels
+    std::vector<unsigned char> agray;       // the audit raster: the same page at 480px,
+    int agw = 0, agh = 0;                   // rendered on THIS worker inside the same
+                                            // job - the UI thread's sparse audits are
+                                            // pure pixel math over it, no render, no
+                                            // GDI, no PDFium ever on that thread
+    bool audit = false;                     // an audit-only job: no OCR runs, the gray
+                                            // IS the audit raster
 };
 static std::vector<RJob> g_rq;              // pending, consumed by the worker
 static std::vector<RRes> g_rqDone;          // finished, drained on the UI thread
@@ -349,21 +358,35 @@ static DWORD WINAPI RqWorker(LPVOID) {
         winrt::Windows::Graphics::Imaging::SoftwareBitmap soft{ nullptr };
         std::vector<unsigned char> ogray;    // the OCR job's gray, out at this scope:
         int ogw = 0, ogh = 0;                // the done-push after the catch moves it
+        std::vector<unsigned char> agray;    // the audit raster (480px), same scope
+        int agw = 0, agh = 0;
         try {
-            if (j.kind == RJ_OCR) {
+            if (j.kind == RJ_OCR || j.kind == RJ_AUDIT) {
                 // the OCR flight's raster rides the same PDFium-first road:
                 // garbage pixels would feed the recognizer garbage text, and
                 // that text poisons the selection layer, the AI index and the
                 // summarizer alike. Tesseract eats the gray road - the render's
                 // own pixels, no BMP re-encode, no WinRT decoder - and the
                 // software roundtrip only renders when the OS recognizer must
-                // answer (the bundled engine could not be had)
-                if (OcrTessUsable())
+                // answer (the bundled engine could not be had). The AUDIT job
+                // renders only its small raster: a native page asks the UI
+                // thread to audit its cached cells against it - pure pixel
+                // math there, a real flight only if the layer proves sparse.
+                if (j.kind == RJ_AUDIT) {
                     FpuRenderGrayPage(j.path, j.page, j.w, j.h, j.rot, j.flip, ogray, &ogw, &ogh);
-                if (ogray.empty()) {
-                    bool used = false;
-                    soft = FpuRenderSoftPage(j.path, j.page, j.w, j.h, j.rot, j.flip, &used);
-                    if (!used) soft = RenderSoftDoc(j.doc, j.page, j.w, j.h, j.rot, j.flip);
+                } else {
+                    if (OcrTessUsable())
+                        FpuRenderGrayPage(j.path, j.page, j.w, j.h, j.rot, j.flip, ogray, &ogw, &ogh);
+                    if (ogray.empty()) {
+                        bool used = false;
+                        soft = FpuRenderSoftPage(j.path, j.page, j.w, j.h, j.rot, j.flip, &used);
+                        if (!used) soft = RenderSoftDoc(j.doc, j.page, j.w, j.h, j.rot, j.flip);
+                    }
+                    // the audit raster rides along in the same job - the
+                    // arrival's native-vs-OCR decision is pixel math on it
+                    FpuRenderGrayPage(j.path, j.page, 480,
+                                      max(32, (int)(480.0 * (double)j.h / (j.w > 1 ? j.w : 1) + 0.5)),
+                                      j.rot, j.flip, agray, &agw, &agh);
                 }
             } else {
                 bool used = false;
@@ -377,7 +400,11 @@ static DWORD WINAPI RqWorker(LPVOID) {
             RRes rr{ j.docId, j.page, j.kind, j.w, j.h,
                      j.kind == RJ_PAGE ? (protp | (flipp << 4)) : 0, flipp, b, j.seq,
                      std::move(soft) };
-            if (j.kind == RJ_OCR) { rr.gray = std::move(ogray); rr.gw = ogw; rr.gh = ogh; }
+            if (j.kind == RJ_OCR || j.kind == RJ_AUDIT) {
+                rr.gray = std::move(ogray); rr.gw = ogw; rr.gh = ogh;
+                if (j.kind == RJ_OCR) { rr.agray = std::move(agray); rr.agw = agw; rr.agh = agh; }
+                rr.audit = j.kind == RJ_AUDIT;
+            }
             g_rqDone.push_back(std::move(rr));
         }
         if (g.view) PostMessageW(g.view, WM_APP + 2, 0, 0);   // the drain paints the result
@@ -944,6 +971,12 @@ static int FdMatch(const TxtPage& pt, const std::wstring& query, bool matchCase,
 // UI thread. Null before ai_ui2's registrar runs (a boot instant) - the page
 // just parks empty and the next touch asks again.
 static bool (*g_ttfOcrKick)(DocState& D, int page) = nullptr;
+static bool (*g_ttfAuditKick)(DocState& D, int page) = nullptr;   // the ink audit's
+                                            // enqueue: a 480px raster job on the render
+                                            // worker, fire and forget - the UI thread
+                                            // never renders for an audit (build 47 did,
+                                            // and the app died at launch on the machine
+                                            // whose book walked this path every page)
 
 // The one OCR engine, created on first touch from the user's languages (no pack
 // means selection is quietly off). Shared by the synchronous build below and by
@@ -1068,36 +1101,29 @@ static bool TtNativeBuild(DocState& D, int i, TxtPage& pt) {
 // native-first order then caches the holes forever: whole lines select as
 // nothing, the exact patch the screenshots caught (the SAME lines missing on
 // every build, through two entirely different OCR raster roads - the holes
-// are fixed in the file, not in the recognizer). This renders the page
-// small, finds the rows that carry ink, and counts how many of them no cell
+// are fixed in the file, not in the recognizer). This audits a raster the
+// RENDER WORKER rendered (the 480px one the flight and the audit job carry
+// home): finds the rows that carry ink and counts how many of them no cell
 // covers. A layer that leaves whole line-bands bare is sparse: it keeps
-// serving (partial selection beats none) but the page parks for the flight,
-// whose read wins the cache when it lands - AiOcrArrive audits both layers
-// and keeps the fuller one.
-static bool TtLayerSparse(DocState& D, int i, const std::vector<TxtCell>& cells, int* holesOut) {
+// serving (partial selection beats none) but the page hands itself to the
+// flight, whose read wins the cache when it lands - AiOcrArrive audits both
+// layers and keeps the fuller one. PURE PIXEL MATH: no PDFium, no GDI, no
+// render on the calling thread - build 47 rendered here and the app died at
+// launch for it.
+static bool TtLayerSparseRaster(const unsigned char* gray, int gw, int gh,
+                                double pageW, double pageH,
+                                const std::vector<TxtCell>& cells, int* holesOut) {
     if (holesOut) *holesOut = 0;
-    int flip = D.pflip.count(i) ? D.pflip[i] : 0;
-    if (flip) return false;                 // mirrored render: the cells' geometry is
-                                            // not the raster's - give the layer the benefit
-    int aw = 480;                           // the audit needs line-band geometry,
-                                            // not pixels: a small render is ~5ms
-    int ah = (int)(aw * (double)D.ph[i] / (D.pw[i] > 1 ? (double)D.pw[i] : 1.0) + 0.5);
-    if (ah < 32) ah = 32;
-    if (ah > 4000) ah = 4000;
-    std::vector<unsigned char> gray;
-    int gw = 0, gh = 0, minG = -1, maxG = -1;
-    long long sumG = -1;
-    int rot = D.prot.count(i) ? D.prot[i] : 0;
-    if (!FpuRenderGrayPage(D.path, i, aw, ah, rot, flip, gray, &gw, &gh, &minG, &maxG, &sumG) ||
-        gray.empty() || !gw || !gh || sumG < 0)
-        return false;                       // no raster: the layer keeps the page
+    if (!gray || gw < 32 || gh < 32 || pageW <= 1.0 || pageH <= 1.0) return false;
+    long long sumG = 0;
+    for (int i = 0, n = gw * gh; i < n; i++) sumG += gray[i];
     int thr = (int)(sumG / ((double)gw * gh)) - 60;   // adaptive: a light scan's text
     if (thr < 100) thr = 100;                         // still reads as ink, JPEG noise
     if (thr > 200) thr = 200;                         // on white still reads as paper
     // per-row coverage by the cells (cells live in the same render space the
     // raster does - TtNativeBuild rotated them there itself)
     std::vector<unsigned char> covered(gh, 0);
-    double sy = (double)gh / (D.ph[i] > 1 ? (double)D.ph[i] : 1.0);
+    double sy = (double)gh / pageH;
     for (const auto& c : cells) {
         if (c.r - c.l < 0.5f) continue;     // a degenerate box selects nothing
         int y0 = (int)(c.t * sy), y1 = (int)(c.b * sy);
@@ -1119,11 +1145,16 @@ static bool TtLayerSparse(DocState& D, int i, const std::vector<TxtCell>& cells,
     if (holesOut) *holesOut = holeRows;
     // worth keeping sits on nearly everything; worth replacing leaves whole
     // line-bands bare (>= 10% of the ink rows, at least one text line's worth
-    // of hole, and a page that carries real ink at all). The layer must also
-    // cover SOMETHING (>= 10 ink rows): a layer that touches no ink at all is
-    // the photo-with-caption shape, where an OCR storm helps nobody.
+    // of hole, and a page that carries real ink at all). The floors ride the
+    // raster's height (a text line is roughly a hundredth of it), so the same
+    // audit answers the same on the 480px raster and on ocrtest's full read.
+    // The layer must also cover SOMETHING (two lines' worth): a layer that
+    // touches no ink at all is the photo-with-caption shape, where an OCR
+    // storm helps nobody.
+    int lineRows = gh / 110 < 3 ? 3 : gh / 110;
     int coveredRows = inkRows - holeRows;
-    return inkRows >= 20 && coveredRows >= 10 && holeRows >= 8 && holeRows * 10 >= inkRows;
+    return inkRows >= lineRows * 3 && coveredRows >= lineRows * 2 &&
+           holeRows >= lineRows && holeRows * 10 >= inkRows;
 }
 
 // Per-page text geometry, built lazily on first touch (cursor, press or a
@@ -1151,16 +1182,14 @@ static TxtPage* TtFor(DocState& D, int i) {
     try { native = TtNativeBuild(D, i, pt); } catch (...) { native = false; }
     if (native) {
         TtLines(pt);        // TtLines sorts every RTL line into reading order itself
-        // the ink audit: a layer that sits on only part of the page's ink
-        // keeps serving (the user selects what the layer has) but parks the
-        // page for the flight - whose read replaces this cache wholesale when
-        // it lands (AiOcrArrive audits both and keeps the fuller one)
-        int holes = 0;
-        try { pt.sparse = TtLayerSparse(D, i, pt.cells, &holes); } catch (...) { pt.sparse = false; }
-        if (pt.sparse) {
-            OcrTessKick();
-            if (g_ttfOcrKick && g_ttfOcrKick(D, i)) pt.parked = true;
-        }
+        // the ink audit rides the worker: this fresh native page asks for its
+        // 480px audit raster (fire and forget, ~5ms there) and the landing's
+        // pure-math audit decides - a sparse layer marks the page for the
+        // flight there, whose read replaces this cache wholesale when it
+        // lands. NEVER a render on this thread: build 47 audited with a GDI
+        // render right here and the app died at launch on the machine whose
+        // book walked this path every page.
+        if (g_ttfAuditKick) g_ttfAuditKick(D, i);
     } else {
         pt.cells.clear();
         pt.lines.clear();

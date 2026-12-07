@@ -69,6 +69,12 @@ struct AiOcrPayload {                    // one finished OCR page, marshaled hom
                                          // waiting pump moves on instead of
                                          // re-asking forever
     std::vector<TxtCell> cells;          // boxes in OCR pixels
+    bool audit = false;                  // an audit-only landing: no recognition ran,
+                                         // cells stay empty, agray carries the 480px
+                                         // raster the UI thread's sparse audit runs on
+    std::vector<unsigned char> agray;    // the audit raster the RENDER WORKER rendered
+    int agw = 0, agh = 0;                // inside the same job - the arrival's native-
+                                         // vs-OCR decision is pure pixel math over it
 };
 static void AiPost(AiEv* e) {
     // the main frame owns the AI event queue: its proc answers WM_APP + 71

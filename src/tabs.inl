@@ -45,9 +45,18 @@ static void RqDrain() {
     if (done.empty()) return;
     bool viewInv = false;
     for (auto& r : done) {
-        if (r.kind == RJ_OCR) {
-            AiOcrFlightArrive(r.docId, r.page, r.soft, std::move(r.gray), r.gw, r.gh);   // never a cache entry:
-                                                          // the flight owns it
+        if (r.kind == RJ_OCR || r.kind == RJ_AUDIT) {
+            // never a cache entry: the flight owns it. The audit raster rides
+            // along (the worker rendered it inside the same job), and the
+            // audit-only job posts a payload with no recognition on it at
+            // all - an audit job's gray IS its audit raster, so it swaps seats
+            if (r.audit) {
+                AiOcrFlightArrive(r.docId, r.page, r.soft, std::vector<unsigned char>(), 0, 0,
+                                  std::move(r.gray), r.gw, r.gh, true);
+            } else {
+                AiOcrFlightArrive(r.docId, r.page, r.soft, std::move(r.gray), r.gw, r.gh,
+                                  std::move(r.agray), r.agw, r.agh, false);
+            }
             continue;
         }
         if (r.kind == RJ_PAGE) {

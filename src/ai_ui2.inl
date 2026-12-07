@@ -226,9 +226,37 @@ static struct AiOcrKickInstall {
     AiOcrKickInstall() { g_ttfOcrKick = &AiOcrKickFor; }
 } g_ocrKickInstall;
 
+// The ink audit's enqueue: a 480px raster job on the render worker, fire and
+// forget - the walk never parks for it and the UI thread never renders. One
+// pending audit per page: TtFor's fresh build and the pumps' crossings both
+// ask for the same page.
+static std::mutex g_auditQm;
+static std::set<int> g_auditQ;              // pages with an audit job pending
+static bool AiAuditKick(DocState& D, int i) {
+    if (!D.id || !D.doc || i < 0 || i >= D.n) return false;
+    if (D.pflip.count(i) && D.pflip[i]) return false;   // mirrored render: the cells'
+                                                        // geometry is not the raster's
+    {
+        std::lock_guard<std::mutex> lk(g_auditQm);
+        if (!g_auditQ.insert(i).second) return true;    // already pending
+    }
+    int aw = 480;
+    int ah = (int)(480.0 * (double)D.ph[i] / (D.pw[i] > 1 ? (double)D.pw[i] : 1.0) + 0.5);
+    if (ah < 32) ah = 32;
+    if (ah > 4000) ah = 4000;
+    int rot = D.prot.count(i) ? D.prot[i] : 0;
+    RqEnqueue(D, i, RJ_AUDIT, aw, ah, rot, 0);
+    return true;
+}
+static struct AiAuditKickInstall {
+    AiAuditKickInstall() { g_ttfAuditKick = &AiAuditKick; }
+} g_auditKickInstall;
+
 static void AiOcrFlightArrive(int docId, int page,
                               winrt::Windows::Graphics::Imaging::SoftwareBitmap soft,
-                              std::vector<unsigned char>&& gray, int gw, int gh);
+                              std::vector<unsigned char>&& gray, int gw, int gh,
+                              std::vector<unsigned char>&& agray, int agw, int agh,
+                              bool audit);
                              // the drain's landing - the gray rides to the OCR thread,
                              // the software bitmap stays for the OS fallback; defined
                              // below, beside AiOcrArrive and the pumps it re-kicks
@@ -258,6 +286,8 @@ struct AiOcrGrayJob {
     int page = -1, ow = 0, oh = 0;
     std::vector<unsigned char> gray;
     int gw = 0, gh = 0;
+    std::vector<unsigned char> agray;    // the audit raster rides with the read:
+    int agw = 0, agh = 0;                // the arrival's layer decision is pixel math
 };
 static std::mutex g_ocrTxM;
 static std::condition_variable g_ocrTxCv;
@@ -289,6 +319,7 @@ static DWORD WINAPI AiOcrTxThread(LPVOID) {
                                              // neither is the page's verdict (TtFor
                                              // rebuilds both on the next touch)
         pl->cells = std::move(words);
+        pl->agray = std::move(j->agray); pl->agw = j->agw; pl->agh = j->agh;
         delete j;
         if (g.main) PostMessageW(g.main, WM_APP + 72, 0, (LPARAM)pl);
         else { delete pl; g_ocrFlight.busy = false; }   // no frame left to land on
@@ -318,8 +349,25 @@ static void AiOcrGrayPost(AiOcrGrayJob* j) {
 // moved on) frees the flight and re-kicks the waiting pumps itself.
 static void AiOcrFlightArrive(int docId, int page,
                               winrt::Windows::Graphics::Imaging::SoftwareBitmap soft,
-                              std::vector<unsigned char>&& gray, int gw, int gh) {
+                              std::vector<unsigned char>&& gray, int gw, int gh,
+                              std::vector<unsigned char>&& agray, int agw, int agh,
+                              bool audit) {
     DocState* D = DocById(docId);
+    if (audit) {
+        // the audit-only landing: no recognition ran, no flight seat was
+        // booked. The raster posts home and the arrival audits the page's
+        // cached cells against it - pure pixel math - and a sparse verdict
+        // hands the page to the real flight from there
+        if (!D || D->path.empty()) return;
+        AiOcrPayload* pl = new AiOcrPayload();
+        pl->path = D->path;
+        pl->page = page;
+        pl->audit = true;
+        pl->agray = std::move(agray); pl->agw = agw; pl->agh = agh;
+        if (g.main) PostMessageW(g.main, WM_APP + 72, 0, (LPARAM)pl);
+        else delete pl;
+        return;
+    }
     bool ours = g_ocrFlight.busy && g_ocrFlight.docId == docId &&
                 g_ocrFlight.page == page && D && !D->path.empty();
     if (!ours) {
@@ -333,6 +381,7 @@ static void AiOcrFlightArrive(int docId, int page,
     pl->path = D->path;
     pl->page = page;
     pl->ow = g_ocrFlight.ow; pl->oh = g_ocrFlight.oh;
+    pl->agray = std::move(agray); pl->agw = agw; pl->agh = agh;
     if (!gray.empty()) {          // the bundled engine's road: the OCR thread owns
         AiOcrGrayJob* j = new AiOcrGrayJob();   // the payload from here on
         j->path = pl->path;
@@ -340,6 +389,7 @@ static void AiOcrFlightArrive(int docId, int page,
         j->ow = pl->ow; j->oh = pl->oh;
         j->gray = std::move(gray);
         j->gw = gw; j->gh = gh;
+        j->agray = std::move(pl->agray); j->agw = pl->agw; j->agh = pl->agh;
         delete pl;
         AiOcrGrayPost(j);
         return;
@@ -384,17 +434,56 @@ static void AiOcrArrive(AiOcrPayload* pl) {
     std::wstring path = std::move(pl->path);
     int page = pl->page, ow = pl->ow, oh = pl->oh;
     bool ok = pl->ok;
+    bool audit = pl->audit;
+    std::vector<unsigned char> agray = std::move(pl->agray);
+    int agw = pl->agw, agh = pl->agh;
     std::vector<TxtCell> cells = std::move(pl->cells);
     delete pl;
     g_ocrFlight.busy = false;
     g_ocrFlight.page = -1;
     DocState& D = DVF();
+    if (audit) {
+        // the audit-only landing: the page's cached native cells against the
+        // worker-rendered raster - PURE PIXEL MATH, no render, no GDI, no
+        // PDFium on this thread (build 47 rendered here and died at launch
+        // for it). A sparse verdict marks the page and hands it to the real
+        // flight; the seat was busy, the audit job re-arms itself and lands
+        // again in a beat, until the seat frees.
+        { std::lock_guard<std::mutex> lk(g_auditQm); g_auditQ.erase(page); }
+        if (path.empty() || path != D.path || page < 0 || page >= D.n ||
+            agray.empty() || !agw || !agh)
+            return;
+        auto it = D.txt.find(page);
+        if (it == D.txt.end() || it->second.parked || it->second.cells.empty())
+            return;                         // scans own their own flow; nothing cached
+                                            // to audit
+        int holes = 0;
+        bool sparse = false;
+        try { sparse = TtLayerSparseRaster(agray.data(), agw, agh, D.pw[page], D.ph[page],
+                                           it->second.cells, &holes); }
+        catch (...) { sparse = false; }
+        if (!sparse) return;                // the layer sits on its ink: it keeps the page
+        it->second.sparse = true;
+        OcrTessKick();
+        AiOcrPrewarm(D, page);              // booked: the landing replaces this entry
+        if (g_ocrFlight.busy && g_ocrFlight.page != page) {
+            // the seat flew for ANOTHER page: re-arm this audit (the job is
+            // ~5ms of worker time) until the seat frees for this one
+            int rot = D.prot.count(page) ? D.prot[page] : 0;
+            {
+                std::lock_guard<std::mutex> lk(g_auditQm);
+                g_auditQ.insert(page);
+            }
+            RqEnqueue(D, page, RJ_AUDIT, agw, agh, rot, 0);
+        }
+        return;
+    }
     auto hit = D.txt.find(page);
-    // install over an UNCACHED page or a PARKED shell (TtFor's sparse-audit
-    // park, the pumps' placeholders - the flight those parks asked for is
-    // THIS landing), never over a live entry: a page somebody already built
-    // keeps what it built
-    bool blocked = hit != D.txt.end() && !hit->second.parked;
+    // install over an UNCACHED page, a PARKED shell (the pumps' placeholders -
+    // the flight those parks asked for is THIS landing), or a LIVE page the
+    // audit proved sparse (its flight is THIS landing). Never over a live
+    // full entry: a page the layer serves completely keeps what it built.
+    bool blocked = hit != D.txt.end() && !hit->second.parked && !hit->second.sparse;
     if (!path.empty() && path == D.path && page >= 0 && page < D.n && !blocked) {
         TxtPage pt; pt.w = D.pw[page]; pt.h = D.ph[page];
         // The engine text layer first, KillerPDF's own order: a page the
@@ -418,7 +507,11 @@ static void AiOcrArrive(AiOcrPayload* pl) {
             // would otherwise cache them forever
             int nh = 0;
             bool nsparse = false;
-            try { nsparse = TtLayerSparse(D, page, pt.cells, &nh); } catch (...) { nsparse = false; }
+            bool mirrored = D.pflip.count(page) && D.pflip[page];
+            try { nsparse = !mirrored && !agray.empty() &&
+                             TtLayerSparseRaster(agray.data(), agw, agh, pt.w, pt.h,
+                                                 pt.cells, &nh); }
+            catch (...) { nsparse = false; }
             bool adoptOcr = false;
             std::vector<TxtCell> scaled;
             if (nsparse && ok && !cells.empty()) {
@@ -432,7 +525,10 @@ static void AiOcrArrive(AiOcrPayload* pl) {
                     scaled.push_back(std::move(t2));
                 }
                 int ohh = 0;
-                try { adoptOcr = !TtLayerSparse(D, page, scaled, &ohh) || ohh + 8 < nh; }
+                try { adoptOcr = !agray.empty() &&
+                                 (!TtLayerSparseRaster(agray.data(), agw, agh, pt.w, pt.h,
+                                                       scaled, &ohh) ||
+                                  ohh + agh / 80 < nh); }
                 catch (...) { adoptOcr = false; }
             }
             if (adoptOcr) {
@@ -542,29 +638,16 @@ static void AiRangeTick() {
             try { native = TtNativeBuild(D, p - 1, nat); } catch (...) { native = false; }
             if (native) {
                 TtLines(nat);   // TtLines sorts every RTL line into reading order itself
-                // the ink audit: a layer sitting on only part of the page's
-                // ink (a publisher's hidden scan-OCR missed lines) parks the
-                // page for the flight - the entry stays parked WITH its cells
-                // (partial text beats none, and the landing replaces it: the
-                // arrival installs over parked shells), and this pump breaks
-                // exactly like the scanned-page park below
-                int holes = 0;
-                try { nat.sparse = TtLayerSparse(D, p - 1, nat.cells, &holes); }
-                catch (...) { nat.sparse = false; }
-                // one attempt per page: a page the audit already parked (its
-                // flight failed and the failure park kept the sparse cells, or
-                // one is flying right now) must not re-kick every tick - a
-                // page that keeps failing would loop this pump forever. The
-                // failed park caches the layer LIVE (below), the pump reads
-                // its partial text and moves on.
-                bool prevSparse = it != D.txt.end() && it->second.sparse;
-                bool flying = nat.sparse && !prevSparse && AiOcrPrewarm(D, p - 1);
-                nat.parked = flying;
                 nat.tick = ++D.tick;
                 D.txt[p - 1] = std::move(nat);
                 TtTrim(D, p - 1);
                 it = D.txt.find(p - 1);
-                if (flying) { parked = true; break; }   // the landing re-kicks this pump
+                // the ink audit rides the worker: a fire-and-forget 480px job
+                // (~5ms there - this walk NEVER parks for it and the UI thread
+                // never renders, which is what killed build 47 at launch). A
+                // sparse verdict marks the cached page and hands it to the
+                // flight, whose landing replaces this entry wholesale.
+                AiAuditKick(D, p - 1);
             } else if (it == D.txt.end()) {
                 // No engine text: fire the OCR flight (its render is the only
                 // this-thread step) and PARK - the old pump called TtFor here
@@ -887,21 +970,12 @@ static void AiIndexTick() {
         try { native = TtNativeBuild(D, p, nat); } catch (...) { native = false; }
         if (native) {
             TtLines(nat);   // TtLines sorts every RTL line into reading order itself
-            // the ink audit, as in the range pump: a sparse layer parks the
-            // page (with its cells) for the flight, whose landing replaces
-            // this entry wholesale
-            int holes = 0;
-            try { nat.sparse = TtLayerSparse(D, p, nat.cells, &holes); }
-            catch (...) { nat.sparse = false; }
-            // one attempt per page, as in the range pump: an already-parked
-            // sparse page (flight failed or flying) caches live and moves on
-            bool prevSparse = it != D.txt.end() && it->second.sparse;
-            bool flying = nat.sparse && !prevSparse && AiOcrPrewarm(D, p);
-            nat.parked = flying;
             nat.tick = ++D.tick;
             D.txt[p] = std::move(nat);   // replaces a parked shell under the same key
             TtTrim(D, p);
             it = D.txt.find(p);
+            AiAuditKick(D, p);   // the worker's fire-and-forget audit, as in the
+                                 // range pump: never a render on this thread
         } else if (it == D.txt.end()) {
             if (AiOcrPrewarm(D, p)) return;   // parked; the flight's arrival continues
             // no engine text and no OCR seat: a placeholder the index moves

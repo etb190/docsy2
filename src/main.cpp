@@ -654,7 +654,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
             } else {
                 int holes = 0;
                 bool sparse = false;
-                try { sparse = TtLayerSparse(D, 0, nat.cells, &holes); }
+                try { sparse = rastered && !gray.empty() &&
+                                TtLayerSparseRaster(gray.data(), gw, gh,
+                                                    (double)D.pw[0], (double)D.ph[0],
+                                                    nat.cells, &holes); }
                 catch (...) { sparse = false; }
                 _snprintf_s(la, sizeof(la), _TRUNCATE, "layer=%s holes=%d",
                             sparse ? "sparse" : "full", holes);
