@@ -934,20 +934,6 @@ static winrt::Windows::Media::Ocr::OcrEngine OcrEngineGet() {
     if (!s_tried) {
         s_tried = true;
         s_ocr = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages();
-        if (!s_ocr) {
-            // the user's UI languages carry no OCR pack, but a pack for the
-            // books they read may still be installed: any installed recognizer
-            // beats silence - the old getter turned selection quietly off and
-            // every scanned page read as nothing (the "fails to detect basic
-            // text, whole scores of pages" the screenshots caught)
-            try {
-                for (auto&& code : winrt::Windows::Media::Ocr::OcrEngine::AvailableRecognizerCodes()) {
-                    s_ocr = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(
-                        winrt::Windows::Globalization::Language(winrt::hstring(code)));
-                    if (s_ocr) break;
-                }
-            } catch (...) { s_ocr = nullptr; }
-        }
     }
     return s_ocr;
 }
