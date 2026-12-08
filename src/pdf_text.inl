@@ -1613,7 +1613,7 @@ struct PdfFont {
     // TrueTypeOutlineReader.Bounds: the glyph's own bbox out of glyf, scaled
     // to 1000 units. glyph 0 (.notdef) reads as absent, an empty glyph as
     // the empty box, a damaged one as absent.
-    bool TtBounds(ushort g, GlyphBox& out) const {
+    bool TtBounds(uint16_t g, GlyphBox& out) const {
         if (!ttData || ttData->size() < 12) return false;
         const uint8_t* d = ttData->data();
         size_t n = ttData->size();
@@ -2128,7 +2128,7 @@ throw PdfError(); // shift-CID data stays behind the gate
             // the reverse map's business) - the TrueType read stays to the
             // composite path, where CidOf names the glyph id.
             if (out.ttData && out.composite) {
-                ushort gid = (ushort)out.CidOf(code);
+                uint16_t gid = (uint16_t)out.CidOf(code);
                 if (gid != 0) {
                     GlyphBox b;
                     if (out.TtBounds(gid, b) && b.r > b.l && b.t > b.b) { box = b; have = true; }
