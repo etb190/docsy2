@@ -65,7 +65,9 @@ bool InflateKeep(const unsigned char* src, size_t n,
 // docsy's inflate lives in crx_unpack.inl, included after this file in
 // main.cpp - one translation unit, so a matching static declaration here
 // resolves to that definition.
-namespace crxk { static bool Inflate(const unsigned char* src, size_t n,
+namespace crxk { static bool InflateKeep(const unsigned char* src, size_t n,
+                 std::vector<unsigned char>& out, size_t limit);
+static bool Inflate(const unsigned char* src, size_t n,
                                      std::vector<unsigned char>& out, size_t limit); }
 #endif
 
