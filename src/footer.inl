@@ -67,7 +67,7 @@ static const wchar_t* FitName() {
 
 static std::wstring StatusRoutine() {   // the FOCUSED pane's page and zoom: the footer
     DocState& D = DVF();                // serves the pane the reader is working in
-    if (!D.n) return L"Docsy  -  Ctrl+O or drop a PDF here";
+    if (!D.n) return L"Docsy build " WX_BUILD_TAG L"  -  Ctrl+O or drop a PDF here";
     int c = D.cur >= 0 ? D.cur : 0;
     int pct = (int)std::lround(D.zoom * 100);
     wchar_t b[160];
@@ -75,7 +75,7 @@ static std::wstring StatusRoutine() {   // the FOCUSED pane's page and zoom: the
         swprintf_s(b, L"Page %d of %d, %d%%", c + 1, D.n, pct);
     else
         swprintf_s(b, L"Page %d of %d, %s (%d%%)", c + 1, D.n, FitName(), pct);
-    return b;
+    return std::wstring(b) + L"  -  build " WX_BUILD_TAG;
 }
 
 static void StatusRepaint() { if (g.status) InvalidateRect(g.status, nullptr, FALSE); }

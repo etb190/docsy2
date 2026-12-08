@@ -570,68 +570,80 @@ static bool TtBandIsRtl(const TxtPage& pt, const std::vector<int>& idx) {
 // titles and footers spanning the text width - flush the open column first. Each
 // line's own direction comes from TtBandIsRtl: an RTL line's words and letters both
 // stream right-to-left, so the flattened cells read in logical order.
-// Cells grouped into line bands by MEDIAN-CENTER proximity - KillerPDF's
-// BuildLines baseline model (a new line when the baseline steps past 0.35 em)
-// in box space. Docsy's old banding tested each cell against the band's
-// ACCUMULATED extent, and that extent grows with every tall glyph: a line of
-// parens and quotes swallowed the line below it, then the next, and two
-// justified lines in one band read as interleaved garbage with doubled words
-// wherever their x-ranges agreed. The median never grows: a tall glyph rides
-// its own line's band without chaining it open, and lines one pitch apart
-// stay split the way BuildLines' baseline step keeps them split.
-struct TtBand { std::vector<int> idx; float top, bottom, med = 0; };
-static std::vector<TtBand> TtMedianBands(const std::vector<TxtCell>& cells) {
-    std::vector<TtBand> bands;
-    std::vector<int> order(cells.size());
-    for (int i = 0; i < (int)cells.size(); i++) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](int a, int b) {
-        float ca = cells[a].t + (cells[a].b - cells[a].t) / 2;
-        float cb = cells[b].t + (cells[b].b - cells[b].t) / 2;
-        return ca < cb;
-    });
-    std::vector<float> hs;
-    for (const TxtCell& c : cells) if (c.b > c.t) hs.push_back(c.b - c.t);
-    float hMed = 1.0f;
-    if (!hs.empty()) {
-        std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
-        hMed = max(1.0f, hs[hs.size() / 2]);
-    }
-    for (int i : order) {
-        const TxtCell& c = cells[i];
-        float cy = c.t + (c.b - c.t) / 2;
-        int found = -1; float bestD = 0;
-        for (int k = 0; k < (int)bands.size(); k++) {
-            float d = fabs(cy - bands[k].med);
-            if (d <= 0.5f * hMed && (found < 0 || d < bestD)) { found = k; bestD = d; }
+// KillerPDF's TextRunService.Build word banding, verbatim: a WORD joins a
+// line when its vertical band overlaps the line's band by at least half the
+// smaller height, taking the FIRST line that takes it, in content order; the
+// line's band grows as members join (union, never median). KillerPDF bands
+// the engine's word boxes (GetWords), never letters: a tall glyph can only
+// grow its own word's box, and a word already assigned to a line is never
+// re-banded when a later tall word grows that line - which is exactly what
+// letter banding could not promise, and why the user's page interleaved.
+// The cells arrive with GroupWords ids (pdf_text.inl) on native pages and
+// one id per recognizer box on scans, so "the words" are already decided;
+// this only bands them, in content order, the way GetWords feeds Build.
+struct TtWBand { std::vector<int> words; float top, bottom; };   // word START-cell indices
+// (y-down page space: t < b, so "top" is the SMALLER value - the overlap
+// math is KillerPDF's with the axis flipped, not a different rule)
+static std::vector<TtWBand> TtWordBands(const std::vector<TxtCell>& cells,
+                                        const std::vector<int>& starts) {
+    std::vector<TtWBand> bands;
+    for (int w0 : starts) {
+        // the word's box: the union of its cells (a word IS one box in KillerPDF)
+        float wTop = FLT_MAX, wBottom = -FLT_MAX;   // y-down: top = min(t), bottom = max(b)
+        for (int k = w0; k < (int)cells.size() && (k == w0 || cells[k].word == cells[w0].word); k++) {
+            wTop = min(wTop, cells[k].t); wBottom = max(wBottom, cells[k].b);
         }
-        if (found < 0) bands.push_back({ {i}, c.t, c.b, cy });
+        int found = -1;
+        for (int i = 0; i < (int)bands.size() && found < 0; i++) {
+            float overlap = min(bands[i].bottom, wBottom) - max(bands[i].top, wTop);
+            float minH = min(bands[i].bottom - bands[i].top, wBottom - wTop);
+            if (minH > 0 && overlap >= minH * 0.5f) found = i;
+        }
+        if (found < 0) bands.push_back({ {w0}, wTop, wBottom });
         else {
-            TtBand& b = bands[found];
-            b.idx.push_back(i);
-            b.med = b.med + (cy - b.med) / (float)b.idx.size();  // running mean:
-            b.top = min(b.top, c.t);              // a single tall member cannot
-            b.bottom = max(b.bottom, c.b);         // drag the line's center
+            TtWBand& b = bands[found];
+            b.words.push_back(w0);                 // join the line's member list
+            b.top = min(b.top, wTop);              // the band grows as members
+            b.bottom = max(b.bottom, wBottom);     // join - KillerPDF's exact rule
         }
     }
-    std::sort(bands.begin(), bands.end(), [](const TtBand& a, const TtBand& b) { return a.top < b.top; });
     return bands;
 }
 
 static void TtLines(TxtPage& pt) {
     if (pt.cells.empty()) return;
-    struct Band { std::vector<int> idx; float top, bottom; };
-    std::vector<Band> bands;
-    for (const TtBand& b : TtMedianBands(pt.cells))
-        bands.push_back({ b.idx, b.top, b.bottom });
-    std::sort(bands.begin(), bands.end(), [](const Band& a, const Band& b) { return a.top < b.top; });
+    // the words as START-cell indices in first-appearance (content) order
+    std::vector<int> starts;
+    for (int i = 0; i < (int)pt.cells.size(); i++)
+        if (i == 0 || pt.cells[i].word != pt.cells[i - 1].word) starts.push_back(i);
+    std::vector<TtWBand> wbands = TtWordBands(pt.cells, starts);
 
+    // Reading order: lines top-to-bottom. Docsy's page space is y-down, so
+    // smaller Top first (KillerPDF's PDF space is y-up: larger Top first).
+    std::sort(wbands.begin(), wbands.end(), [](const TtWBand& a, const TtWBand& b) { return a.top < b.top; });
+
+    // #185 column-aware reading order, KillerPDF's OrderColumnAware on word
+    // bands: a band spans the whole page width, so on a two-column page every
+    // line mixed both columns. Split each band into segments at gutter-sized
+    // gaps, cluster narrow segments into columns by X overlap, emit whole
+    // columns left-to-right (top-to-bottom inside each). Wide segments -
+    // titles and footers spanning the text width - close the open column
+    // section, keeping a title / two columns / footer page in sane order. A
+    // single-column page yields one cluster and the old order.
     float textL = FLT_MAX, textR = -FLT_MAX;
     for (const TxtCell& c : pt.cells) { textL = min(textL, c.l); textR = max(textR, c.r); }
     float wideW = (textR - textL) * 0.62f;   // spans most of the text width = not a column line
 
+    struct Band { std::vector<int> idx; float top, bottom; };
     std::vector<Band> ordered;
     struct Seg { std::vector<int> idx; float top, bottom, l, r; };
     std::vector<Seg> pending;
+    auto wordBox = [&](int w0, float& l, float& r) {
+        l = FLT_MAX; r = -FLT_MAX;
+        for (int k = w0; k < (int)pt.cells.size() && (k == w0 || pt.cells[k].word == pt.cells[w0].word); k++) {
+            l = min(l, pt.cells[k].l); r = max(r, pt.cells[k].r);
+        }
+    };
     auto flush = [&]() {
         if (pending.empty()) return;
         struct Col { float l, r; std::vector<int> idx; };
@@ -660,33 +672,47 @@ static void TtLines(TxtPage& pt) {
         }
         pending.clear();
     };
-    for (const Band& band : bands) {
-        std::vector<int> sorted = band.idx;
-        std::sort(sorted.begin(), sorted.end(), [&](int a, int b) { return pt.cells[a].l < pt.cells[b].l; });
-        // split threshold: well past a word space (~0.25em) but below a column gutter
+    for (const TtWBand& wb : wbands) {
+        // the band's words left-edge first (segment order only; the flatten
+        // sorts by reading direction itself)
+        std::vector<int> ws = wb.words;
+        std::sort(ws.begin(), ws.end(), [&](int a, int b) { return pt.cells[a].l < pt.cells[b].l; });
+        // split threshold: well past a word space (~0.25em) but below a gutter
         float tw = 0; int tn = 0;
-        for (int i : sorted) { tw += pt.cells[i].r - pt.cells[i].l; tn += max(1, (int)pt.cells[i].text.size()); }
-        float gapT = max(10.0f, (tn > 0 ? tw / tn : 5.0f) * 3);
-        std::vector<Seg> segs;
-        segs.push_back({ {sorted[0]}, 0, 0, 0, 0 });
-        for (size_t k = 1; k < sorted.size(); k++) {
-            if (pt.cells[sorted[k]].l - pt.cells[sorted[k - 1]].r > gapT) segs.push_back({ {}, 0, 0, 0, 0 });
-            segs.back().idx.push_back(sorted[k]);
-        }
-        for (Seg& seg : segs) {
-            float sT = FLT_MAX, sB = -FLT_MAX, sL = FLT_MAX, sR = -FLT_MAX;
-            for (int i : seg.idx) {
-                const TxtCell& c = pt.cells[i];
-                sT = min(sT, c.t); sB = max(sB, c.b); sL = min(sL, c.l); sR = max(sR, c.r);
+        for (int w0 : ws)
+            for (int k = w0; k < (int)pt.cells.size() && (k == w0 || pt.cells[k].word == pt.cells[w0].word); k++) {
+                tw += pt.cells[k].r - pt.cells[k].l; tn += max(1, (int)pt.cells[k].text.size());
             }
-            seg.top = sT; seg.bottom = sB; seg.l = sL; seg.r = sR;
-            if (sR - sL >= wideW) { flush(); ordered.push_back({ seg.idx, sT, sB }); }
-            else pending.push_back(seg);
+        float gapT = max(10.0f, (tn > 0 ? tw / tn : 5.0f) * 3);
+        // segment the band's words at gutter-sized gaps (box-edge to box-edge)
+        std::vector<std::vector<int>> segs(1);
+        segs[0].push_back(ws[0]);
+        float pl, pr;
+        wordBox(ws[0], pl, pr);
+        for (size_t k = 1; k < ws.size(); k++) {
+            float wl, wr;
+            wordBox(ws[k], wl, wr);
+            if (wl - pr > gapT) segs.push_back({});
+            segs.back().push_back(ws[k]);
+            pl = wl; pr = wr;
+        }
+        for (std::vector<int>& seg : segs) {
+            float sT = -FLT_MAX, sB = FLT_MAX, sL = FLT_MAX, sR = -FLT_MAX;
+            std::vector<int> idx;
+            for (int w0 : seg)
+                for (int q = w0; q < (int)pt.cells.size() && (q == w0 || pt.cells[q].word == pt.cells[w0].word); q++) {
+                    const TxtCell& c = pt.cells[q];
+                    sT = max(sT, c.t); sB = min(sB, c.b);
+                    sL = min(sL, c.l); sR = max(sR, c.r);
+                    idx.push_back(q);
+                }
+            if (sR - sL >= wideW) { flush(); ordered.push_back({ idx, sT, sB }); }
+            else pending.push_back({ idx, sT, sB, sL, sR });
         }
     }
     flush();
 
-    // flatten in reading order. KillerPDF's Build: the line's WORDS sort by the
+// flatten in reading order. KillerPDF's Build: the line's WORDS sort by the
     // line's own direction - an RTL line by Right descending, an LTR line by
     // Left ascending - each word's letters sort the same way, and word ordinals
     // renumber in that order. The word groups themselves arrive from the
@@ -957,220 +983,6 @@ static int FdMatch(const TxtPage& pt, const std::wstring& query, bool matchCase,
     return matches;
 }
 
-// The hidden-layer hole detector: no raster, no worker, no engine touch - the
-// layer's own cells carry the verdict. Cluster the page's word boxes into
-// horizontal bands the way a reader's eye does; a REAL text layer's bands
-// follow the page's line pitch, and an interior gap of about a missing line's
-// height between two real bands means the publisher's OCR layer skipped those
-// lines - the exact holes the user's screenshots caught (mid-page lines dead
-// while their neighbors select). A trailing gap is just the page ending, a
-// leading one a heading's space; only an interior one convicts.
-static bool TtLayerHoled(const TxtPage& pt) {
-    std::vector<const TxtCell*> cs;
-    std::vector<float> hs;
-    for (const TxtCell& c : pt.cells) {
-        if (c.text.empty() || c.b <= c.t) continue;
-        cs.push_back(&c);
-        hs.push_back(c.b - c.t);
-    }
-    if ((int)cs.size() < 6) return false;    // too little text to judge
-    std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
-    const float h = std::max(1.0f, hs[hs.size() / 2]);   // the median cell height
-    std::sort(cs.begin(), cs.end(),
-              [](const TxtCell* a, const TxtCell* b) { return a->t < b->t; });
-    struct Band { float top, bottom; int cells; };
-    std::vector<Band> bands;
-    float top = cs[0]->t, bottom = cs[0]->b;
-    int n = 1;
-    for (size_t k = 1; k < cs.size(); k++) {
-        const TxtCell* c = cs[k];
-        // a cell joins the band while it hangs inside the band's lowest extent
-        // (a letter's own top never sits below its line's bottom); anything
-        // lower opens the next band. The tiny fuzz absorbs box padding only -
-        // the join used to ride a fraction of the letter height, which is
-        // looser than a book's real leading and smeared adjacent lines into
-        // one band, hiding every hole behind it.
-        if (c->t > bottom + 0.1f * h) {      // past the band's extent: a new band
-            bands.push_back({ top, bottom, n });
-            top = c->t;
-            bottom = c->b;
-            n = 1;
-        } else {
-            bottom = std::max(bottom, c->b);
-            n++;
-        }
-    }
-    bands.push_back({ top, bottom, n });
-    if (bands.size() < 3) return false;    // two bands carry no interior verdict
-    // the page's own leading: its TIGHTEST gap between real bands is real
-    // text's, so the bar rides it - a hole's gap is the leading plus a missing
-    // line's pitch on top, which paragraph spacing never reaches (and pages
-    // whose holes outnumber their gaps still convict, where a median would
-    // learn the holes as normal)
-    float lead = bands[1].top - bands[0].bottom;
-    for (size_t k = 2; k < bands.size(); k++) {
-        float g = bands[k].top - bands[k - 1].bottom;
-        if (g < lead) lead = g;
-    }
-    for (size_t k = 1; k < bands.size(); k++)
-        if (bands[k - 1].cells >= 2 && bands[k].cells >= 2 &&
-            bands[k].top - bands[k - 1].bottom >= lead + 1.4f * h)
-            return true;
-    return false;
-}
-
-// The layer/OCR merge: the hidden layer's letters keep every line they really
-// map, the recognizer's letters land only where the layer left voids - the
-// dead lines and the dead half-lines the hole detector caught. The hard part
-// is that the two sides' boxes speak different dialects: the layer's letters
-// carry the font's own tight boxes, the recognizer's words carry ink-hugging
-// boxes padded for ascenders and diacritics and drifted a couple of DIPs off
-// the glyphs. Let those boxes speak raw and the page doubles - padded tiles
-// graze past the layer's letters and survive the dedupe, then smear a band's
-// bottom past the next line's top until TtLines merges physical lines and
-// x-sorting interleaves their words into garbage. So the merge makes the
-// recognizer's words conform to the layer's geometry instead:
-//
-//   - every word is assigned to the native band it vertically overlaps (the
-//     layer's bands are tight and trustworthy), and its letters snap to that
-//     band's exact extent - the padding evaporates;
-//   - a word the band's native letters already span is dropped whole (whole-
-//     word x-coverage survives the drift that breaks thin-tile overlap tests);
-//   - only a word over a true void survives, cut into letters with the same
-//     proportional tiles TtSplitChars has always shipped (an RTL word tiles
-//     from the right), trimmed once more per tile against the band's letters;
-//   - words no band reached keep the recognizer's OWN line ordinal (Windows
-//     hands the words over grouped per line), snapped to their line's median
-//     extent - no geometric clustering to smear.
-//
-// Words arrive in the cells the OCR loop pushed (one box = one word, the
-// line ordinal in c.line); letters leave in out, and TtLines rebuilds the
-// merged page's lines afterwards.
-static void TtMergeLayer(const std::vector<TxtCell>& nat,
-                         const std::vector<TxtCell>& words,
-                         std::vector<TxtCell>& out) {
-    out = nat;
-    if (words.empty()) return;
-    if (nat.empty()) {                       // nothing to conform to: the pure-scan
-        for (const TxtCell& w : words) {     // shape - words as they came
-            out.push_back(w);
-        }
-        return;
-    }
-
-    // the native bands: the layer's letters clustered the way TtLines clusters
-    // them now (median-center, chain-proof), each band's letters kept sorted
-    // by x for the coverage tests - the old accumulated-extent clustering
-    // chained a tall glyph's band into the line below, and two justified
-    // lines in one band made every void look covered by the other line's
-    // letters at the same x, so the holes never filled
-    struct Band { float top = 0, bottom = 0; std::vector<int> byX; };
-    float hMed = 0;
-    {
-        std::vector<float> hs;
-        for (const TxtCell& c : nat) if (c.b > c.t) hs.push_back(c.b - c.t);
-        if (hs.empty()) return;
-        std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
-        hMed = max(1.0f, hs[hs.size() / 2]);
-    }
-    std::vector<Band> bands;
-    for (const TtBand& b : TtMedianBands(nat)) {
-        bands.push_back(Band{ b.top, b.bottom, b.idx });
-    }
-    for (Band& b : bands)
-        std::sort(b.byX.begin(), b.byX.end(),
-                  [&](int a, int c) { return nat[a].l < nat[c].l; });
-
-    // the two streams number their words independently and TtLines groups per
-    // band by that ordinal - a same-id pair in one band would fuse a layer
-    // word with its filler, so the recognizer's words ride past the layer's
-    // whole id range
-    int idBase = 0;
-    for (const TxtCell& c : nat) idBase = max(idBase, c.word + 1);
-
-    // the strong-character probe: a word's tiles run in its own reading
-    // direction (an Arabic word's logical first letter is its rightmost tile)
-    auto rtlWord = [](const std::wstring& t) {
-        for (wchar_t ch : t) {
-            if ((ch >= 0x0590 && ch <= 0x05FF) || (ch >= 0x0600 && ch <= 0x06FF)) return true;
-            if ((ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z')) return false;
-        }
-        return false;
-    };
-    // cut one word into letter tiles across its box, snapped to a band extent;
-    // keep is the per-tile verdict (0 = keep, 1 = sits on a native letter)
-    auto cutWord = [&](const TxtCell& w, float top, float bottom,
-                       const std::vector<int>* natives) {
-        int n = max(1, (int)w.text.size());
-        float wl = (w.r - w.l) / n;
-        bool rtl = rtlWord(w.text);
-        for (int j = 0; j < n; j++) {
-            int tile = rtl ? (n - 1 - j) : j;
-            TxtCell c;
-            c.text.assign(1, w.text[j]);
-            c.l = w.l + wl * tile; c.r = w.l + wl * (tile + 1);
-            c.t = top; c.b = bottom;
-            c.word = w.word + idBase;
-            if (natives) {                   // the layer's own glyphs win the stretch
-                bool dup = false;
-                for (int qi : *natives) {
-                    const TxtCell& nc = nat[qi];
-                    if (nc.l > c.r) break;   // sorted by x: the rest sits past it
-                    if (nc.r < c.l) continue;
-                    float x0 = max(c.l, nc.l), x1 = min(c.r, nc.r);
-                    if (x1 > x0 && (x1 - x0) >= 0.4f * (c.r - c.l)) { dup = true; break; }
-                }
-                if (dup) continue;
-            }
-            out.push_back(std::move(c));
-        }
-    };
-
-    // pass one: words that reach a native band
-    std::vector<const TxtCell*> stray;       // words no band reached
-    for (const TxtCell& w : words) {
-        if (w.text.empty() || w.r <= w.l || w.b <= w.t) continue;
-        float wh = w.b - w.t;
-        int best = -1; float bestOv = 0;
-        for (int k = 0; k < (int)bands.size(); k++) {
-            float ov = min(w.b, bands[k].bottom) - max(w.t, bands[k].top);
-            if (ov > bestOv) { bestOv = ov; best = k; }
-        }
-        if (best < 0 || bestOv < 0.5f * wh) { stray.push_back(&w); continue; }
-        const Band& b = bands[best];
-        // whole-word x-coverage: the drift that breaks a thin tile's overlap
-        // test cannot hide a word the layer already names
-        float cover = 0;
-        for (int qi : b.byX) {
-            const TxtCell& nc = nat[qi];
-            if (nc.l >= w.r) break;
-            if (nc.r > w.l) cover += min(w.r, nc.r) - max(w.l, nc.l);
-        }
-        if (cover >= 0.6f * (w.r - w.l)) continue;   // the layer owns this stretch
-        cutWord(w, b.top, b.bottom, &b.byX);
-    }
-
-    // pass two: the strays, grouped by the recognizer's own line ordinal and
-    // snapped to their line's median extent - its boxes pad, its LINE grouping
-    // is the truth, and the median keeps one padded box from smearing it
-    if (!stray.empty()) {
-        std::sort(stray.begin(), stray.end(),
-                  [](const TxtCell* a, const TxtCell* b) { return a->line < b->line; });
-        size_t i = 0;
-        while (i < stray.size()) {
-            size_t j = i;
-            while (j < stray.size() && stray[j]->line == stray[i]->line) j++;
-            std::vector<float> ts, bs;
-            for (size_t k = i; k < j; k++) { ts.push_back(stray[k]->t); bs.push_back(stray[k]->b); }
-            std::nth_element(ts.begin(), ts.begin() + ts.size() / 2, ts.end());
-            std::nth_element(bs.begin(), bs.begin() + bs.size() / 2, bs.end());
-            float top = ts[ts.size() / 2], bottom = max(bs[bs.size() / 2], top + 0.5f * hMed);
-            for (size_t k = i; k < j; k++) cutWord(*stray[k], top, bottom, nullptr);
-            i = j;
-        }
-    }
-}
-
 // ---------------- text selection app glue ----------------
 
 // The one OCR engine, created on first touch from the user's languages (no pack
@@ -1301,14 +1113,17 @@ static TxtPage* TtFor(DocState& D, int i) {
     // catches that, and the page takes the SAME Windows OCR pass the pure-scan
     // fallback has run since day one - no rasters, no workers, no new engine,
     // once on the page's first touch, LRU-cached like every other read.
-    bool holed = native && TtLayerHoled(pt);
-    if (native && !holed) {
+    if (native) {
+        // KillerPDF's own verdict: a page with a text layer IS its text layer.
+        // GetWords never consults a recognizer on such a page, and docsy's
+        // old "weld the recognizer's letters into the layer's holes" merge is
+        // an invention KillerPDF does not have - it pasted a page's lines
+        // twice (once as the layer's letters, once as OCR words) and its
+        // tall padded boxes wrecked the line bands. The partial-layer
+        // detector (TtLayerHoled) is retired with it: what the layer maps is
+        // what the reader gets, exactly what KillerPDF shows its own.
         TtLines(pt);        // TtLines sorts every RTL line into reading order itself
     } else {
-        // The layer's letters survive everything below; park them while the
-        // recognizer reads the raster into word boxes.
-        std::vector<TxtCell> nat;
-        if (holed) nat = std::move(pt.cells);
         pt.cells.clear();
         pt.lines.clear();
         try {
@@ -1350,25 +1165,9 @@ static TxtPage* TtFor(DocState& D, int i) {
                 }
             }
         } catch (...) { /* no OCR pack / render failure: selection is just not offered here */ }
-        if (holed) {
-            // The merge at KillerPDF's own granularity: the layer's letters keep
-            // every line they really map, the recognizer's letters fill only the
-            // voids. The OCR words take the same TtLines + TtSplitChars ride the
-            // pure-scan path has always shipped, so both sides meet as letters -
-            // the old count-based bar compared OCR words against the layer's
-            // letters and could never clear it, which is how the holes shipped
-            // a second time.
-            std::vector<TxtCell> merged;
-            TtMergeLayer(nat, pt.cells, merged);   // word boxes in, letters out,
-                                                   // conformed to the layer's bands
-            pt.cells = std::move(merged);
-            pt.lines.clear();
-            TtLines(pt);       // the merged letters rebuild the page's lines
-        } else {
-            TtLines(pt);
-            TtSplitChars(pt);   // word boxes -> KillerPDF's letter-granular cells (RTL
-                                // lines tile their chars right-to-left, in logical order)
-        }
+        TtLines(pt);
+        TtSplitChars(pt);   // word boxes -> KillerPDF's letter-granular cells (RTL
+                            // lines tile their chars right-to-left, in logical order)
     }
     pt.tick = ++D.tick;
     D.txt[i] = std::move(pt);

@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <set>
 
 // The core is written against windows.h's min/max macros; on Linux the same
 // names ride in as templates (every call passes two same-type arguments).
@@ -260,200 +261,72 @@ int main() {
                "LTR tiles stay left-to-right");
     }
 
-    printf("TtLayerHoled (the partial-hidden-layer detector):\n");
+    printf("the flatten never loses or duplicates a cell (KillerPDF's invariant):\n");
     {
-        // 6 lines x 6 words x 4 letters, uniform pitch - the layer's own
-        // granularity (one cell per letter, word ordinals from GroupWords)
-        auto letter = [](float l, float top, int word) {
-            TxtCell c; c.text = L"x"; c.l = l; c.r = l + 5;
-            c.t = top; c.b = top + 9; c.word = word; return c;
+        // a busy page shape: 6 physical lines x 8 words x 4 letters, mixed
+        // tall glyphs (parens spanning 1.4 lines) on every other line, the
+        // same x-layout on all lines (the justified doubling bait), plus a
+        // two-column row in the middle. After TtLines every input cell must
+        // appear EXACTLY once in the flattened stream - no word swallowed by
+        // a band (the dropped push_back), no word emitted twice (the merge's
+        // doubled paragraphs), and every line's text is its own words in
+        // order (no interleave).
+        auto cell = [](const std::wstring& t, float l, float r, float top, float bottom, int word) {
+            TxtCell c; c.text = t; c.l = l; c.r = r; c.t = top; c.b = bottom;
+            c.word = word; return c;
         };
-        const float LH = 14.0f;                          // the line pitch
-        auto lineTop = [&](int ln) { return 80 + ln * LH; };
-        auto addLine = [&](std::vector<TxtCell>& v, int ln, int wFrom, int wTo, int& wid) {
-            for (int w = wFrom; w < wTo; w++)
-                for (int k = 0; k < 4; k++)
-                    v.push_back(letter(60 + w * 30 + k * 6, lineTop(ln), wid));
-            wid++;
-        };
-        int wid = 0;
-        std::vector<TxtCell> full;
-        for (int ln = 0; ln < 6; ln++) addLine(full, ln, 0, 6, wid);
-        TxtPage pf; pf.cells = full;
-        Expect(!TtLayerHoled(pf), "a fully mapped page is clean");
-
-        // the user's page: line 0 keeps only its first two words' letters,
-        // line 1 is fully dead, lines 2-5 map whole
-        std::vector<TxtCell> holed;
-        wid = 0;
+        const float PITCH = 14.0f, BODY = 9.0f, TALL = 13.5f;
+        std::vector<TxtCell> cs;
+        int wid = 1;
+        std::vector<std::vector<std::wstring>> lineWords;
         for (int ln = 0; ln < 6; ln++) {
-            if (ln == 1) continue;
-            addLine(holed, ln, ln == 0 ? 0 : 0, ln == 0 ? 2 : 6, wid);
+            std::vector<std::wstring> words;
+            float x = 60.0f;
+            int nw = (ln == 3) ? 3 : 8;               // line 3 is a two-column row
+            for (int w = 0; w < nw; w++) {
+                std::wstring wd = std::wstring(L"w") + std::to_wstring(ln) + L"_" + std::to_wstring(w);
+                words.push_back(wd);
+                float h = ((ln % 2) && (w % 3 == 1)) ? TALL : BODY;   // tall glyphs scattered
+                float t = 80 + ln * PITCH - (h - BODY) / 2;
+                for (int k = 0; k < (int)wd.size(); k++) {
+                    float cx = x + k * 6;
+                    cs.push_back(cell(std::wstring(1, wd[k]), cx, cx + 6, t, t + h, wid));
+                }
+                x += (int)wd.size() * 6 + 6;          // word gap 6 DIP
+                if (ln == 3 && w == 1) x += 60;       // the column gutter
+                wid++;                               // one id per word, like GroupWords
+            }
+            lineWords.push_back(words);
         }
-        TxtPage ph; ph.cells = holed;
-        Expect(TtLayerHoled(ph), "a dead line between mapped ones convicts the layer");
-
-        // paragraph double-spacing stays under the bar (no conviction):
-        // every line maps whole, the extra leading never reaches a missing
-        // line's height
-        std::vector<TxtCell> spaced;
-        wid = 0;
-        for (int ln = 0; ln < 6; ln++)
-            for (int w = 0; w < 6; w++)
-                for (int k = 0; k < 4; k++)
-                    spaced.push_back(letter(60 + w * 30 + k * 6,
-                                            80 + ln * (LH + 6), wid));
-        wid = 0;
-        for (int ln = 0; ln < 6; ln++)
-            for (int w = 0; w < 6; w++) {
-                for (int k = 0; k < 4; k++)
-                    spaced[(ln * 6 + w) * 4 + k].word = wid;
-                wid++;
-            }
-        TxtPage ps; ps.cells = spaced;
-        Expect(!TtLayerHoled(ps), "double-spaced paragraphs are not holes");
-    }
-
-    printf("TtMergeLayer (the layer keeps its lines, OCR fills the voids):\n");
-    {
-        auto letter = [](float l, float top, int word) {
-            TxtCell c; c.text = L"x"; c.l = l; c.r = l + 5;
-            c.t = top; c.b = top + 9; c.word = word; return c;
-        };
-        auto wordBox = [](const std::wstring& w, float l, float r, float top, int word, int line) {
-            TxtCell c; c.text = w; c.l = l; c.r = r; c.t = top; c.b = top + 9;
-            c.word = word; c.line = line; return c;
-        };
-        const float LH = 14.0f, BH = 9.0f;
-        auto lineTop = [&](int ln) { return 80 + ln * LH; };
-
-        // native: line 0 = words 0-1 only, line 1 = nothing, lines 2-3 = whole
-        std::vector<TxtCell> nat;
-        int wid = 0;
-        for (int w = 0; w < 2; w++) {
-            for (int k = 0; k < 4; k++) nat.push_back(letter(60 + w * 30 + k * 6, lineTop(0), wid));
-            wid++;                                    // one id per word, like GroupWords
+        std::vector<TxtCell> orig = cs;               // the audit copy
+        TxtPage pt; pt.w = 612; pt.h = 792; pt.cells = std::move(cs);
+        TtLines(pt);
+        // 1) no cell lost, none duplicated: count by (text, l, r, t, b, word-in-text)
+        std::multiset<std::wstring> want, got;
+        for (auto& c : orig) {
+            wchar_t b[160];
+            swprintf(b, 150, L"%s|%.1f|%.1f|%.1f|%.1f", c.text.c_str(), c.l, c.r, c.t, c.b);
+            want.insert(b);
         }
-        for (int ln = 2; ln < 4; ln++)
-            for (int w = 0; w < 6; w++) {
-                for (int k = 0; k < 4; k++) nat.push_back(letter(60 + w * 30 + k * 6, lineTop(ln), wid));
-                wid++;
+        for (auto& c : pt.cells) {
+            wchar_t b[160];
+            swprintf(b, 150, L"%s|%.1f|%.1f|%.1f|%.1f", c.text.c_str(), c.l, c.r, c.t, c.b);
+            got.insert(b);
+        }
+        Expect(want == got, "every input cell appears exactly once in the flatten");
+        // 2) each physical line reads its own words in order (no interleave):
+        // every line's first word must start a TxtLine and the whole physical
+        // line must live inside ONE TxtLine for the full-width rows
+        for (int ln = 0; ln < 6; ln++) {
+            if (ln == 3) continue;                    // the column row splits by design
+            std::wstring joined;
+            for (auto& w : lineWords[ln]) { if (!joined.empty()) joined += L' '; joined += w; }
+            bool found = false;
+            for (auto& L : pt.lines) {
+                std::wstring t = TtText(pt, L.start, L.end(), nullptr);
+                if (t == joined) { found = true; break; }
             }
-
-        // the recognizer read the WHOLE page: one word box per word, exactly
-        // the shape Windows.Media.Ocr hands TtFor, with its own line ordinals
-        std::vector<TxtCell> words;
-        for (int ln = 0; ln < 4; ln++)
-            for (int w = 0; w < 6; w++) {
-                float l = 60 + w * 30;
-                words.push_back(wordBox(L"word", l, l + 23, lineTop(ln), (int)words.size(), ln));
-            }
-        std::vector<TxtCell> out;
-        TtMergeLayer(nat, words, out);
-        // native = 56 letters; the voids took line 0's words 2-5 (16) and all
-        // of line 1 (24): 96 letters total, every shared letter deduped
-        Expect(out.size() == 56 + 16 + 24, "the merge fills exactly the void letters");
-
-        int kept = 0;
-        for (const TxtCell& nc : nat)
-            for (const TxtCell& mc : out)
-                if (mc.text == nc.text && mc.l > nc.l - 1.0f && mc.l < nc.l + 1.0f &&
-                    mc.t > nc.t - 1.0f && mc.t < nc.t + 1.0f) { kept++; break; }
-        Expect(kept == (int)nat.size(), "every layer letter keeps its place");
-
-        TxtPage mg; mg.w = 612; mg.h = 792;
-        mg.cells = out;
-        TtLines(mg);
-        Expect(mg.lines.size() == 4, "four lines again");
-        std::wstring t0 = TtText(mg, mg.lines[0].start, mg.lines[0].end(), nullptr);
-        ExpectText(t0 == L"xxxx xxxx word word word word",
-                   "the half-mapped first line reads whole: the layer's two words"
-                   " keep their letters, the OCR fills the rest, no doubles",
-                   t0, L"xxxx xxxx word word word word");
-        std::wstring t1 = TtText(mg, mg.lines[1].start, mg.lines[1].end(), nullptr);
-        ExpectText(t1 == L"word word word word word word",
-                   "the dead line reads whole",
-                   t1, L"word word word word word word");
-        int wordsN = 0;
-        TtText(mg, 0, (int)mg.cells.size(), &wordsN);
-        Expect(wordsN == 24, "24 distinct words across the merged page");
-
-        std::vector<TxtCell> out2;
-        TtMergeLayer({}, words, out2);
-        Expect(out2.size() == words.size(), "no layer: the OCR words stand alone");
-    }
-
-    printf("TtMergeLayer against the recognizer's real boxes (padded, drifted, tall):\n");
-    {
-        // the shape that doubled and interleaved the user's page: OCR boxes
-        // padded for ascenders and diacritics, drifted a couple of DIPs off the
-        // glyphs, one word merged across a native word and a void, one box
-        // tall enough to smear two lines if it were trusted raw
-        auto letter = [](float l, float top, int word) {
-            TxtCell c; c.text = L"x"; c.l = l; c.r = l + 5;
-            c.t = top; c.b = top + 9; c.word = word; return c;
-        };
-        auto ocrBox = [](const std::wstring& w, float l, float r, float t, float b,
-                         int word, int line) {
-            TxtCell c; c.text = w; c.l = l; c.r = r; c.t = t; c.b = b;
-            c.word = word; c.line = line; return c;
-        };
-        const float LH = 14.0f;
-        auto lineTop = [&](int ln) { return 80 + ln * LH; };
-
-        // four fully mapped lines except: line 1 is dead, line 2 lacks words 3-5
-        std::vector<TxtCell> nat;
-        int wid = 0;
-        for (int ln = 0; ln < 4; ln++)
-            for (int w = 0; w < 6; w++) {
-                if (ln == 1) continue;
-                if (ln == 2 && w >= 3) continue;
-                for (int k = 0; k < 4; k++)
-                    nat.push_back(letter(60 + w * 30 + k * 6, lineTop(ln), wid));
-                wid++;
-            }
-        const int natN = (int)nat.size();      // 4 lines minus line 1, minus 3 words
-        // the recognizer read the whole page with padded, drifted boxes
-        std::vector<TxtCell> words;
-        for (int ln = 0; ln < 4; ln++)
-            for (int w = 0; w < 6; w++) {
-                float l = 60 + w * 30 - 2;     // drifted two DIPs left
-                if (ln == 1 && w == 0)         // one tall outlier on the dead line
-                    words.push_back(ocrBox(L"word", l, l + 27,
-                                           lineTop(ln) - 1.5f, lineTop(ln) + 30,
-                                           (int)words.size(), ln));
-                else
-                    words.push_back(ocrBox(L"word", l, l + 27,
-                                           lineTop(ln) - 1.5f, lineTop(ln) + 11,
-                                           (int)words.size(), ln));
-            }
-        std::vector<TxtCell> out;
-        TtMergeLayer(nat, words, out);
-        // the void letters: the dead line whole (24) + line 2's words 3-5 (12)
-        // = 36; everything over mapped stretches dropped, nothing doubled
-        Expect(out.size() == natN + 36, "padded boxes dedupe whole: layer letters + void letters only");
-
-        int kept = 0;
-        for (const TxtCell& nc : nat)
-            for (const TxtCell& mc : out)
-                if (mc.text == nc.text && mc.l > nc.l - 1.0f && mc.l < nc.l + 1.0f &&
-                    mc.t > nc.t - 1.0f && mc.t < nc.t + 1.0f) { kept++; break; }
-        Expect(kept == natN, "every layer letter keeps its place under drifted boxes");
-
-        TxtPage mg; mg.w = 612; mg.h = 792;
-        mg.cells = out;
-        TtLines(mg);
-        Expect(mg.lines.size() == 4, "no band smear: four physical lines, no interleave");
-        for (int ln = 0; ln < 4; ln++) {
-            const TxtLine& L = mg.lines[ln];
-            std::wstring t = TtText(mg, L.start, L.end(), nullptr);
-            std::wstring want;
-            if (ln == 0) want = L"xxxx xxxx xxxx xxxx xxxx xxxx";   // fully mapped
-            if (ln == 1) want = L"word word word word word word";   // the dead line, filled
-            if (ln == 2) want = L"xxxx xxxx xxxx word word word";   // the void half, filled
-            if (ln == 3) want = L"xxxx xxxx xxxx xxxx xxxx xxxx";   // fully mapped
-            ExpectText(t == want, "each line reads whole in order, no doubled words",
-                       t, want);
+            Expect(found, "full-width line reads as one line, its own words in order");
         }
     }
 
