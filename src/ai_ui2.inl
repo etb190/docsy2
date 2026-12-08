@@ -3482,8 +3482,8 @@ static void PrefsLoad() {
     g.prefZoom = atof(AiGetSetting("app.zoom", "1.0").c_str());
     if (g.prefZoom < 0.1 || g.prefZoom > 6.0) g.prefZoom = 1.0;
     g.inv = AiGetSetting("app.inv", "0") == "1";
-    g.copyOnSelect = AiGetSetting("app.copyOnSelect", "1") != "0";   // on unless the
-                                                                     // session turned it off
+    g.copyOnSelect = AiGetSetting("app.copyOnSelect", "0") == "1";   // silent unless a
+                                                                     // session opted in
 }
 static void SessionRestore(const wchar_t* cli) {
     std::string view = AiGetSetting("app.view", "pdf");
