@@ -10,8 +10,8 @@
 // direction-aware word ordering that decides what a copy reads like, the OCR
 // word-box slicing, and the untouched LTR behavior.
 //
-//   sed -n '/text selection core (verbatim-portable geometry)/,/text selection app glue/p' src/pdf_render.inl > /tmp/sel_core.inc
-//   g++ -std=c++20 -O1 -I src -I /tmp -o /tmp/text_check scripts/text_check.cpp
+//   sed -n '/text selection core (verbatim-portable geometry)/,/text selection app glue/p' src/pdf_render.inl > scripts/sel_core.inc
+//   g++ -std=c++20 -O1 -I src -I scripts -o /tmp/text_check scripts/text_check.cpp
 //   /tmp/text_check
 // ---------------------------------------------------------------------------
 #include <cmath>

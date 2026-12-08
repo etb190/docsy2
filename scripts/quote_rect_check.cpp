@@ -20,10 +20,10 @@
 // all, so a quote reshaped past every matcher still lights the passage it
 // came from, and the union-box blob stays dead on any page words can carry.
 //
-//   sed -n '/text selection core (verbatim-portable geometry)/,/text selection app glue/p' src/pdf_render.inl > /tmp/qsel.inc
-//   sed -n '/word normalization (QuoteLocator/,/^\/\/ ---- the chunk model ----/p' src/ai_index.inl > /tmp/qtok.inc
-//   sed -n "/the citation's word-accurate highlight/,/the Windows half/p" src/ai_ui2.inl > /tmp/qcore.inc
-//   g++ -std=c++20 -O1 -I src -I /tmp -o /tmp/quote_rect_check scripts/quote_rect_check.cpp
+//   sed -n '/text selection core (verbatim-portable geometry)/,/text selection app glue/p' src/pdf_render.inl > scripts/qsel.inc
+//   sed -n '/word normalization (QuoteLocator/,/^\/\/ ---- the chunk model ----/p' src/ai_index.inl > scripts/qtok.inc
+//   sed -n "/the citation's word-accurate highlight/,/the Windows half/p" src/ai_ui2.inl > scripts/qcore.inc
+//   g++ -std=c++20 -O1 -I src -I scripts -o /tmp/quote_rect_check scripts/quote_rect_check.cpp
 //   /tmp/quote_rect_check
 // ---------------------------------------------------------------------------
 #include "txt_types.h"

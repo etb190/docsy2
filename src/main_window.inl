@@ -754,7 +754,13 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         case 'Y':
             if (ctrl) RedoOp();
             break;
-        case 'C': if (ctrl && !DVF().selText.empty()) CopyClipboard(DVF().selText); break;
+        case 'C':
+            if (ctrl && shift) {               // copy-on-select's own switch
+                g.copyOnSelect = !g.copyOnSelect;
+                AiSetSetting("app.copyOnSelect", g.copyOnSelect ? "1" : "0");   // flushes now,
+                SetStatusHold(g.copyOnSelect ? L"Copy on select: ON" : L"Copy on select: OFF - Ctrl+C copies");
+            } else if (ctrl && !DVF().selText.empty()) CopyClipboard(DVF().selText);
+            break;
         case 'A': if (ctrl) SelAll(DVF()); break;
         case VK_DELETE:
             // KillerPDF's DeleteSelected: the Select tool's chosen annotation

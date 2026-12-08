@@ -503,6 +503,9 @@ struct App {
     std::vector<float> annIX, annIY;    // the stroke so far (page DIPs)
     int annSelB = 0, annSelPage = -1, annSelIdx = -1;   // Select tool's chosen annotation
     int selCommit = 0;                  // flowing selection's tool: 0 copy, TOOL_HIGHLIGHT commits
+    bool copyOnSelect = true;           // select copies at once (KillerPDF's own behavior):
+                                        // Ctrl+Shift+C toggles it, app.copyOnSelect rides
+                                        // out with the session like the other app.* keys
     // the Draw tool's brush ring (KillerPDF's ShowBrushPreview): a circle the
     // size of the brush at the cursor, so the footprint shows before a stroke
     bool brushOn = false;

@@ -1341,7 +1341,8 @@ static LRESULT CALLBACK ViewProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 D.selText = SelBuildText(D, nullptr);
                 if (D.selText.find_first_not_of(L" \n\r\t") == std::wstring::npos)
                     SelClear(D);                  // swept a page with no text layer
-                else CopyClipboard(D.selText);    // select copies immediately, KillerPDF-style
+                else if (g.copyOnSelect) CopyClipboard(D.selText);   // select copies at once,
+                                                                     // KillerPDF-style (Ctrl+Shift+C)
                 InvalidateRect(h, nullptr, FALSE);
             }
             return 0;
@@ -1390,7 +1391,7 @@ static LRESULT CALLBACK ViewProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 D.selACaret = s; D.selFCaret = e;
                 D.selRange = true;
                 D.selText = TtText(*pt, s, e, nullptr);
-                CopyClipboard(D.selText);
+                if (g.copyOnSelect) CopyClipboard(D.selText);   // the word copies at once
                 InvalidateRect(h, nullptr, FALSE);
             }
         }
