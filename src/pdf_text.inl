@@ -170,20 +170,33 @@ struct Lexer {
     // One PDF token: object syntax (numbers, names, strings, arrays, dicts,
     // references) or a bare keyword. Returns false at end of input; on an
     // unbalanced delimiter it skips the byte so no caller can spin in place.
-    bool Token(PdfObj& out) {
+    // *recovered marks the false of a DAMAGED token (not end of input): the
+    // content reader skips to the next delimiter and continues - KillerPDF's
+    // Resynchronize - while the file reader still stops.
+    bool Token(PdfObj& out, bool* recovered = nullptr) {
+        bool dummy = false;
+        if (!recovered) recovered = &dummy;
         SkipWhite();
         if (p >= end) return false;
         uint8_t c = *p;
         if (IsDigit(c) || c == '+' || c == '-') {
             const uint8_t* s = p;
             p++;
-            bool real = false;
-            while (p < end && (IsDigit(*p) || *p == '.' || *p == 'e' || *p == 'E' ||
-                               ((*p == '+' || *p == '-') && (p[-1] == 'e' || p[-1] == 'E')))) {
+            bool real = false, strayMinus = false;
+            while (p < end && (IsDigit(*p) || *p == '.' ||
+                               (*p == '-' && p > s && IsDigit(p[-1])))) {
                 if (*p == '.') real = true;
-                p++;
+                if (*p == '-') strayMinus = true;      // 0.00-96: the sign
+                p++;                                    // splits the token
             }
             std::string num((const char*)s, p - s);
+            if (strayMinus) {                           // drop the inner sign
+                std::string clean;
+                for (size_t k = 0; k < num.size(); k++)
+                    if (!(num[k] == '-' && k > 0)) clean += num[k];
+                num = std::move(clean);
+                real = true;
+            }
             out = PdfObj();
             if (!real) { out.t = PdfObj::INT; out.i = strtoll(num.c_str(), nullptr, 10); }
             else { out.t = PdfObj::REAL; out.d = ParseDouble(num.c_str(), num.size()); }
@@ -204,7 +217,13 @@ struct Lexer {
         if (c == '(') {
             out = PdfObj(); out.t = PdfObj::STR;
             p++;
+            const uint8_t* before = p;
             ReadLiteral(out.bytes);
+            // an unterminated literal ran to the end of input: the string is
+            // whatever sat there, but the caller must know it never closed
+            // (KillerPDF throws "Unterminated literal string" and its content
+            // reader resynchronizes)
+            if (p >= end && before < end) *recovered = true;
             return true;
         }
         if (c == '<') {
@@ -216,10 +235,10 @@ struct Lexer {
                     SkipWhite();
                     if (p + 1 < end && p[0] == '>' && p[1] == '>') { p += 2; return true; }
                     if (p >= end) return true;   // damaged: take what parsed
-                    if (*p != '/') return false; // not a name: caller resyncs
+                    if (*p != '/') { *recovered = true; return false; } // not a name: caller resyncs
                     PdfObj key, value;
-                    if (!Token(key)) return false;
-                    if (!ParseValue(value)) value = PdfObj();
+                    if (!Token(key, recovered)) return false;
+                    if (!ParseValue(value, recovered)) value = PdfObj();
                     out.dict.push_back({ std::move(key.name), std::move(value) });
                 }
             }
@@ -235,19 +254,21 @@ struct Lexer {
                 if (p >= end) return true;
                 if (*p == ']') { p++; return true; }
                 PdfObj item;
-                if (!ParseValue(item)) return false;
+                if (!ParseValue(item, recovered)) return false;
                 out.arr.push_back(std::move(item));
             }
         }
-        if (c == ']' || c == '>' || c == '}' || c == ')') { p++; return false; }
+        if (c == ']' || c == '>' || c == '}' || c == ')') { p++; *recovered = true; return false; }
         const uint8_t* s = p;                    // keyword
         while (p < end && !IsWhite(*p) && !IsDelim(*p)) p++;
         out = PdfObj(); out.t = PdfObj::KEYWORD; out.name.assign((const char*)s, p - s);
         return true;
     }
     // A complete value: keyword true/false/null, or a reference "n g R".
-    bool ParseValue(PdfObj& out) {
-        if (!Token(out)) return false;
+    bool ParseValue(PdfObj& out, bool* recovered = nullptr) {
+        bool dummy = false;
+        if (!recovered) recovered = &dummy;
+        if (!Token(out, recovered)) return false;
         if (out.t == PdfObj::KEYWORD) {
             if (out.name == "true") { out = PdfObj(); out.t = PdfObj::BOOL; out.b = true; }
             else if (out.name == "false") { out = PdfObj(); out.t = PdfObj::BOOL; }
@@ -258,8 +279,8 @@ struct Lexer {
         PdfObj first = out;
         const uint8_t* save = p;
         PdfObj gen, r;
-        if (!Token(gen) || gen.t != PdfObj::INT) { p = save; out = first; return true; }
-        if (Token(r) && r.t == PdfObj::KEYWORD && r.name == "R") {
+        if (!Token(gen, recovered) || gen.t != PdfObj::INT) { p = save; out = first; return true; }
+        if (Token(r, recovered) && r.t == PdfObj::KEYWORD && r.name == "R") {
             out = PdfObj(); out.t = PdfObj::REF; out.i = first.i;
             return true;
         }
@@ -1165,18 +1186,50 @@ struct UnicodeMap {
 // the content interpreter and the CMap parsers, like KillerPDF's single reader.
 struct InstReader {
     Lexer lx;
+    int recoveries = 0;             // KillerPDF's RecoveryBudget (10,000)
+    // A damaged token (unbalanced string, dict garbage, a closer out of
+    // place) must not end the page: KillerPDF's content reader catches the
+    // tokenizer's throw, drops the pending operands, and skips to the next
+    // delimiter before reading on. The budget stops a damaged stream from
+    // resynchronizing forever.
     bool Next(std::string& op, std::vector<PdfObj>& operands) {
         operands.clear();
         while (true) {
             PdfObj tok;
-            if (!lx.Token(tok)) return false;
-            if (tok.t != PdfObj::KEYWORD) {
-if ((int)operands.size() >= MaximumOperands) throw PdfError();
-                operands.push_back(std::move(tok));
+            bool recovered = false;
+            if (!lx.Token(tok, &recovered)) {
+                if (!recovered) return false;          // end of input
+                if (++recoveries > 10000) return false;
+                Resync();
                 continue;
             }
-            op = std::move(tok.name);
-            return true;
+            if (tok.t == PdfObj::KEYWORD) {
+                op = std::move(tok.name);
+                return true;
+            }
+if ((int)operands.size() >= MaximumOperands) throw PdfError();
+            operands.push_back(std::move(tok));
+            // an unterminated string swallowed the rest: resync point is
+            // where it ended, and the next token read continues from there
+            if (recovered) {
+                if (++recoveries > 10000) return false;
+                operands.clear();
+                continue;
+            }
+        }
+    }
+    void Resync() {
+        // KillerPDF's Resynchronize: one byte past the failure offset, then
+        // to the next delimiter or whitespace. Its failure offset points at
+        // the token START because its parser peeks before consuming; this
+        // lexer has already consumed the failing byte, so the walk starts
+        // here - no second skip, which would eat the operand that follows.
+        while (lx.p < lx.end) {
+            uint8_t c = *lx.p;
+            if (IsWhite(c) || c == '(' || c == ')' || c == '<' || c == '>' ||
+                c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '%')
+                break;
+            lx.p++;
         }
     }
 };
@@ -2121,7 +2174,13 @@ if (!xo || xo->t != PdfObj::STREAM) throw PdfError();
                 if (sub && sub->t == PdfObj::NAME && sub->name == "Form") {
 if (++expansions > MaximumFormExpansions) throw PdfError();
                     std::vector<uint8_t> bytes;
-if (!file->StreamData(xo, bytes)) throw PdfError();
+                    // A form whose stream cannot decode reads as EMPTY -
+                    // KillerPDF's Decode() under compatibility recovery
+                    // returns the salvage (possibly nothing) and its Walk
+                    // appends no instructions, so the form is a silent gap
+                    // with the page's text alive around it. Failing the
+                    // whole page here instead cost everything after the Do.
+                    if (!file->StreamData(xo, bytes)) bytes.clear();
                     const PdfObj* own = ResolveInF(*file, xo, "Resources");
                     const PdfObj* formRes = own ? own : resources;
                     Matrix form = Matrix();

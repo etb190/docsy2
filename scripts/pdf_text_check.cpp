@@ -245,6 +245,50 @@ int main(int argc, char** argv) {
         }
     }
     {
+        printf("- garbled_tokens.pdf\n");
+        std::vector<uint8_t> bytes;
+        FILE* f = fopen((dir + "/garbled_tokens.pdf").c_str(), "rb");
+        if (!f) Expect(false, "open the test file");
+        else {
+            uint8_t buf[65536]; size_t got;
+            while ((got = fread(buf, 1, sizeof buf, f)) > 0) bytes.insert(bytes.end(), buf, buf + got);
+            fclose(f);
+            pdftext::Session s;
+            Expect(s.Open(std::move(bytes)), "the file parses");
+            std::wstring t = s.pages.empty() ? std::wstring() : PageTextOf(s, 0);
+            // the stray ')' and the bad hex byte must not end the page
+            Expect(t.find(L"being deemed unworthy to build the temple of Yahweh.")
+                       != std::wstring::npos,
+                   "the line after a stray ')' survives (token resync)");
+            Expect(t.find(L"of the building activity ascribed to Solomon")
+                       != std::wstring::npos,
+                   "the lines after a malformed number survive");
+            Expect(t.find(L"was a great builder.") != std::wstring::npos,
+                   "a hex string with a stray byte still reads");
+        }
+    }
+    {
+        printf("- form_gap.pdf\n");
+        std::vector<uint8_t> bytes;
+        FILE* f = fopen((dir + "/form_gap.pdf").c_str(), "rb");
+        if (!f) Expect(false, "open the test file");
+        else {
+            uint8_t buf[65536]; size_t got;
+            while ((got = fread(buf, 1, sizeof buf, f)) > 0) bytes.insert(bytes.end(), buf, buf + got);
+            fclose(f);
+            pdftext::Session s;
+            Expect(s.Open(std::move(bytes)), "the file parses");
+            std::wstring t = s.pages.empty() ? std::wstring() : PageTextOf(s, 0);
+            // the three live runs around two dead forms all read, in order
+            size_t a = t.find(L"might have developed according to which");
+            size_t b = t.find(L"scription, for having shed innocent blood");
+            size_t c = t.find(L"tures (1 Kgs 9.26-28");
+            Expect(a != std::wstring::npos && b != std::wstring::npos && c != std::wstring::npos
+                   && a < b && b < c,
+                   "an undecodable Form XObject is a silent gap: the text around it lives in order");
+        }
+    }
+    {
         printf("- pagehole.pdf\n");
         std::vector<uint8_t> bytes;
         FILE* f = fopen((dir + "/pagehole.pdf").c_str(), "rb");
