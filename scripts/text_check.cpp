@@ -14,6 +14,7 @@
 //   g++ -std=c++20 -O1 -I src -I /tmp -o /tmp/text_check scripts/text_check.cpp
 //   /tmp/text_check
 // ---------------------------------------------------------------------------
+#include <cmath>
 #include "txt_types.h"
 
 #include <cstdio>
@@ -172,6 +173,66 @@ int main() {
         Expect(TtCaret(pt, 17, 106) == 1, "a click between two letters splits there");
         Expect(TtCaret(pt, 8, 106) == 0, "past the left edge: line start");
         Expect(TtCaret(pt, 70, 106) == 10, "past the right edge: line end");
+    }
+
+    printf("TtLines keeps physical lines apart under tall glyphs (the user's page):\n");
+    {
+        // the paste's shape: body lines at a tight pitch where parens,
+        // quotes and hyphens run a full line pitch tall. The old banding
+        // tested each cell against the band's ACCUMULATED extent, so the
+        // tall glyphs stretched their band, the stretched extent swallowed
+        // the line below, and the flatten's x-sort interleaved two and
+        // three physical lines into the garbage the user copied ("is
+        // elsewhere) used by 'biblical there are archaeology'..." and "the
+        // the construction construction of of" - identical x-positions on
+        // justified lines reading as doubled words once one band held both)
+        auto cell = [](const std::wstring& t, float l, float r, float top, float bottom, int word) {
+            TxtCell c; c.text = t; c.l = l; c.r = r; c.t = top; c.b = bottom;
+            c.word = word; return c;
+        };
+        const float PITCH = 14.0f, BODY = 9.0f, TALL = 13.5f;   // parens span a pitch
+        auto lineTop = [&](int ln) { return 80 + ln * PITCH; };
+        // two full-width justified lines with the SAME word x-positions on
+        // both (the shape that doubles words once one band holds both), the
+        // first line carrying tall glyphs (parens, quotes) on some words
+        const wchar_t* A[2] = { L"is", L"used" };
+        const wchar_t* B[2] = { L"elsewhere)", L"there" };
+        std::vector<TxtCell> cs;
+        int wid = 0;
+        for (int ln = 0; ln < 2; ln++) {
+            const wchar_t** ws = ln == 0 ? A : B;
+            for (int w = 0; w < 2; w++) {
+                float h = (ln == 0) ? BODY : TALL;   // line 1 carries the tall glyphs
+                float t = lineTop(ln) - (h - BODY) / 2;
+                int letters = (int)wcslen(ws[w]);
+                float x = 60 + w * 30;
+                for (int k = 0; k < letters; k++)
+                    cs.push_back(cell(std::wstring(1, ws[w][k]), x + k * 6, x + k * 6 + 6,
+                                      t, t + h, wid));
+                wid++;
+            }
+            // fill the rest of the line's width at body-text spacing (a
+            // real line has no 8-em gutters) so the segment splitter sees
+            // ONE full-width run, not two columns; each filler keeps its own
+            // word id (the flatten groups by id - one id would fuse them)
+            for (int k = 0; k < 20; k++) {
+                cs.push_back(cell(L"x", 118 + k * 16, 118 + k * 16 + 8,
+                                  lineTop(ln), lineTop(ln) + BODY, wid));
+                wid++;
+            }
+        }
+        TxtPage pt; pt.w = 612; pt.h = 792; pt.cells = std::move(cs);
+        TtLines(pt);
+        Expect(pt.lines.size() == 2, "tall glyphs do not chain the band open: two lines stay two");
+        std::wstring fill;
+        for (int k = 0; k < 20; k++) { if (k) fill += L' '; fill += L'x'; }
+        std::wstring want0 = std::wstring(L"is used ") + fill;
+        std::wstring want1 = std::wstring(L"elsewhere) there ") + fill;
+        std::wstring t0 = TtText(pt, pt.lines[0].start, pt.lines[0].end(), nullptr);
+        std::wstring t1 = TtText(pt, pt.lines[1].start, pt.lines[1].end(), nullptr);
+        ExpectText(t0 == want0, "line 0 reads its own words in order", t0, want0);
+        ExpectText(t1 == want1, "line 1 reads its own words in order, no interleave, no doubling",
+                   t1, want1);
     }
 
     printf("OCR word boxes slice right-to-left on an RTL line:\n");

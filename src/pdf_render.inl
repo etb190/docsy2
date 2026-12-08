@@ -570,25 +570,59 @@ static bool TtBandIsRtl(const TxtPage& pt, const std::vector<int>& idx) {
 // titles and footers spanning the text width - flush the open column first. Each
 // line's own direction comes from TtBandIsRtl: an RTL line's words and letters both
 // stream right-to-left, so the flattened cells read in logical order.
+// Cells grouped into line bands by MEDIAN-CENTER proximity - KillerPDF's
+// BuildLines baseline model (a new line when the baseline steps past 0.35 em)
+// in box space. Docsy's old banding tested each cell against the band's
+// ACCUMULATED extent, and that extent grows with every tall glyph: a line of
+// parens and quotes swallowed the line below it, then the next, and two
+// justified lines in one band read as interleaved garbage with doubled words
+// wherever their x-ranges agreed. The median never grows: a tall glyph rides
+// its own line's band without chaining it open, and lines one pitch apart
+// stay split the way BuildLines' baseline step keeps them split.
+struct TtBand { std::vector<int> idx; float top, bottom, med = 0; };
+static std::vector<TtBand> TtMedianBands(const std::vector<TxtCell>& cells) {
+    std::vector<TtBand> bands;
+    std::vector<int> order(cells.size());
+    for (int i = 0; i < (int)cells.size(); i++) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        float ca = cells[a].t + (cells[a].b - cells[a].t) / 2;
+        float cb = cells[b].t + (cells[b].b - cells[b].t) / 2;
+        return ca < cb;
+    });
+    std::vector<float> hs;
+    for (const TxtCell& c : cells) if (c.b > c.t) hs.push_back(c.b - c.t);
+    float hMed = 1.0f;
+    if (!hs.empty()) {
+        std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
+        hMed = max(1.0f, hs[hs.size() / 2]);
+    }
+    for (int i : order) {
+        const TxtCell& c = cells[i];
+        float cy = c.t + (c.b - c.t) / 2;
+        int found = -1; float bestD = 0;
+        for (int k = 0; k < (int)bands.size(); k++) {
+            float d = fabs(cy - bands[k].med);
+            if (d <= 0.5f * hMed && (found < 0 || d < bestD)) { found = k; bestD = d; }
+        }
+        if (found < 0) bands.push_back({ {i}, c.t, c.b, cy });
+        else {
+            TtBand& b = bands[found];
+            b.idx.push_back(i);
+            b.med = b.med + (cy - b.med) / (float)b.idx.size();  // running mean:
+            b.top = min(b.top, c.t);              // a single tall member cannot
+            b.bottom = max(b.bottom, c.b);         // drag the line's center
+        }
+    }
+    std::sort(bands.begin(), bands.end(), [](const TtBand& a, const TtBand& b) { return a.top < b.top; });
+    return bands;
+}
+
 static void TtLines(TxtPage& pt) {
     if (pt.cells.empty()) return;
     struct Band { std::vector<int> idx; float top, bottom; };
     std::vector<Band> bands;
-    for (int i = 0; i < (int)pt.cells.size(); i++) {
-        const TxtCell& c = pt.cells[i];
-        int found = -1;
-        for (int k = 0; k < (int)bands.size() && found < 0; k++) {
-            float ov = min(bands[k].bottom, c.b) - max(bands[k].top, c.t);
-            float mh = min(bands[k].bottom - bands[k].top, c.b - c.t);
-            if (mh > 0 && ov >= mh * 0.5f) found = k;
-        }
-        if (found < 0) bands.push_back({ {i}, c.t, c.b });
-        else {
-            bands[found].idx.push_back(i);
-            bands[found].top = min(bands[found].top, c.t);
-            bands[found].bottom = max(bands[found].bottom, c.b);
-        }
-    }
+    for (const TtBand& b : TtMedianBands(pt.cells))
+        bands.push_back({ b.idx, b.top, b.bottom });
     std::sort(bands.begin(), bands.end(), [](const Band& a, const Band& b) { return a.top < b.top; });
 
     float textL = FLT_MAX, textR = -FLT_MAX;
@@ -1025,7 +1059,11 @@ static void TtMergeLayer(const std::vector<TxtCell>& nat,
     }
 
     // the native bands: the layer's letters clustered the way TtLines clusters
-    // them, plus each band's letters kept sorted by x for the coverage tests
+    // them now (median-center, chain-proof), each band's letters kept sorted
+    // by x for the coverage tests - the old accumulated-extent clustering
+    // chained a tall glyph's band into the line below, and two justified
+    // lines in one band made every void look covered by the other line's
+    // letters at the same x, so the holes never filled
     struct Band { float top = 0, bottom = 0; std::vector<int> byX; };
     float hMed = 0;
     {
@@ -1035,17 +1073,9 @@ static void TtMergeLayer(const std::vector<TxtCell>& nat,
         std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
         hMed = max(1.0f, hs[hs.size() / 2]);
     }
-    std::vector<int> order(nat.size());
-    for (int k = 0; k < (int)nat.size(); k++) order[k] = k;
-    std::sort(order.begin(), order.end(),
-              [&](int a, int b) { return nat[a].t < nat[b].t; });
     std::vector<Band> bands;
-    for (int k : order) {
-        const TxtCell& c = nat[k];
-        if (bands.empty() || c.t > bands.back().bottom + 0.1f * hMed)
-            bands.push_back(Band{ c.t, c.b, {} });
-        else if (c.b > bands.back().bottom) bands.back().bottom = c.b;
-        bands.back().byX.push_back(k);
+    for (const TtBand& b : TtMedianBands(nat)) {
+        bands.push_back(Band{ b.top, b.bottom, b.idx });
     }
     for (Band& b : bands)
         std::sort(b.byX.begin(), b.byX.end(),
@@ -1223,8 +1253,8 @@ static bool TtNativeBuild(DocState& D, int i, TxtPage& pt) {
     // The rendered size Windows reports (D.pw/ph) and the rotated cropbox
     // agree within a point for every well-formed file; if they ever disagree,
     // scale to the render so the boxes still sit on the right pixels.
-    float kx = (std::fabs((double)D.pw[i] - rw) <= 1.0 || rw <= 0) ? 1.0f : D.pw[i] / (float)rw;
-    float ky = (std::fabs((double)D.ph[i] - rh) <= 1.0 || rh <= 0) ? 1.0f : D.ph[i] / (float)rh;
+    float kx = (fabs((double)D.pw[i] - rw) <= 1.0 || rw <= 0) ? 1.0f : D.pw[i] / (float)rw;
+    float ky = (fabs((double)D.ph[i] - rh) <= 1.0 || rh <= 0) ? 1.0f : D.ph[i] / (float)rh;
     pt.cells.reserve(pg->letters.size());
     for (const pdftext::Letter& L : pg->letters) {
         if (L.word == 0) continue;   // a whitespace letter: KillerPDF's GroupWords
