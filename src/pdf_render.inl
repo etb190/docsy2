@@ -25,21 +25,23 @@
 //    #3a3a3a). docsy now bakes the same neutrals: slot 0 is the document
 //    canvas, slot 1 the shared dark chrome (sidebar + footer + title bar all
 //    return it), so the two frame the page area on two sides seamlessly.
-static HBRUSH g_grainBrush[3] = { nullptr, nullptr, nullptr };
-static HBITMAP g_grainBmp[3] = { nullptr, nullptr, nullptr };
+static HBRUSH g_grainBrush[4] = { nullptr, nullptr, nullptr, nullptr };
+static HBITMAP g_grainBmp[4] = { nullptr, nullptr, nullptr, nullptr };
 
 static HBRUSH GrainBrush(int which) {
-    if (which > 2) which = 2;
+    if (which > 3) which = 3;
     if (g_grainBrush[which]) return g_grainBrush[which];
     const int S = 256;
     const double Spread = 150.0, Soften = 0.10, Contrast = 1.35;
     const double LeanShare = 0.40, LeanMix = 0.80;
     const double Alpha = 70.0 / 255.0 * 0.24;   // tile alpha 70 times the dark-theme GrainOpacity
-    const BYTE back[3][3] = {
+    const BYTE back[4][3] = {
         { 58, 58, 58 },   // document canvas  - KillerPDF's BgCanvas/PaneBrush #3a3a3a
         { 28, 28, 28 },   // dark chrome      - BackgroundBrush/TitleBarBrush/FooterBackgroundBrush #1c1c1c
         { 20, 20, 20 },   // floating surface - MenuBackgroundBrush #141414 (the Find bar)
-    };                                    // stored B,G,R; all neutral greys, exactly as the theme states them
+        { 51, 51, 51 },   // the tab band     - SurfaceBrush #333333: the window surface the
+    };                    // strip rides on (MainWindow paints it; docsy's chrome is #1c1c1c,
+                          // so the band states the tile itself)
     const double leanC[3] = { 217.0, 98.0, 187.0 };   // the purple lean, B,G,R
     auto cl = [](double v) { return v < 0 ? 0.0 : v > 255 ? 255.0 : v; };
     unsigned long long st = 1337;  // splitmix64: deterministic stream, same fixed-seed intent
