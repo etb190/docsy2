@@ -49,6 +49,8 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <array>
+#include <algorithm>
 #include <tuple>
 #include <algorithm>
 #include <utility>
@@ -1462,6 +1464,128 @@ if (out.map.size() >= 65536) throw PdfError();
 }
 
 // ---- one font resource (KillerPDF's PdfFontResourceReader, extraction cut) --
+// ---------------------------------------------------------------------------
+// Glyph ink bounds - KillerPDF's BoundsReader stack, ported. The letter box
+// is the glyph's own ink rectangle, not its advance slot: embedded TrueType
+// outlines first (loca/glyf, scaled 1000/unitsPerEm), then the Adobe AFM
+// table for the 14 standard fonts by canonical metrics name. A box that is
+// not a box (Right<=Left or Top<=Bottom) reads as absent.
+// ---------------------------------------------------------------------------
+#include "afm_glyphs.inc"
+
+struct GlyphBox { double l = 0, b = 0, r = 0, t = 0; };
+
+// KillerPDF's PdfStandardFontSubstitutes.CanonicalMetricsName: the metrics
+// name the AFM table is filed under - an exact standard name passes through,
+// an Arial/Helvetica/Times/Courier alias compacts and maps, anything else
+// keeps its own name (and misses the table).
+static std::string CanonicalMetricsName(const std::string& fontName) {
+    static const char* kKnown[] = {
+        "Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
+        "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
+        "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique",
+        "Symbol", "ZapfDingbats" };
+    for (const char* k : kKnown)
+        if (fontName == k) return fontName;
+    if (fontName == "Symbol" || fontName == "ZapfDingbats") return fontName;
+    std::string compact;
+    for (char c : fontName) {
+        unsigned char u = (unsigned char)c;
+        if ((u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9'))
+            compact += (char)(u >= 'A' && u <= 'Z' ? u + 32 : u);
+    }
+    bool sans = compact.rfind("arial", 0) == 0 || compact.rfind("helv", 0) == 0;
+    bool serif = compact.rfind("timesnewroman", 0) == 0 || compact.rfind("timesroman", 0) == 0;
+    bool mono = compact.rfind("couriernew", 0) == 0 || compact.rfind("courierstd", 0) == 0;
+    if (!sans && !serif && !mono) return fontName;
+    auto has = [&](const char* kw) { return fontName.find(kw) != std::string::npos; };
+    bool bold = has("bold");
+    bool italic = has("italic") || has("oblique");
+    if (mono)
+        return bold ? (italic ? "Courier-BoldOblique" : "Courier-Bold")
+                    : (italic ? "Courier-Oblique" : "Courier");
+    if (serif)
+        return bold ? (italic ? "Times-BoldItalic" : "Times-Bold")
+                    : (italic ? "Times-Italic" : "Times-Roman");
+    return bold ? (italic ? "Helvetica-BoldOblique" : "Helvetica-Bold")
+                : (italic ? "Helvetica-Oblique" : "Helvetica");
+}
+
+// The AFM table, parsed once: font -> glyph name -> (bounds, advance).
+struct AfmTable {
+    std::map<std::string, std::map<std::string, std::array<double, 5>>> fonts;
+    AfmTable() {
+        const char* p = kAfmGlyphData;
+        while (*p) {
+            const char* eol = strchr(p, '\n');
+            std::string line(p, eol ? (size_t)(eol - p) : strlen(p));
+            p = eol ? eol + 1 : p + strlen(p);
+            size_t semi = line.find(';');
+            if (semi == std::string::npos) continue;
+            std::string name = line.substr(0, semi);
+            std::map<std::string, std::array<double, 5>> glyphs;
+            size_t pos = semi + 1;
+            while (pos < line.size()) {
+                size_t sp = line.find(' ', pos);
+                if (sp == std::string::npos) sp = line.size();
+                std::string item = line.substr(pos, sp - pos);
+                pos = sp + 1;
+                size_t eq = item.find('=');
+                if (eq == std::string::npos) continue;
+                std::string glyph = item.substr(0, eq);
+                double v[5] = {0, 0, 0, 0, 0};
+                int n = 0;
+                size_t cp = eq + 1;
+                while (cp <= item.size() && n < 5) {
+                    size_t comma = item.find(',', cp);
+                    if (comma == std::string::npos) comma = item.size();
+                    v[n++] = ParseDouble(item.substr(cp, comma - cp).c_str(),
+                                         item.substr(cp, comma - cp).size());
+                    cp = comma + 1;
+                }
+                if (n == 5) glyphs[glyph] = { v[0], v[1], v[2], v[3], v[4] };
+            }
+            fonts[name] = std::move(glyphs);
+        }
+    }
+};
+static const AfmTable& Afm() { static AfmTable t; return t; }
+
+// KillerPDF's PdfStandardFontSubstitutes.Find: the substitute face a font
+// name and its descriptor flags select. The names are Liberation's; docsy
+// carries only their hhea numbers (below), not the faces themselves.
+struct SubstituteFace { double ascent, descent; };   // thousandths of em
+static bool SubContains(const std::string& name, const char* kw) {
+    return name.find(kw) != std::string::npos;
+}
+static SubstituteFace FindSubstitute(const std::string& fontName, long long flags) {
+    static const std::pair<const char*, const char*> kKnown[] = {
+        {"Helvetica", "sans"}, {"Helvetica-Bold", "sansb"}, {"Helvetica-Oblique", "sansi"},
+        {"Helvetica-BoldOblique", "sansbi"}, {"Times-Roman", "serif"}, {"Times-Bold", "serifb"},
+        {"Times-Italic", "serifi"}, {"Times-BoldItalic", "serifbi"}, {"Courier", "mono"},
+        {"Courier-Bold", "monob"}, {"Courier-Oblique", "monoi"}, {"Courier-BoldOblique", "monobi"} };
+    bool bold = (flags & (1LL << 18)) != 0 || SubContains(fontName, "bold") ||
+                SubContains(fontName, "semibold") || SubContains(fontName, "demi") ||
+                SubContains(fontName, "black") || SubContains(fontName, "heavy");
+    bool italic = (flags & (1LL << 6)) != 0 || SubContains(fontName, "italic") ||
+                  SubContains(fontName, "oblique") ||
+                  (fontName.size() >= 3 && fontName.compare(fontName.size() - 3, 3, "-It") == 0) ||
+                  SubContains(fontName, "chancery");
+    bool knownSans = SubContains(fontName, "arial") || SubContains(fontName, "helv") ||
+                     SubContains(fontName, "verdana") || SubContains(fontName, "trebuchet");
+    bool mono = !knownSans && (((flags & (1LL << 0)) != 0) || SubContains(fontName, "courier") ||
+                               SubContains(fontName, "mono") || SubContains(fontName, "typewriter"));
+    bool serif = !mono && !knownSans && (((flags & (1LL << 1)) != 0) ||
+                 SubContains(fontName, "times") || SubContains(fontName, "serif") ||
+                 SubContains(fontName, "minion") || SubContains(fontName, "calluna") ||
+                 SubContains(fontName, "century") || SubContains(fontName, "schoolbook") ||
+                 SubContains(fontName, "warnock"));
+    // hhea, units 2048: Sans 1854/-434, Serif 1825/-443, Mono 1705/-615
+    if (mono)   return { 1705 * 1000.0 / 2048, -615 * 1000.0 / 2048 };
+    if (serif)  return { 1825 * 1000.0 / 2048, -443 * 1000.0 / 2048 };
+    return        { 1854 * 1000.0 / 2048, -434 * 1000.0 / 2048 };
+}
+
 struct PdfFont {
     bool valid = false;
     bool composite = false, ucs2Direct = false, type3 = false;
@@ -1475,6 +1599,86 @@ struct PdfFont {
     double defaultWidth = 0;
     double ascent = DefaultAscent, descent = DefaultDescent;
     std::string fontName;
+    // Glyph ink bounds, KillerPDF's BoundsReader port. The embedded TrueType
+    // program (FontFile2) supplies outline boxes through loca/glyf; a simple
+    // font's encoding names supply the AFM lookups. glyphBounds/code->box
+    // caches both, false = no box (the advance slot takes over in Show).
+    std::shared_ptr<std::vector<uint8_t>> ttData;   // the embedded program
+    std::map<uint32_t, GlyphBox> inkBoxes;          // resolved per-code boxes
+    std::map<uint32_t, bool> inkKnown;              // every code asked, cached
+    std::string glyphNames[256];                    // simple-font encoding names
+    bool hasGlyphNames = false;
+    std::string metricsKey;                         // canonical AFM name
+
+    // TrueTypeOutlineReader.Bounds: the glyph's own bbox out of glyf, scaled
+    // to 1000 units. glyph 0 (.notdef) reads as absent, an empty glyph as
+    // the empty box, a damaged one as absent.
+    bool TtBounds(ushort g, GlyphBox& out) const {
+        if (!ttData || ttData->size() < 12) return false;
+        const uint8_t* d = ttData->data();
+        size_t n = ttData->size();
+        auto U16 = [&](size_t at) -> uint32_t {
+            return at + 2 <= n ? (uint32_t)((d[at] << 8) | d[at + 1]) : 0;
+        };
+        auto U32 = [&](size_t at) -> uint32_t {
+            return at + 4 <= n ? (uint32_t)(((uint32_t)d[at] << 24) | ((uint32_t)d[at + 1] << 16) |
+                                             ((uint32_t)d[at + 2] << 8) | d[at + 3]) : 0;
+        };
+        size_t face = 0;
+        if (U32(0) == 0x74746366) {                 // 'ttcf': the first face
+            size_t off = U32(12);
+            if (off + 12 > n) return false;
+            face = off;
+        }
+        uint32_t version = U32(face);
+        if (version != 0x00010000 && version != 0x74727565) return false;
+        uint32_t numTables = U16(face + 4);
+        if (numTables > 512) return false;
+        size_t locaAt = 0, locaLen = 0, glyfAt = 0, glyfLen = 0, headAt = 0;
+        for (uint32_t k = 0; k < numTables; k++) {
+            size_t rec = face + 12 + (size_t)k * 16;
+            if (rec + 16 > n) return false;
+            if (!memcmp(d + rec, "loca", 4)) { locaAt = U32(rec + 8); locaLen = U32(rec + 12); }
+            else if (!memcmp(d + rec, "glyf", 4)) { glyfAt = U32(rec + 8); glyfLen = U32(rec + 12); }
+            else if (!memcmp(d + rec, "head", 4)) { headAt = U32(rec + 8); }
+        }
+        if (!locaAt || !glyfAt || !headAt || headAt + 54 > n) return false;
+        uint32_t unitsPerEm = U16(headAt + 18);
+        bool longLoca = (U16(headAt + 50) & 1) != 0;    // indexToLocFormat
+        if (unitsPerEm == 0) return false;
+        // glyph count: loca holds count+1 entries
+        uint32_t glyphs = longLoca ? (uint32_t)(locaLen / 4 - 1) : (uint32_t)(locaLen / 2 - 1);
+        if (g >= glyphs) return false;
+        int stride = longLoca ? 4 : 2;
+        size_t address = locaAt + (size_t)g * stride;
+        if (address + (size_t)stride * 2 > locaAt + locaLen) return false;
+        long long start = longLoca ? (long long)U32(address) : (long long)U16(address) * 2;
+        long long end = longLoca ? (long long)U32(address + stride) : (long long)U16(address + stride) * 2;
+        if (start == end) { out = { 0, 0, 0, 0 }; return true; }
+        if (start < 0 || end < start + 10 || (size_t)end > glyfLen) return false;
+        const uint8_t* box = d + glyfAt + (size_t)start + 2;
+        double scale = 1000.0 / unitsPerEm;
+        auto S16 = [&](const uint8_t* q) -> double { return (double)(int16_t)((q[0] << 8) | q[1]) * scale; };
+        out = { S16(box), S16(box + 2), S16(box + 4), S16(box + 6) };
+        return true;
+    }
+
+    // The BoundsReader precedence for one source code: the embedded outline
+    // box first (glyph 0 absent), then - a simple, non-composite font only -
+    // the AFM table under the encoding's own glyph name. A box that is not
+    // a box reads as absent. (HostCidOffset centering: docsy carries no
+    // host-glyph CID substitution, so the offset is always 0.)
+    bool InkBounds(uint32_t code, GlyphBox& out) const {
+        auto known = inkKnown.find(code);
+        if (known != inkKnown.end()) {
+            if (!known->second) return false;
+            out = inkBoxes.at(code);
+            return true;
+        }
+        // (const method on a cached lookup: the caches are filled at build
+        // time below; this read path never misses in practice)
+        return false;
+    }
 
     double GetWidth(uint32_t code) const {
         uint32_t key = composite ? CidOf(code) : code;
@@ -1770,6 +1974,9 @@ else throw PdfError();
     if (nameObj && nameObj->t == PdfObj::NAME) out.fontName = nameObj->name;
     std::string metricsName = out.fontName;
     if (metricsName.size() > 7 && metricsName[6] == '+') metricsName = metricsName.substr(7);
+    // the AFM table's key (KillerPDF's standardMetricsName): set before the
+    // simple-width fill and the ink-box build read it
+    out.metricsKey = CanonicalMetricsName(metricsName);
 
     std::string encodingName;
     const PdfObj* encoding = ResolveInF(F, font, "Encoding");
@@ -1825,6 +2032,11 @@ throw PdfError(); // shift-CID data stays behind the gate
         if (!names) names = EncodingNames("StandardEncoding");   // unknown name: absent
         std::string glyphNames[256];
         for (int code = 0; code < 256; code++) glyphNames[code] = names[code];
+        // the encoding's own names, kept before Differences applies: a
+        // .notdef from Differences falls back to these (baseGlyphNames)
+        std::string baseGlyphNames[256];
+        for (int code = 0; code < 256; code++) baseGlyphNames[code] = names[code];
+
         if (encodingDict) {                          // Differences rename codes
             const PdfObj* diffs = ResolveInF(F, encodingDict, "Differences");
             if (diffs && diffs->t == PdfObj::ARR) {
@@ -1839,6 +2051,10 @@ throw PdfError(); // shift-CID data stays behind the gate
                 }
             }
         }
+        // the final names - base encoding plus Differences - feed the AFM
+        // width fill and the ink-box build below (KillerPDF's glyphNames)
+        for (int code = 0; code < 256; code++) out.glyphNames[code] = glyphNames[code];
+        out.hasGlyphNames = true;
         for (int code = 0; code < 256; code++) {
             std::wstring text;
             if (GlyphText(glyphNames[code], text)) out.simpleText[(uint32_t)code] = text;
@@ -1855,10 +2071,86 @@ throw PdfError(); // shift-CID data stays behind the gate
                         out.widths[(uint32_t)(first + k)] = MetricNum(w, 0);
                 }
         }
-        // A width-less simple font still needs selectable boxes: one default
-        // advance (the deliberate AFM reduction - boxes stay usable, text exact).
+        // KillerPDF's width fill for simple fonts: the standard AFM advance
+        // per glyph name populates widths[code] first (PdfStandardGlyphBounds.
+        // Width), then /Widths overlays its own values above. A font with
+        // neither keeps MissingWidth (0) - the box falls to the ink bounds.
+        {
+            const auto& afmFonts = Afm().fonts;
+            auto fit = afmFonts.find(out.metricsKey);
+            if (fit != afmFonts.end()) {
+                for (int code = 0; code < 256; code++) {
+                    // .notdef renamed by Differences falls back to the base
+                    // encoding's own name, exactly KillerPDF's baseGlyphNames
+                    const std::string& gname =
+                        out.glyphNames[code] == ".notdef" ? baseGlyphNames[code] : out.glyphNames[code];
+                    auto git = fit->second.find(gname);
+                    if (git != fit->second.end()) out.widths[(uint32_t)code] = git->second[4];
+                }
+            }
+        }
         if (out.widths.empty()) out.defaultWidth = 556;
         if (out.spaces.empty()) out.spaces.push_back({ 0, 255, 1 });
+    }
+
+    // ---- glyph ink bounds, KillerPDF's BoundsReader wiring ----
+
+    if (!composite && out.hasGlyphNames) out.hasGlyphNames = true;
+    {
+        const PdfObj* fd = descriptor;
+        const PdfObj* ff2 = fd ? ResolveInF(F, fd, "FontFile2") : nullptr;
+        if (!ff2 || ff2->t != PdfObj::STREAM) {
+            const PdfObj* ff3 = fd ? ResolveInF(F, fd, "FontFile3") : nullptr;
+            ff2 = ff3 && ff3->t == PdfObj::STREAM ? ff3 : nullptr;   // CFF: no sfnt
+        }
+        if (ff2 && ff2->t == PdfObj::STREAM) {
+            auto data = std::make_shared<std::vector<uint8_t>>();
+            if (F.StreamData(ff2, *data) && data->size() >= 12) out.ttData = data;
+        }
+    }
+    // pre-resolve every code the page can show: the width table's codes plus
+    // every simple-font encoding slot. KillerPDF resolves lazily per code;
+    // docsy shows each code at most a few times per page, and a flat map
+    // keeps Show branch-free.
+    {
+        std::vector<uint32_t> codes;
+        for (auto& kv : out.widths) codes.push_back(kv.first);
+        if (!composite)
+            for (uint32_t code = 0; code < 256; code++) codes.push_back(code);
+        std::sort(codes.begin(), codes.end());
+        codes.erase(std::unique(codes.begin(), codes.end()), codes.end());
+        for (uint32_t code : codes) {
+            GlyphBox box;
+            bool have = false;
+            // embedded outline first: glyph = the code's mapped glyph id.
+            // docsy keeps no GID table for simple fonts (the PDF's code IS
+            // the glyph slot for the embedded program's own cmap mapping is
+            // the reverse map's business) - the TrueType read stays to the
+            // composite path, where CidOf names the glyph id.
+            if (out.ttData && out.composite) {
+                ushort gid = (ushort)out.CidOf(code);
+                if (gid != 0) {
+                    GlyphBox b;
+                    if (out.TtBounds(gid, b) && b.r > b.l && b.t > b.b) { box = b; have = true; }
+                }
+            }
+            // the AFM table: a simple, non-composite font under its own
+            // glyph name, exactly KillerPDF's
+            // (!composite && code < glyphNames.Length ? PdfStandardGlyphBounds.Get(...) : null)
+            if (!have && !out.composite && code < 256 && out.hasGlyphNames) {
+                const auto& fonts = Afm().fonts;
+                auto fit = fonts.find(out.metricsKey);
+                if (fit != fonts.end()) {
+                    auto git = fit->second.find(out.glyphNames[code]);
+                    if (git != fit->second.end()) {
+                        GlyphBox b{ git->second[0], git->second[1], git->second[2], git->second[3] };
+                        if (b.r > b.l && b.t > b.b) { box = b; have = true; }
+                    }
+                }
+            }
+            out.inkKnown[code] = have;
+            if (have) out.inkBoxes[code] = box;
+        }
     }
 
     const PdfObj* uniStream = ResolveInF(F, font, "ToUnicode");
@@ -1876,8 +2168,22 @@ throw PdfError(); // shift-CID data stays behind the gate
     }
     if (out.spaces.empty()) out.spaces.push_back({ 0, composite ? 65535u : 255u, composite ? 2 : 1 });
 
-    out.ascent = descriptor ? MetricNum(ResolveInF(F, descriptor, "Ascent"), DefaultAscent) : DefaultAscent;
-    out.descent = descriptor ? MetricNum(ResolveInF(F, descriptor, "Descent"), DefaultDescent) : DefaultDescent;
+    // KillerPDF's ascent/descent: the descriptor's own numbers, else the
+    // substitute face's hhea when no embedded program supplies metrics
+    // (metricFont = embedded ?? (cff && type1 both absent ? substitute : null)),
+    // else the 800/-200 defaults. The embedded program is out.ttData here.
+    {
+        SubstituteFace sub = FindSubstitute(metricsName,
+            descriptor && ResolveInF(F, descriptor, "Flags") &&
+            ResolveInF(F, descriptor, "Flags")->t == PdfObj::INT
+                ? ResolveInF(F, descriptor, "Flags")->i : 0);
+        bool hasEmbedded = out.ttData != nullptr;
+        bool substituteMetric = !hasEmbedded;       // no cff/type1 readers here
+        double defAsc = substituteMetric && !out.type3 ? sub.ascent : DefaultAscent;
+        double defDesc = substituteMetric && !out.type3 ? sub.descent : DefaultDescent;
+        out.ascent = descriptor ? MetricNum(ResolveInF(F, descriptor, "Ascent"), defAsc) : defAsc;
+        out.descent = descriptor ? MetricNum(ResolveInF(F, descriptor, "Descent"), defDesc) : defDesc;
+    }
     if (out.ascent <= out.descent) {
         const PdfObj* box = descriptor ? ResolveInF(F, descriptor, "FontBBox") : nullptr;
         if (box && box->t == PdfObj::ARR && box->arr.size() == 4) {
@@ -1991,13 +2297,20 @@ if (str.t != PdfObj::STR) throw PdfError();
         for (const DecChar& ch : chars) {
 if ((int)out.size() >= MaximumLetters) throw PdfError();
             double size = std::max(st.size, 0.000001);
-            // KillerPDF's Show: the box is the advance box (no outline reader
-            // here), corners pushed through text x CTM and min/maxed.
+            // KillerPDF's Show, verbatim: the box is the glyph's INK
+            // rectangle (BoundsReader: embedded outline -> AFM table), the
+            // advance slot filling in only what is missing, corners pushed
+            // through text x CTM and min/maxed.
             Matrix transform = text.Then(st.ctm);
-            double left = 0;
-            double right = font.GetWidth(ch.code) / 1000 * st.size * st.scale;
-            double bottom = font.descent / 1000 * st.size + st.rise;
-            double top = font.ascent / 1000 * st.size + st.rise;
+            GlyphBox ink;
+            bool hasInk = font.InkBounds(ch.code, ink);
+            // the ADVANCE width stays the pen's own measure (KillerPDF's
+            // `width`), separate from the ink edges the box paints
+            double width = font.GetWidth(ch.code) / 1000 * st.size * st.scale;
+            double left = (hasInk ? ink.l : 0) / 1000 * st.size * st.scale;
+            double right = (hasInk ? ink.r : font.GetWidth(ch.code)) / 1000 * st.size * st.scale;
+            double bottom = (hasInk ? ink.b : font.descent) / 1000 * st.size + st.rise;
+            double top = (hasInk ? ink.t : font.ascent) / 1000 * st.size + st.rise;
             double x0, y0, x1, y1, x2, y2, x3, y3;
             transform.Point(left, bottom, x0, y0);
             transform.Point(right, bottom, x1, y1);
@@ -2016,13 +2329,13 @@ if ((int)out.size() >= MaximumLetters) throw PdfError();
             // the baseline endpoints KillerPDF's GroupWords measures along:
             // start at the glyph origin, end one advance width along the line
             double ax, ay;
-            transform.Point(right, 0, ax, ay);
+            transform.Point(width, 0, ax, ay);
             L.sbx = sx; L.sby = sy; L.ebx = ax; L.eby = ay;
             L.fontName = font.fontName;
             out.push_back(std::move(L));
             double spacing = st.charSp;
             if (ch.len == 1 && ch.code == 32) spacing += st.wordSp;
-            text = text.Move(right + spacing * st.scale, 0);
+            text = text.Move(width + spacing * st.scale, 0);
         }
     }
 
