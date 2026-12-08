@@ -2451,7 +2451,7 @@ throw PdfError();
 if (args.size() < 6) throw PdfError();
                 text = line = Matrix{ Num(5), Num(4), Num(3), Num(2), Num(1), Num(0) };
             } else if (op == "Td") { MoveLine(Num(1), Num(0));
-            } else if (op == "TD") { st.leading = -Num(1); MoveLine(Num(1), Num(0));
+            } else if (op == "TD") { st.leading = -Num(0); MoveLine(Num(1), Num(0));
             } else if (op == "T*") { MoveLine(0, -st.leading);
             } else if (op == "Tj") {
                 RequireText();

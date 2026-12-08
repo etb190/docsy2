@@ -91,6 +91,20 @@ int main(int argc, char** argv) {
              "bfrange UTF-16BE destinations produce French accents and Cyrillic");
     TestFile(dir, "flate_content.pdf", L"Hello Flate",
              "FlateDecode content streams decode");
+    TestFile(dir, "td_star_lines.pdf",
+             L"Alpha line one explicit Tm"
+             L"Beta line two explicit Td"
+             L"Gamma line three explicit Td"
+             L"Delta line four after TD"
+             L"Epsilon line five after Tstar"
+             L"Zeta line six after Tstar"
+             L"Eta line seven explicit Td"
+             L"Theta line eight after TD"
+             L"Iota line nine after Tstar",
+             "TD sets the leading from its ty operand and T* steps one line "
+             "by it - the user's book advances whole blocks this way, and a "
+             "wrong operand made every T* a no-move, stacking lines onto one "
+             "y until the selection banding interleaved them");
     TestFile(dir, "objstm_xrefstream.pdf", L"Inside ObjStm",
              "cross-reference streams and object streams resolve");
     TestFile(dir, "form_xobject.pdf", L"BeforeIn formAfter",
