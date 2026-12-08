@@ -58,7 +58,9 @@
 #ifdef DOCSY_PDFTEXT_TEST
 // The test harness ships its own DEFLATE core under crxk's name.
 namespace crxk { bool Inflate(const unsigned char* src, size_t n,
-                              std::vector<unsigned char>& out, size_t limit); }
+                              std::vector<unsigned char>& out, size_t limit);
+bool InflateKeep(const unsigned char* src, size_t n,
+                 std::vector<unsigned char>& out, size_t limit); }
 #else
 // docsy's inflate lives in crx_unpack.inl, included after this file in
 // main.cpp - one translation unit, so a matching static declaration here
@@ -568,13 +570,72 @@ struct PdfFile {
             const PdfObj* len = value.Get("Length");
             if (len && len->t == PdfObj::REF) len = Resolve(len);   // resolve before caching
             if (len && len->t == PdfObj::INT) length = len->i;
-            if (length < 0) {                            // hunt the real endstream
-                const char* s = (const char*)bytes.data();
-                for (size_t k = value.dataOffset; k + 9 < bytes.size(); k++)
-                    if (memcmp(s + k, "endstream", 9) == 0) { length = (long long)(k - value.dataOffset); break; }
-                if (length < 0) return nullptr;
-                if (length > 0 && bytes[value.dataOffset + length - 1] == 10) length--;
-                if (length > 0 && bytes[value.dataOffset + length - 1] == 13) length--;
+            // KillerPDF's RecoverStream: a declared Length is only a hint.
+            // Producers write an image's decoded size, or the stream was
+            // edited after the fact - the parser trusts the Length only when
+            // the endstream keyword really follows it; otherwise the payload
+            // is hunted: delimited endstream candidates, the one nearest the
+            // expected end wins (#531), endobj as the last resort.
+            const char* s = (const char*)bytes.data();
+            auto isWhiteByte = [&](size_t at) -> bool {
+                uint8_t c = bytes[at];
+                return c == 0 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32;
+            };
+            auto endstreamFollows = [&](size_t at) -> bool {
+                // at = offset just past the declared payload: one optional EOL
+                size_t q = at;
+                if (q < bytes.size() && bytes[q] == 13) q++;
+                if (q < bytes.size() && bytes[q] == 10) q++;
+                return q + 9 <= bytes.size() && memcmp(s + q, "endstream", 9) == 0;
+            };
+            bool lengthOk = length >= 0 &&
+                (size_t)length <= bytes.size() - value.dataOffset &&
+                endstreamFollows(value.dataOffset + (size_t)length);
+            if (!lengthOk) {
+                // hunt: every delimited candidate from the data's start to
+                // the expected end (Length >= 0) or the file's end
+                size_t searchStart = value.dataOffset;
+                size_t searchEnd = length >= 0
+                    ? std::min(bytes.size(), value.dataOffset + (size_t)length + 1048576)
+                    : bytes.size();
+                size_t expectedEnd = std::min(bytes.size(),
+                    length >= 0 ? value.dataOffset + (size_t)length : bytes.size());
+                size_t best = (size_t)-1;
+                long long bestDist = -1;
+                size_t at = searchStart;
+                while (at + 9 <= searchEnd) {
+                    const char* hit = (const char*)memchr(s + at, 'e', searchEnd - at - 8);
+                    if (!hit) break;
+                    size_t cand = (size_t)(hit - s);
+                    if (memcmp(s + cand, "endstream", 9) == 0) {
+                        bool leftOk = cand == value.dataOffset || isWhiteByte(cand - 1);
+                        bool rightOk = cand + 9 >= bytes.size() ||
+                            isWhiteByte(cand + 9) ||
+                            bytes[cand + 9] == '/' || bytes[cand + 9] == '<' ||
+                            bytes[cand + 9] == '>' || bytes[cand + 9] == '[' ||
+                            bytes[cand + 9] == ']' || bytes[cand + 9] == '(' ||
+                            bytes[cand + 9] == ')';
+                        if (leftOk && rightOk) {
+                            long long dist = (long long)llabs((long long)cand - (long long)expectedEnd);
+                            if (bestDist < 0 || dist < bestDist) { best = cand; bestDist = dist; }
+                            if (cand >= expectedEnd) break;
+                        }
+                        at = cand + 1;
+                    } else at = cand + 1;
+                }
+                if (best != (size_t)-1) {
+                    size_t dataEnd = best;
+                    if (dataEnd > value.dataOffset && bytes[dataEnd - 1] == 10) dataEnd--;
+                    if (dataEnd > value.dataOffset && bytes[dataEnd - 1] == 13) dataEnd--;
+                    length = (long long)(dataEnd - value.dataOffset);
+                } else if (length >= 0 &&
+                           (size_t)length <= bytes.size() - value.dataOffset) {
+                    // no endstream at all: the declared length that fits stays
+                } else if (length < 0) {
+                    return nullptr;
+                } else {
+                    length = (long long)(bytes.size() - value.dataOffset);
+                }
             }
             if ((unsigned long long)length > bytes.size() - value.dataOffset)
                 length = (long long)(bytes.size() - value.dataOffset);
@@ -874,50 +935,37 @@ struct PdfFile {
     // Nothing could be inflated -> the stream reads as empty (KillerPDF's
     // own fallback), never as a failed page.
     static bool Flate(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
-        auto tryFull = [&](const uint8_t* p, size_t n) {
-            if (n >= 2 && (p[0] & 15) == 8 && (((p[0] << 8) | p[1]) % 31) == 0)
-                return crxk::Inflate(p + 2, n - 2, out, MaximumSourceBytes);
-            return crxk::Inflate(p, n, out, MaximumSourceBytes);   // raw deflate
+        auto zlibAt = [&](const uint8_t* p, size_t n) {
+            return n >= 2 && (p[0] & 15) == 8 && ((((int)p[0] << 8) | p[1]) % 31) == 0;
         };
-        if (tryFull(in.data(), in.size())) return true;
-        // skip leading whitespace (the engine's garbage skip: 0 9 10 12 13 32)
-        size_t start = 0;
-        while (start < in.size() &&
-               (in[start] == 0 || in[start] == 9 || in[start] == 10 ||
-                in[start] == 12 || in[start] == 13 || in[start] == 32)) start++;
-        std::vector<uint8_t> best = std::move(out); out.clear();   // the whole-input salvage
+        // KillerPDF's DecodeFlate: the strict whole-stream read first; a
+        // failure salvages. The engine retries with small reads so the read
+        // that hits the corruption discards only its own output - every byte
+        // decoded BEFORE the damage survives. It also skips leading garbage
+        // (whitespace) before the zlib header and tries raw deflate. The
+        // longest of all attempts wins; a stream nothing can inflate reads
+        // as empty, never as a lost page.
+        std::vector<uint8_t> best;
         auto consider = [&](std::vector<uint8_t>&& c) {
             if (c.size() > best.size()) best = std::move(c);
         };
-        // salvage 1: longest clean PREFIX of the (trimmed) input, zlib header
-        // first then raw - a binary search over the input length; the decoder
-        // is deterministic, so a prefix that fails always fails.
-        {
-            const uint8_t* p = in.data() + start;
-            size_t n = in.size() - start;
-            bool zHeader = n >= 2 && (p[0] & 15) == 8 && (((p[0] << 8) | p[1]) % 31) == 0;
-            const uint8_t* body = zHeader ? p + 2 : p;
-            size_t bodyN = zHeader ? n - 2 : n;
-            size_t lo = 0, hi = bodyN;      // the longest prefix that inflates
-            std::vector<uint8_t> c;
-            while (lo < hi) {
-                size_t mid = lo + (hi - lo + 1) / 2;
-                c.clear();
-                if (crxk::Inflate(body, mid, c, MaximumSourceBytes)) lo = mid;
-                else hi = mid - 1;
-            }
-            c.clear();
-            if (lo > 0 && crxk::Inflate(body, lo, c, MaximumSourceBytes))
-                consider(std::move(c));
-            // salvage 2: raw deflate over the whole trimmed input (a stream
-            // whose "zlib header" was actually data, or no header at all)
-            c.clear();
-            if (crxk::Inflate(p, n, c, MaximumSourceBytes)) consider(std::move(c));
-        }
+        auto attempt = [&](const uint8_t* p, size_t n) {
+            std::vector<uint8_t> v;
+            bool ok = crxk::InflateKeep(p + (zlibAt(p, n) ? 2 : 0),
+                                        n - (zlibAt(p, n) ? 2 : 0), v, MaximumSourceBytes);
+            if (ok || !v.empty()) consider(std::move(v));
+            return ok;
+        };
+        if (attempt(in.data(), in.size())) { out = std::move(best); return true; }
+        size_t start = 0;                       // the engine's garbage skip
+        while (start < in.size() && (in[start] == 0 || in[start] == 9 || in[start] == 10 ||
+                                     in[start] == 12 || in[start] == 13 || in[start] == 32))
+            start++;
+        if (start > 0 && attempt(in.data() + start, in.size() - start)) { out = std::move(best); return true; }
         out = std::move(best);
-        return !out.empty() || in.empty();  // empty salvage = the engine's
-                                            // "reads as empty", not a failure
+        return true;      // an empty salvage is the engine's "reads as empty"
     }
+
     static bool AsciiHex(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
         int nib = -1;
         for (uint8_t c : in) {
