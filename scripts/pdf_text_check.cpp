@@ -213,6 +213,61 @@ int main(int argc, char** argv) {
              "document fell to OCR and 'detected nothing')");
     TestFile(dir, "lzw_content.pdf", L"Hello LZW",
              "LZWDecode content (EarlyChange 1): the legacy producers' filter");
+
+    // Mid-page dead-lines regressions (the Solomon-page bugs): a damaged
+    // Flate stream and a broken font resource must not cost the page the
+    // text around them.
+    TestFile(dir, "flate_cut.pdf",
+             L"inscription by Solomon proclaiming: 'my father did not have"
+             L"a palace/temple, but I built a palace/temple', conveying"
+             L"the pride emphasized by contrast with a previous lack.",
+             "a truncated Flate stream SALVAGES its clean prefix (KillerPDF's "
+             "DecodeFlate recovery) instead of failing the stream whole");
+    {
+        printf("- font_broken.pdf\n");
+        std::vector<uint8_t> bytes;
+        FILE* f = fopen((dir + "/font_broken.pdf").c_str(), "rb");
+        if (!f) Expect(false, "open the test file");
+        else {
+            uint8_t buf[65536]; size_t got;
+            while ((got = fread(buf, 1, sizeof buf, f)) > 0) bytes.insert(bytes.end(), buf, buf + got);
+            fclose(f);
+            pdftext::Session s;
+            Expect(s.Open(std::move(bytes)), "the file parses");
+            std::wstring t = s.pages.empty() ? std::wstring() : PageTextOf(s, 0);
+            Expect(t.find(L"inscription by Solomon proclaiming:") == 0,
+                   "the line before the broken font survives");
+            Expect(t.find(L"and switch back cleanly") != std::wstring::npos,
+                   "the lines after the broken font survive (placeholder font)");
+            size_t fffd = 0;
+            for (wchar_t c : t) if (c == 0xFFFD) fffd++;
+            Expect(fffd > 30, "the broken-font lines ride through as U+FFFD letters");
+        }
+    }
+    {
+        printf("- pagehole.pdf\n");
+        std::vector<uint8_t> bytes;
+        FILE* f = fopen((dir + "/pagehole.pdf").c_str(), "rb");
+        if (!f) Expect(false, "open the test file");
+        else {
+            uint8_t buf[65536]; size_t got;
+            while ((got = fread(buf, 1, sizeof buf, f)) > 0) bytes.insert(bytes.end(), buf, buf + got);
+            fclose(f);
+            pdftext::Session s;
+            Expect(s.Open(std::move(bytes)), "the file parses");
+            std::wstring t = s.pages.empty() ? std::wstring() : PageTextOf(s, 0);
+            // first line first, last line last: reading order preserved
+            Expect(t.find(L"inscription by Solomon") == 0, "the first line reads first");
+            Expect(t.find(L"immediate vicinity") != std::wstring::npos &&
+                   t.find(L"immediate vicinity") > t.find(L"great builder."),
+                   "the last line reads last (top-to-bottom order)");
+            // no line doubled: 'was a great builder.' appears exactly once
+            size_t first = t.find(L"was a great builder.");
+            Expect(first != std::wstring::npos &&
+                   t.find(L"was a great builder.", first + 1) == std::wstring::npos,
+                   "no line is doubled");
+        }
+    }
     TestFile(dir, "objstm_fonts.pdf", L"\u0627\u0644\u0645\u062D" L"\u0627\u0644\u0645\u062D" L"\u0627\u0644\u0645\u062D",
              "ObjStm-resident font dict fires /F1 three times: the memoized parse "
              "keeps the font cache hitting, the Arabic comes out whole every time");

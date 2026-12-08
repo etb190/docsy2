@@ -17,6 +17,9 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <cmath>
+#include <algorithm>
+using std::max; using std::min;
 
 #include "ai_tok1.inc"
 #include "ai_tok2.inc"

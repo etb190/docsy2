@@ -842,10 +842,58 @@ struct PdfFile {
         }
         return true;
     }
+    // KillerPDF's DecodeFlate under compatibility recovery: a damaged stream
+    // must not cost the page its text. The strict path inflates whole; the
+    // salvage retries with a shrinking input so everything that inflated
+    // BEFORE the corruption survives - the same "keep the prefix" the engine
+    // gets from its small-read retry - then skips leading whitespace before
+    // the zlib header and retries raw deflate, taking the longest result.
+    // Nothing could be inflated -> the stream reads as empty (KillerPDF's
+    // own fallback), never as a failed page.
     static bool Flate(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
-        if (in.size() >= 2 && (in[0] & 15) == 8 && (((in[0] << 8) | in[1]) % 31) == 0)
-            return crxk::Inflate(in.data() + 2, in.size() - 2, out, MaximumSourceBytes);
-        return crxk::Inflate(in.data(), in.size(), out, MaximumSourceBytes);   // raw deflate
+        auto tryFull = [&](const uint8_t* p, size_t n) {
+            if (n >= 2 && (p[0] & 15) == 8 && (((p[0] << 8) | p[1]) % 31) == 0)
+                return crxk::Inflate(p + 2, n - 2, out, MaximumSourceBytes);
+            return crxk::Inflate(p, n, out, MaximumSourceBytes);   // raw deflate
+        };
+        if (tryFull(in.data(), in.size())) return true;
+        // skip leading whitespace (the engine's garbage skip: 0 9 10 12 13 32)
+        size_t start = 0;
+        while (start < in.size() &&
+               (in[start] == 0 || in[start] == 9 || in[start] == 10 ||
+                in[start] == 12 || in[start] == 13 || in[start] == 32)) start++;
+        std::vector<uint8_t> best = std::move(out); out.clear();   // the whole-input salvage
+        auto consider = [&](std::vector<uint8_t>&& c) {
+            if (c.size() > best.size()) best = std::move(c);
+        };
+        // salvage 1: longest clean PREFIX of the (trimmed) input, zlib header
+        // first then raw - a binary search over the input length; the decoder
+        // is deterministic, so a prefix that fails always fails.
+        {
+            const uint8_t* p = in.data() + start;
+            size_t n = in.size() - start;
+            bool zHeader = n >= 2 && (p[0] & 15) == 8 && (((p[0] << 8) | p[1]) % 31) == 0;
+            const uint8_t* body = zHeader ? p + 2 : p;
+            size_t bodyN = zHeader ? n - 2 : n;
+            size_t lo = 0, hi = bodyN;      // the longest prefix that inflates
+            std::vector<uint8_t> c;
+            while (lo < hi) {
+                size_t mid = lo + (hi - lo + 1) / 2;
+                c.clear();
+                if (crxk::Inflate(body, mid, c, MaximumSourceBytes)) lo = mid;
+                else hi = mid - 1;
+            }
+            c.clear();
+            if (lo > 0 && crxk::Inflate(body, lo, c, MaximumSourceBytes))
+                consider(std::move(c));
+            // salvage 2: raw deflate over the whole trimmed input (a stream
+            // whose "zlib header" was actually data, or no header at all)
+            c.clear();
+            if (crxk::Inflate(p, n, c, MaximumSourceBytes)) consider(std::move(c));
+        }
+        out = std::move(best);
+        return !out.empty() || in.empty();  // empty salvage = the engine's
+                                            // "reads as empty", not a failure
     }
     static bool AsciiHex(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
         int nib = -1;
@@ -2200,7 +2248,20 @@ PdfFont& Interp::Font(const PdfObj* resources, const std::string& key, int depth
     const PdfObj* fontsDict = ResolveInF(*file, resources, "Font");
     const PdfObj* entry = fontsDict && fontsDict->t == PdfObj::DICT ? fontsDict->Get(key.c_str()) : nullptr;
     const PdfObj* fontDict = entry ? file->Resolve(entry) : nullptr;
-if (!fontDict || fontDict->t != PdfObj::DICT) throw PdfError();
+    if (!fontDict || fontDict->t != PdfObj::DICT) {
+        // A font resource that is missing or not a dictionary must not cost
+        // the page the text drawn after it. KillerPDF's reader resolves font
+        // resources under compatibility recovery before its text reader runs;
+        // the placeholder font the ReadFont failure path already uses serves
+        // here too - the codes ride through as U+FFFD letters with real
+        // geometry, so the line (and everything after it) stays selectable.
+        static PdfFont broken;
+        if (broken.spaces.empty()) {
+            broken.spaces.push_back({ 0, 255, 1 });
+            broken.defaultWidth = 556;
+        }
+        return broken;
+    }
     auto hit = fontIds->find(fontDict);
     if (hit != fontIds->end()) return (*fonts)[hit->second];
     PdfFont f;
