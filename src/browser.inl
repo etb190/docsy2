@@ -130,10 +130,12 @@ static void WebRing(HDC dc, const RECT& r, float rad, float wdp, Gdiplus::Color 
 
 // ---- the toolbar: Safari's unified bar. Caption row and toolbar are ONE flat
 // sheet. Left: sidebar toggle, then the back/forward chevrons. Center: the
-// address field, a capsule a step lighter than the sheet - the site name and
-// its padlock centered while idle, the full address with a blue focus ring
-// once clicked, reload/stop inside its right edge, a blue progress line along
-// its foot while a page loads. Right: back to the PDF reader, new tab, menu. ----
+// address field, a capsule a step lighter than the sheet - the favicon at its
+// left end, the site name and its padlock centered while idle, the full address
+// with a blue focus ring once clicked, reload/stop inside its right edge (the
+// + sits just outside that edge, where the reload used to stand), a blue
+// progress line along its foot while a page loads. Right: the AI robot, the
+// summary navigator and history. ----
 
 // the sidebar toggle's icon: a rounded window outline with a pane on the left
 static void WebIconSidebar(HDC dc, const RECT& r, COLORREF c) {
@@ -172,11 +174,13 @@ static void WebStripPaint(HDC dc, int w, int h) {
     HFONT gf = WebGlyphFont(16);
     static const wchar_t* const gl[WB_COUNT] = {
         L"\uE8A5", L"\uE76B", L"\uE76C", nullptr, L"\uE8A5", L"\uE710", L"\uE712", nullptr, L"\uE7B8", nullptr, L"\uE81C", L"\uE8F1", L"\uE8BD"
-    };                                                 // reload and star ride beside the field; the reader hand, hist, the
-                                                       // summary navigator and the AI robot at far right
+    };                                                 // the star rides beside the field and the reload inside
+                                                       // its right end; the + sits beside the field's right; hist,
+                                                       // the summary navigator and the AI robot at far right
     for (int i = 0; i < WB_COUNT; i++) {
         if (g_wbR[i].right <= g_wbR[i].left) continue;
-        if (i == WB_RELOAD || i == WB_STAR) continue;  // custom tiles outside the field
+        if (i == WB_RELOAD || i == WB_STAR) continue;  // custom tiles: the reload rides inside the
+                                                       // pill, the star beside its left end
         bool en = WebBtnEnabled(i);
         bool hot = en && g_wbHot == i, pr = en && g.tbPressed == i;
         bool on = i == WB_SIDE && g_webSide;           // the sidebar button stays lit while it is open
@@ -256,7 +260,9 @@ static void WebStripPaint(HDC dc, int w, int h) {
         RECT lk{ lockX, g_webOmni.top, lockX + TABF(16), g_webOmni.bottom };
         DrawTextW(dc, L"\uE72E", -1, &lk, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    // reload at rest, stop/reset while loading - to the right of the omnibox outside
+    // reload at rest, stop/reset while loading - inside the omnibox, in the pill's
+    // right end zone (Chrome's own seat); the pill's face is already down, so the
+    // glyph and its hover tile ride straight over it
     RECT rf = g_wbR[WB_RELOAD];
     if (rf.right > rf.left) {
         bool en = WebBtnEnabled(WB_RELOAD);
@@ -536,8 +542,8 @@ static LRESULT CALLBACK WebStripProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 
 // the nav row's geometry: the buttons and the pill live in the strip window's
 // coords now (Safari's order - toolbar on top, tabs under). The reload button IS
-// the pill's right zone, so its hit rect lands inside the pill; the + rides
-// the tab row below and its nav rect stays empty.
+// the pill's right zone, so its hit rect lands inside the pill, and the + sits
+// in the seat the reload vacated just outside the field's right end.
 static void WebBarLayout() {
     if (!g_wstrip || !g_webOn) return;
     RECT r; GetClientRect(g_wstrip, &r);
@@ -562,25 +568,25 @@ static void WebBarLayout() {
                                                    // toggle in browser mode, like the
                                                    // reader toolbar's and editor's
     mx -= pitch;
-    g_wbR[WB_NEWTAB] = { mx - d, cy, mx, cy + d }; // the + and, left of it, each extension's icon
-    mx -= pitch;
-    g_wbR[WB_PDF] = { mx - d, cy, mx, cy + d };    // the worst-case road: a page sitting in the
-                                                   // engine's own pdf viewer goes to the reader by hand
-    mx -= pitch;
+    g_wbR[WB_NEWTAB] = { 0, 0, 0, 0 };             // the + moves beside the pill: it takes the
+    g_wbR[WB_PDF] = { 0, 0, 0, 0 };                // seat the reload vacated, and the reader-hand
+                                                   // button is gone - a PDF still reaches the reader
+                                                   // through the automatic roads (WebPdfEscalate's
+                                                   // net under the capture), no hand needed
     g_wbR[WB_READER] = { 0, 0, 0, 0 };             // the PDF button lives on the top toolbar now
-    int leftEdge = (int)g_wbR[WB_NEWTAB].left;
+    int leftEdge = (int)g_wbR[WB_AI].left;
     g_wbR[WB_EXT] = { 0, 0, 0, 0 };                // the puzzle button is gone too - extensions
     g_wxR.clear(); g_wxIdx.clear();                // work from their own icons, and the pill
     std::vector<int> vis;                          // gains the room they used to bracket. The
     for (int i = 0; i < (int)g_wx.size() && vis.size() < 5; i++)   // icons ride g_wx alone now:
         if (g_wx[i].enabled && !g_wx[i].popup.empty()) vis.push_back(i);   // g_wxOk was the listing
     int n = (int)vis.size();                       // call's verdict, and a listing that fails
-    int right0 = (int)g_wbR[WB_PDF].left - (pitch - d);   // the icons start LEFT of the reader-hand
-                                                         // button, each on its own seat: the old
+    int right0 = (int)g_wbR[WB_AI].left - (pitch - d);    // the icons start LEFT of the AI button,
+                                                         // each on its own seat: the old
                                                          // start (one pitch left of the +) parked
-                                                         // the last icon EXACTLY on the hand's rect
-                                                         // - pitch and face are the same width - so
-                                                         // the hand ate every click meant for the
+                                                         // the last icon EXACTLY on the next button's
+                                                         // rect - pitch and face are the same width - so
+                                                         // that button ate every click meant for the
                                                          // icon and its glyph shone from under it
     for (int k = 0; k < n; k++) {                  // while the folders still run must
                                                    // never take the faces with it
@@ -596,7 +602,11 @@ static void WebBarLayout() {
     int pl = std::clamp((int)r.right / 2 - pw / 2, lo, max(lo, hi - pw));
     g_webOmni = { pl, py, pl + pw, py + ph };
     g_wbR[WB_STAR] = { pl - gap - d, cy, pl - gap, cy + d };      // star to the left outside omnibox
-    g_wbR[WB_RELOAD] = { pl + pw + gap, cy, pl + pw + gap + d, cy + d }; // reload to the right outside omnibox
+    g_wbR[WB_NEWTAB] = { pl + pw + gap, cy, pl + pw + gap + d, cy + d }; // the + beside the field's right:
+                                                                        // the seat the reload vacated
+    g_wbR[WB_RELOAD] = { pl + pw - d, py, pl + pw, py + ph };     // reload INSIDE the omnibox, in the
+                                                                 // pill's right end zone - Chrome's own
+                                                                 // seat, one click from the address
     if (!g_webEditFont) g_webEditFont = CreateFontW(-(int)std::lround(13 * g.dpi), 0, 0, 0, FW_NORMAL, 0, 0, 0,
                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
@@ -771,19 +781,10 @@ static void WebBarDraw(HDC dc, int w, int h) {
     if (g_wtCur >= G.start && g_wtCur < G.start + G.vis) drawTab(g_wtCur);             // the open tab last
 }
 
-// the worst-case road: a document that slipped past every capture and now sits
-// in the engine's own pdf viewer - or any address the reader should own - goes
-// to the reader BY HAND: the same credentialed fetch the automatic roads use,
-// the same endgame, the same hand-off and step-back home (the definition rides
-// below the note globals it words)
-static void WebForceReaderOpen();
-
 static void WebBarClick(int id) {
     WebTab* t = WebCur();
     switch (id) {
     case WB_READER: WebToggle(false); return;
-    case WB_PDF: WebForceReaderOpen(); return;    // the hand road, for the page the
-                                                  // automatic capture never caught
     case WB_EXT: { POINT z{ g_wbR[WB_EXT].left, g_wbR[WB_EXT].bottom }; WxMenu(z); } return;
     case WB_SIDE:
         g_webSide = !g_webSide;
@@ -888,18 +889,8 @@ static void WebGo(const std::wstring& what) {
 static std::wstring g_webNote;
 static unsigned long long g_webNoteUntil = 0;
 
-// the hand road itself: the toolbar's WB_PDF
 static void WebPdfFetch(const std::wstring& url, const std::wstring& alt, int ix);
 static int WebTabIdx(unsigned long long id);
-static void WebForceReaderOpen() {
-    WebTab* t = WebCur();
-    if (!t || t->url.empty()) return;
-    WxLogf(L"pdf: the hand road takes the page to the reader - %s", t->url.c_str());
-    g_webNote = L"Fetching the PDF for the reader...";
-    g_webNoteUntil = GetTickCount64() + 150000;        // the fetch's own timeouts bound the wait
-    WebPdfFetch(t->url, t->url, WebTabIdx(t->id));
-    if (g.view) InvalidateRect(g.view, nullptr, FALSE);
-}
 
 static void WebEnsurePump() {
     if (!g.main) return;
