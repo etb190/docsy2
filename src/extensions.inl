@@ -95,6 +95,8 @@ static void WxRmTree(const std::wstring& p) {
 // ---- install diagnostics. every step that can refuse an extension writes its
 // reason here, to %LOCALAPPDATA%\Docsy\webext.log - a store-pill tooltip can
 // never carry an HRESULT, and "it always fails" needs numbers to be fixed ----
+// (declared in common.h: the save writer's fallback note reaches it from an
+// earlier include)
 static void WxLogf(const wchar_t* fmt, ...) {
     static bool dead = false;                       // the log is a luxury, never a roadblock
     if (dead) return;

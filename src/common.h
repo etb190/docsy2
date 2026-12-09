@@ -791,6 +791,10 @@ static HBRUSH ComboBorderBrush();
 static HBRUSH ComboFillBrush();
 
 static HBRUSH GrainBrush(int which);   // defined with the grain tile below
+static void WxLogf(const wchar_t* fmt, ...);   // the webext.log writer (extensions.inl);
+                                               // declared here so the earlier includes - the
+                                               // save writer's fallback notes, the reader - can
+                                               // reach it without moving the log's own home
 
 // ---------------- custom caption (KillerPDF's frame) ----------------
 // The window keeps WS_THICKFRAME (so Windows still owns the resize borders,

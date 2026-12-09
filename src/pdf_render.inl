@@ -25,23 +25,28 @@
 //    #3a3a3a). docsy now bakes the same neutrals: slot 0 is the document
 //    canvas, slot 1 the shared dark chrome (sidebar + footer + title bar all
 //    return it), so the two frame the page area on two sides seamlessly.
-static HBRUSH g_grainBrush[4] = { nullptr, nullptr, nullptr, nullptr };
-static HBITMAP g_grainBmp[4] = { nullptr, nullptr, nullptr, nullptr };
+static HBRUSH g_grainBrush[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+static HBITMAP g_grainBmp[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
 
 static HBRUSH GrainBrush(int which) {
-    if (which > 3) which = 3;
+    if (which > 4) which = 4;
     if (g_grainBrush[which]) return g_grainBrush[which];
     const int S = 256;
     const double Spread = 150.0, Soften = 0.10, Contrast = 1.35;
     const double LeanShare = 0.40, LeanMix = 0.80;
     const double Alpha = 70.0 / 255.0 * 0.24;   // tile alpha 70 times the dark-theme GrainOpacity
-    const BYTE back[4][3] = {
+    const BYTE back[5][3] = {
         { 58, 58, 58 },   // document canvas  - KillerPDF's BgCanvas/PaneBrush #3a3a3a
         { 28, 28, 28 },   // dark chrome      - BackgroundBrush/TitleBarBrush/FooterBackgroundBrush #1c1c1c
         { 20, 20, 20 },   // floating surface - MenuBackgroundBrush #141414 (the Find bar)
         { 51, 51, 51 },   // the tab band     - SurfaceBrush #333333: the window surface the
-    };                    // strip rides on (MainWindow paints it; docsy's chrome is #1c1c1c,
-                          // so the band states the tile itself)
+                           // strip rides on (MainWindow paints it; docsy's chrome is #1c1c1c,
+                           // so the band states the tile itself)
+        { 36, 36, 36 },   // the tab strip's container - the pocket the faces stand in, one
+                           // step darker than the old #333 field so the light canvas faces
+                           // read as lifted tiles against it (the reader's own reference
+                           // shot: dark noise container, light noise faces)
+    };
     const double leanC[3] = { 217.0, 98.0, 187.0 };   // the purple lean, B,G,R
     auto cl = [](double v) { return v < 0 ? 0.0 : v > 255 ? 255.0 : v; };
     unsigned long long st = 1337;  // splitmix64: deterministic stream, same fixed-seed intent
@@ -1864,6 +1869,29 @@ static const std::vector<Annot>& SvAnnos(const SvSnap& S, int i) {
     return it == S.annos.end() ? kNone : it->second;
 }
 static bool SvWrite(SvSnap& S, std::wstring& err) {
+    // the vector road FIRST: pdfium re-serializes the source with the
+    // annotations burned in as real page objects, so the file's own text,
+    // fonts and images ride through untouched (a 3MB text PDF stays 3MB).
+    // The raster writer below stays for machines without pdfium, documents
+    // with no source file, and pdfium refusing the bytes - and it is still
+    // the only road that carries the exact pixel styling of the reader's
+    // own faces (the vector text burns as Helvetica).
+    // A rotation or flip with pdfium: /Rotate carries the turns, but a FLIP
+    // has no PDF equivalent (it is a presentation state, not a document
+    // one) - a flipped page falls to the raster writer, which bakes it.
+    bool flipped = false;
+    for (auto& kv : S.pflip) if (kv.second) { flipped = true; break; }
+    if (!S.src.empty() && !flipped) {
+        std::vector<std::vector<Annot>> perPage((size_t)max(0, S.n));
+        for (auto& kv : S.annos)
+            if (kv.first >= 0 && kv.first < S.n) perPage[kv.first] = kv.second;
+        std::wstring verr;
+        if (FpuSaveVector(S.src, S.target, S.pw, S.ph, S.prot, S.pflip, perPage, S.n, verr))
+            return true;
+        // the refusal rides to the log, not the user: the raster road answers
+        // the same click, and its result is the same file
+        WxLogf(L"save: the vector road declined (%s) - the raster writer answers", verr.c_str());
+    }
     std::wstring tmp = S.target + L".docsy-tmp";
     HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) { err = L"the file could not be written"; return false; }

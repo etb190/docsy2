@@ -219,16 +219,15 @@ static void TabBandPaint(HDC dc, bool b) {
         if ((i == Act(b) ? DV(b).n : Tabs(b)[i].n) > 0) vis.push_back(i);
     int cardL = PaneX0(b) + CardX(b), cardR = cardL + CardW(b);
     int BH = BANDH();
-    // the field: the band paints no fill of its own - the window's grainy
-    // background shows through, exactly KillerPDF's transparent strip
+    // the container: the pocket the faces stand in - the reader's reference
+    // shot wears a DARK noise field there, one step down from the old #333
+    // shelf, so the light canvas faces read as tiles lifted out of it
     int bx0 = PaneX0(b), bw0 = PaneW(b);
     RECT bandR{ bx0, 0, bx0 + bw0, BH - 1 };   // the field stops at the band's foot: the card's
-    FillRect(dc, &bandR, GrainBrush(3));       // tucked ring owns the foot's last row.
-                                              // Slot 3 is SurfaceBrush #333333 - the window
-                                              // surface KillerPDF's strip rides on. docsy's
-                                              // chrome is #1c1c1c and the band's field was that
-                                              // near-black tile, which read as a hole instead
-                                              // of the raised charcoal shelf of the reference
+    FillRect(dc, &bandR, GrainBrush(4));       // tucked ring owns the foot's last row.
+                                              // Slot 4 is the container tile (#242424 grain) -
+                                              // the dark noise the faces sit in; the faces
+                                              // themselves carry the light canvas grain below
     // the foot fade (TabStripFade): Dark states it fully - transparent to 55%,
     // #1f000000 at .55, #82000000 at the foot (Themes/App/Dark.xaml)
     {
@@ -274,6 +273,25 @@ static void TabBandPaint(HDC dc, bool b) {
         RECT r; TabSlotRect(G, k, r);
         int dx = glideDx(k);
         int fl = r.left + dx, fr = r.right + dx;
+        // the face: the light canvas grain (the reference shot's light noise
+        // tile) lifted over the dark container - the old strip painted no
+        // fill here, so an inactive tab read as a hole in the band instead
+        // of a tile standing in it
+        {
+            Gdiplus::Graphics gs(dc);
+            RECT fr2{ fl, G.faceTop, fr, G.faceTop + G.faceH };
+            if (Gdiplus::TextureBrush* tb2 = GrainTex(0)) {   // slot 0: the #3a canvas tile,
+                tb2->ResetTransform();                        // the same one the card and the
+                tb2->TranslateTransform((float)((g_grainPX % 256 + 256) % 256),
+                                        (float)((g_grainPY % 256 + 256) % 256));
+                gs.FillRectangle(tb2, (float)fr2.left, (float)fr2.top,
+                                 (float)(fr2.right - fr2.left), (float)(fr2.bottom - fr2.top));
+            } else {
+                Gdiplus::SolidBrush fb(Gdiplus::Color(255, 58, 58, 58));
+                gs.FillRectangle(&fb, (float)fr2.left, (float)fr2.top,
+                                 (float)(fr2.right - fr2.left), (float)(fr2.bottom - fr2.top));
+            }
+        }
         // the divider: an inactive tab's 1px right border, dropped on the
         // strip's last slot while the chevron is hidden (IsLast). KillerPDF's
         // divider is TabDividerFadeBrush - PaneEdgeBrush #555 faded 0 at the
@@ -314,7 +332,7 @@ static void TabBandPaint(HDC dc, bool b) {
         !(g.tbDragging && g.tbDragPane == b && actVis == g.tbDragIdx)) {
         // the ACTIVE tab, KillerPDF's front tab from the reference: the pane's
         // own card color (ContentPaneBrush - the canvas tile, PaneBrush #3a3a3a)
-        // lifted over the #333 field, so it opens into the card below without a
+        // lifted over the dark container, so it opens into the card below without a
         // seam; the #555 ring (PaneBorderBrush) runs over its top and both
         // sides (TabStripeThickness 1,1,1,0), and the foot accent (2px
         // PrimaryBrush #22bb56, TabActiveRingBrush) fades out at both ends
@@ -398,8 +416,8 @@ static void TabBandPaint(HDC dc, bool b) {
         face.AddLine((float)fr, (float)ft + rr, (float)fr, (float)fb2);
         face.AddLine((float)fr, (float)fb2, (float)fl, (float)fb2);
         face.CloseFigure();
-        // the ghost carries the active face - the canvas tile, lifted over
-        // the #333 field the way the real tab is, not the flat #141414 card
+        // the ghost carries the canvas tile face, lifted over the dark
+        // container the way the real tab is, not the flat #141414 card
         if (Gdiplus::TextureBrush* tb = GrainTex(0)) {
             tb->ResetTransform();
             tb->TranslateTransform((float)((g_grainPX % 256 + 256) % 256),

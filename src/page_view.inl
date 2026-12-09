@@ -58,10 +58,10 @@ static Gdiplus::GraphicsPath* CardPath(float x, float y, float w, float h, float
 }
 
 static Gdiplus::TextureBrush* GrainTex(int which) {   // a grain tile as a GDI+ brush,
-    static Gdiplus::TextureBrush* tb[4] = { nullptr, nullptr, nullptr, nullptr };   // phased like GDI's own
+    static Gdiplus::TextureBrush* tb[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };   // phased like GDI's own
     static float ox = -1, oy = -1;
     if (ox != (float)g_grainPX || oy != (float)g_grainPY) {   // the phase moves with the
-        for (int i = 0; i < 4; i++) { delete tb[i]; tb[i] = nullptr; }   // pane layout
+        for (int i = 0; i < 5; i++) { delete tb[i]; tb[i] = nullptr; }   // pane layout
         ox = (float)g_grainPX; oy = (float)g_grainPY;
     }
     if (!tb[which]) {

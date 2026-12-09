@@ -734,13 +734,8 @@ static void WebTabX(HDC dc, int xr, int cy, bool hot) {   // the reader's close 
 // ---- the tab band: flat bar, the reader's tab faces, Safari's proportions ----
 static void WebBarDraw(HDC dc, int w, int h) {
     RECT bar{ 0, 0, w, h };
-    // the reader's own #333 field (GrainBrush slot 3, the strip's SurfaceBrush
-    // tile): the band is the CONTAINER the tabs stand in, and the reader's
-    // pages carry that same charcoal - the old flat #1f1f1f wvb::Band read as
-    // a hole cut into the chrome instead of a shelf the tabs ride on. The
-    // brush origin is already phased by BarProc/WM_PRINTCLIENT's own
-    // MapWindowPoints before BarDraw lands here
-    FillRect(dc, &bar, GrainBrush(3));
+    HBRUSH bb = CreateSolidBrush(wvb::Band);
+    FillRect(dc, &bar, bb); DeleteObject(bb);
     {   // the band's foot fade: the reader band's own TabStripFade, over the card
         // tucked under this row - the last of the chrome's shadow before the page
         Gdiplus::Graphics gfade(dc);
@@ -768,10 +763,10 @@ static void WebBarDraw(HDC dc, int w, int h) {
             if (i == ws.sHot && !g_webFail) {      // the hovered face: no floating tile - the
                                                    // tab itself turns one step lighter, the
                                                    // band's own color warmed, and that is all
-                COLORREF bc = RGB(0x33, 0x33, 0x33);   // the field's #333, not wvb::Band: the
-                HBRUSH hb = CreateSolidBrush(RGB(min(255, GetRValue(bc) + 14),   // hover lifts
-                                                 min(255, GetGValue(bc) + 14),   // from what is
-                                                 min(255, GetBValue(bc) + 14))); // actually under it
+                COLORREF bc = wvb::Band;
+                HBRUSH hb = CreateSolidBrush(RGB(min(255, GetRValue(bc) + 14),
+                                                 min(255, GetGValue(bc) + 14),
+                                                 min(255, GetBValue(bc) + 14)));
                 RECT face{ fl, 0, fr, h - 1 };
                 FillRect(dc, &face, hb); DeleteObject(hb);
             }

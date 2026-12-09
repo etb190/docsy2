@@ -132,7 +132,21 @@ jobs:
           $lk = Start-Process .\docsy.exe -ArgumentList '--shot',"$PWD\preview-locked.png","$PWD\sample.pdf",'annot=demo',"save=$PWD\saved.pdf" -Wait -PassThru
           "locked save exit code: $($lk.ExitCode)" | Tee-Object -Append shot.log
           $lock.Close()
-          "saved.pdf still good: $((Get-Item "$PWD\saved.pdf").Length -gt 100000)" | Tee-Object -Append shot.log
+          # the save law, rewritten for the vector writer: saved.pdf must be a
+          # REAL pdf (header + xref), must not have rasterized (no DCTDecode:
+          # the old JPEG-per-page writer turned 2KB vector into 390KB), and
+          # must stay lean - the vector road reuses the source's own streams,
+          # so the annotated 3-page sample lands in the low KBs
+          $sbytes = [System.IO.File]::ReadAllBytes("$PWD\saved.pdf")
+          $stext = [System.Text.Encoding]::ASCII.GetString($sbytes)
+          "saved.pdf size: $($sbytes.Length)" | Tee-Object -Append shot.log
+          "saved.pdf header: $($stext.StartsWith('%PDF-'))" | Tee-Object -Append shot.log
+          "saved.pdf has xref: $($stext.Contains('xref') -or $stext.Contains('/XRef'))" | Tee-Object -Append shot.log
+          "saved.pdf is vector (no DCTDecode): $(-not $stext.Contains('/DCTDecode'))" | Tee-Object -Append shot.log
+          "saved.pdf lean (< 60KB): $($sbytes.Length -lt 60000)" | Tee-Object -Append shot.log
+          if (-not $stext.StartsWith('%PDF-')) { "saved.pdf is not a PDF"; exit 1 }
+          if ($stext.Contains('/DCTDecode')) { "saved.pdf rasterized - the vector road did not answer"; exit 1 }
+          if ($sbytes.Length -ge 60000) { "saved.pdf bloated ($($sbytes.Length) bytes) - the vector road did not answer"; exit 1 }
           if (!(Test-Path preview.png)) { exit 1 }
       - name: Editor reopen self-test (the word-last relaunch)
         shell: pwsh
