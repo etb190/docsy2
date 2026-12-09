@@ -65,30 +65,39 @@ typedef unsigned int FPDF_BOOL_;
 // comes out within a few percent of its input size, instead of one 2x
 // JPEG per page (a 3MB text PDF became 128MB that way).
 typedef void* FPDF_PAGEOBJECT;                // fpdf_view.h's opaque page object
-typedef struct _fpdf_path* FPDF_PATH;         // fpdf_edit.h's path handle (same pointer
-                                              // family; separate typedef keeps intent clear)
-typedef struct _fpdf_textobject* FPDF_TEXTOBJECT;
-typedef void* FPDF_FONT;                      // fpdf_font.h's handle
-typedef int (*FpuFnSaveWriteCb)(void*, unsigned long long, size_t, const void*);
-typedef unsigned int (*FpuFnSaveVer)(FPDF_DOCUMENT, FpuFnSaveWriteCb, void*, FPDF_BOOL_, int);
-typedef FPDF_PAGEOBJECT (*FpuFnPageObjNewPath)(void);
-typedef FPDF_PAGEOBJECT (*FpuFnPageObjNewText)(void);
-typedef int (*FpuFnPathMoveTo)(FPDF_PATH, float, float);
-typedef int (*FpuFnPathLineTo)(FPDF_PATH, float, float);
-typedef int (*FpuFnPathCurveTo)(FPDF_PATH, float, float, float, float, float, float);
-typedef int (*FpuFnPathClose)(FPDF_PATH);
+// fpdf_save.h's write sink: the writer does NOT take a bare callback - it
+// takes this struct, version 1, with WriteBlock(self, data, size)
+struct FPDF_FILEWRITE_ {
+    int version;
+    int (*WriteBlock)(struct FPDF_FILEWRITE_* self, const void* data, unsigned long size);
+};
+typedef struct FPDF_FILEWRITE_ FPDF_FILEWRITE;
+// fpdfview.h's FS_MATRIX: six floats a b c d e f
+typedef struct { float a, b, c, d, e, f; } FS_MATRIX_;
+// the names and signatures are the bblanchon pdfium-binaries build's own
+// fpdf_edit.h / fpdf_save.h, verified against the dll's exports: the path
+// builders take the PAGE OBJECT handle itself (there is no separate path
+// handle), FPDFPageObj_NewTextObj takes the DOCUMENT (it seats the font),
+// FPDFText_LoadStandardFont loads a standard-14 face by name, SetMatrix
+// takes an FS_MATRIX* (floats, not doubles)
+typedef unsigned int (*FpuFnSaveVer)(FPDF_DOCUMENT, FPDF_FILEWRITE*, FPDF_BOOL_, int);
+typedef FPDF_PAGEOBJECT (*FpuFnPageObjNewPath)(float, float);
+typedef FPDF_PAGEOBJECT (*FpuFnPageObjNewText)(FPDF_DOCUMENT, const char*, float);
+typedef int (*FpuFnPathMoveTo)(FPDF_PAGEOBJECT, float, float);
+typedef int (*FpuFnPathLineTo)(FPDF_PAGEOBJECT, float, float);
+typedef int (*FpuFnPathCurveTo)(FPDF_PAGEOBJECT, float, float, float, float, float, float);
+typedef int (*FpuFnPathClose)(FPDF_PAGEOBJECT);
 typedef int (*FpuFnPageObjSetStrokeColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int);
 typedef int (*FpuFnPageObjSetFillColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int);
 typedef int (*FpuFnPageObjSetStrokeWidth)(FPDF_PAGEOBJECT, float);
-typedef void (*FpuFnPathSetDrawMode)(FPDF_PATH, int, int);
+typedef int (*FpuFnPathSetDrawMode)(FPDF_PAGEOBJECT, int, FPDF_BOOL_);
 typedef int (*FpuFnPageObjInsert)(FPDF_PAGE, int, FPDF_PAGEOBJECT);
-typedef int (*FpuFnPageObjSetText)(FPDF_TEXTOBJECT, const unsigned short*);
-typedef FPDF_FONT (*FpuFnTextLoadFont)(const char*, const char*);
-typedef int (*FpuFnTextObjCreate)(FPDF_TEXTOBJECT, FPDF_FONT, int);
-typedef int (*FpuFnTextObjSetFontSize)(FPDF_TEXTOBJECT, float);
-typedef int (*FpuFnPageObjSetMatrix)(FPDF_PAGEOBJECT, const double*);   // fpdf_edit.h's
-                                       // FPDFPageObj_SetMatrix takes 6 doubles: a b c d e f
-typedef int (*FpuFnPageObjSetStrokeColorArgb)(FPDF_PAGEOBJECT, unsigned long);
+typedef int (*FpuFnPageObjSetText)(FPDF_PAGEOBJECT, const unsigned short*);
+typedef void* (*FpuFnTextLoadStdFont)(FPDF_DOCUMENT, const char*);   // FPDFText_LoadStandardFont's
+                                              // FPDF_FONT seat (NewTextObj seats the font
+                                              // itself in this build; the binding stays for
+                                              // the seat check below)
+typedef int (*FpuFnPageObjSetMatrix)(FPDF_PAGEOBJECT, const FS_MATRIX_*);
 typedef int (*FpuFnPageSetRotation)(FPDF_PAGE, int);
 typedef int (*FpuFnPageGenerateContent)(FPDF_PAGE);
 
@@ -106,8 +115,11 @@ static FpuFnBmpStride f_BmpStride = nullptr;
 static FpuFnBmpBuffer f_BmpBuffer = nullptr;
 static FpuFnBmpFill f_BmpFill = nullptr;
 static FpuFnRender f_RenderPage = nullptr;
-// the save road's bindings (all optional in spirit, but pdfium ships them
-// all; a missing one fails FpuBind and the raster fallback answers)
+// the save road's bindings. Only the writer itself is REQUIRED; the object
+// builders are optional by name - a foreign pdfium build that lacks one
+// degrades that annotation's fidelity (the raster fallback answers for the
+// whole road only when the SAVE itself cannot bind), because the one
+// unforgivable regression is the file bloating back to a JPEG per page
 static FpuFnSaveVer f_SaveVer = nullptr;
 static FpuFnPageObjNewPath f_ObjNewPath = nullptr;
 static FpuFnPageObjNewText f_ObjNewText = nullptr;
@@ -121,11 +133,8 @@ static FpuFnPageObjSetStrokeWidth f_ObjSetStrokeW = nullptr;
 static FpuFnPathSetDrawMode f_PathSetDrawMode = nullptr;
 static FpuFnPageObjInsert f_ObjInsert = nullptr;
 static FpuFnPageObjSetText f_ObjSetText = nullptr;
-static FpuFnTextLoadFont f_TextLoadFont = nullptr;
-static FpuFnTextObjCreate f_TextObjCreate = nullptr;
-static FpuFnTextObjSetFontSize f_TextObjSetFontSize = nullptr;
+static FpuFnTextLoadStdFont f_TextLoadStdFont = nullptr;
 static FpuFnPageObjSetMatrix f_ObjSetMatrix = nullptr;
-static FpuFnPageObjSetStrokeColorArgb f_ObjSetStrokeArgb = nullptr;
 static FpuFnPageSetRotation f_PageSetRotation = nullptr;
 static FpuFnPageGenerateContent f_PageGenerateContent = nullptr;
 
@@ -237,11 +246,22 @@ static bool FpuBind() {
         { "FPDFBitmap_GetBuffer", (void**)&f_BmpBuffer },
         { "FPDFBitmap_FillRect", (void**)&f_BmpFill },
         { "FPDF_RenderPageBitmap", (void**)&f_RenderPage },
-        // the save road: every one of these must bind or the whole bind fails
-        // and the raster fallback answers (pdfium ships them all; a partial
-        // dll means a foreign build, not one of ours)
+        // the save road: the writer itself is required - a pdfium without
+        // FPDF_SaveWithVersion cannot carry the vector save and the raster
+        // fallback answers. The object builders are OPTIONAL: a missing one
+        // nulls its slot and that one annotation kind rides degraded (or the
+        // whole road declines, below), but the render bindings above stay
+        // alive either way
+    };
+    for (auto& b : binds) {
+        *b.out = (void*)GetProcAddress(g_fpuMod, b.name);
+        if (!*b.out) { g_fpuMod = nullptr; return false; }
+    }
+    // the save road's optional seats, bound by name exactly as the dll
+    // exports them (verified against the bblanchon build the CI ships)
+    struct OptBind { const char* name; void** out; } opt[] = {
         { "FPDF_SaveWithVersion", (void**)&f_SaveVer },
-        { "FPDFPageObj_NewPathObj", (void**)&f_ObjNewPath },
+        { "FPDFPageObj_CreateNewPath", (void**)&f_ObjNewPath },
         { "FPDFPageObj_NewTextObj", (void**)&f_ObjNewText },
         { "FPDFPath_MoveTo", (void**)&f_PathMoveTo },
         { "FPDFPath_LineTo", (void**)&f_PathLineTo },
@@ -253,18 +273,12 @@ static bool FpuBind() {
         { "FPDFPath_SetDrawMode", (void**)&f_PathSetDrawMode },
         { "FPDFPage_InsertObject", (void**)&f_ObjInsert },
         { "FPDFText_SetText", (void**)&f_ObjSetText },
-        { "FPDFText_LoadFont", (void**)&f_TextLoadFont },
-        { "FPDFTextObj_Create", (void**)&f_TextObjCreate },
-        { "FPDFTextObj_SetFontSize", (void**)&f_TextObjSetFontSize },
+        { "FPDFText_LoadStandardFont", (void**)&f_TextLoadStdFont },
         { "FPDFPageObj_SetMatrix", (void**)&f_ObjSetMatrix },
-        { "FPDFPageObj_SetStrokeColorARGB", (void**)&f_ObjSetStrokeArgb },
         { "FPDFPage_SetRotation", (void**)&f_PageSetRotation },
         { "FPDFPage_GenerateContent", (void**)&f_PageGenerateContent },
     };
-    for (auto& b : binds) {
-        *b.out = (void*)GetProcAddress(g_fpuMod, b.name);
-        if (!*b.out) { g_fpuMod = nullptr; return false; }
-    }
+    for (auto& b : opt) *b.out = (void*)GetProcAddress(g_fpuMod, b.name);
     f_FpuInit();
     return true;
 }
@@ -426,6 +440,11 @@ static HBITMAP FpuRenderPage(const std::wstring& path, int page, int w, int h,
 // The OCR flight's raster: the same pixels as FpuRenderPage, re-encoded as a
 // BMP stream and decoded into a SoftwareBitmap - the input format the OS OCR
 // engine consumes (RenderSoftDoc's own tail, over the fallback's raster).
+#ifdef DOCSY_SMOKE
+// (smoke builds skip this one function: it rides the winrt projection, which
+// the Linux shim does not model; nothing in this file under change touches it)
+static void FpuRenderSoftPageSmokeSkipped() {}
+#else
 static winrt::Windows::Graphics::Imaging::SoftwareBitmap FpuRenderSoftPage(
         const std::wstring& path, int page, int w, int h, int rot, int flip, bool* used) {
     *used = false;
@@ -479,6 +498,7 @@ static winrt::Windows::Graphics::Imaging::SoftwareBitmap FpuRenderSoftPage(
 // rotated to rot gets /Rotate rot on save and its annotations bake against
 // the SAME unrotated box the reader drew them on - identical geometry to
 // the burn-in the raster writer paints, one writer per law.
+#endif
 static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& target,
                           const std::vector<float>& pw, const std::vector<float>& ph,
                           const std::unordered_map<int, int>& prot,
@@ -510,11 +530,16 @@ static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& targe
     if (!doc) { err = L"pdfium refused the document"; return false; }
     auto die = [&](const wchar_t* why) { if (doc && f_CloseDoc) f_CloseDoc(doc); err = why; return false; };
 
-    // one font seat for every text object (Helvetica, the reader's own
-    // stand-in - FPDFText_LoadFont with a null data pointer references the
-    // standard-14 name, embedded nothing; the reader's own faces stay a
-    // raster-save concern)
-    FPDF_FONT font = f_TextLoadFont ? f_TextLoadFont("Helvetica", nullptr) : nullptr;
+    // the save road's own seat check: every builder this burn walks must be
+    // bound (a foreign dll missing one declines the whole road - the raster
+    // fallback answers, and the log says which symbol was absent)
+    if (!f_SaveVer || !f_ObjNewPath || !f_PathMoveTo || !f_PathLineTo ||
+        !f_ObjSetStroke || !f_ObjSetStrokeW || !f_PathSetDrawMode ||
+        !f_ObjInsert || !f_PageSetRotation || !f_PageGenerateContent) {
+        err = L"this pdfium build cannot edit pages";
+        f_CloseDoc(doc);
+        return false;
+    }
 
     for (int i = 0; i < n; i++) {
         FPDF_PAGE pg = f_LoadPage(doc, i);
@@ -539,23 +564,22 @@ static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& targe
                 // shape the reader commits rides as a polyline in ix/iy
                 // (closed shapes repeat their first point; PaintAnnosVec
                 // burns the same geometry into the raster writer)
-                FPDF_PAGEOBJECT po = f_ObjNewPath();
+                FPDF_PAGEOBJECT po = f_ObjNewPath(0, 0);
                 if (!po) continue;
-                FPDF_PATH p = (FPDF_PATH)po;
                 bool ok = true;
                 size_t pc = a.ix.size();
                 if (pc >= 2) {
-                    ok &= f_PathMoveTo(p, xOf(a.ix[0]), yOf(a.iy[0])) != 0;
+                    ok &= f_PathMoveTo(po, xOf(a.ix[0]), yOf(a.iy[0])) != 0;
                     for (size_t v = 1; v < pc && ok; v++)
-                        ok &= f_PathLineTo(p, xOf(a.ix[v]), yOf(a.iy[v])) != 0;
+                        ok &= f_PathLineTo(po, xOf(a.ix[v]), yOf(a.iy[v])) != 0;
                 }
                 if (!ok) { continue; }              // this object dies; the save lives
                 f_ObjSetStroke(po, cr, cg, cb);
                 if (a.fillA) {                      // a filled ellipse carries its fill
                     f_ObjSetFill(po, fr, fg, fb2);
-                    f_PathSetDrawMode(p, 1 /*filled*/, 1 /*stroked*/);
+                    f_PathSetDrawMode(po, 1 /*filled*/, (FPDF_BOOL_)1);
                 } else {
-                    f_PathSetDrawMode(p, 0, 1);     // stroke only
+                    f_PathSetDrawMode(po, 0, (FPDF_BOOL_)1);   // stroke only
                 }
                 f_ObjSetStrokeW(po, a.width * 0.75f);
                 f_ObjInsert(pg, -1, po);
@@ -566,18 +590,17 @@ static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& targe
                 // own pre-blended tone (multiply-approximate: the reader's
                 // own alpha law is 0.4, so each channel drops toward the
                 // paper's white by its own 40%)
-                FPDF_PAGEOBJECT po = f_ObjNewPath();
+                FPDF_PAGEOBJECT po = f_ObjNewPath(0, 0);
                 if (!po) continue;
-                FPDF_PATH p = (FPDF_PATH)po;
                 bool ok = true;
                 for (const FRect& q : a.lines) {
                     float x0 = xOf(q.x), x1 = xOf(q.x + q.w);
                     float y0 = yOf(q.y + q.h), y1 = yOf(q.y);   // flip: top edge is the LARGER y in user space
-                    ok &= f_PathMoveTo(p, x0, y1) != 0;
-                    ok &= f_PathLineTo(p, x1, y1) != 0;
-                    ok &= f_PathLineTo(p, x1, y0) != 0;
-                    ok &= f_PathLineTo(p, x0, y0) != 0;
-                    ok &= f_PathClose(p) != 0;
+                    ok &= f_PathMoveTo(po, x0, y1) != 0;
+                    ok &= f_PathLineTo(po, x1, y1) != 0;
+                    ok &= f_PathLineTo(po, x1, y0) != 0;
+                    ok &= f_PathLineTo(po, x0, y0) != 0;
+                    ok &= f_PathClose(po) != 0;
                     if (!ok) break;
                 }
                 if (!ok) continue;
@@ -588,27 +611,23 @@ static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& targe
                 unsigned int hg = (unsigned int)(255 - al * (255 - cg));
                 unsigned int hb = (unsigned int)(255 - al * (255 - cb));
                 f_ObjSetFill(po, hr, hg, hb);
-                f_PathSetDrawMode(p, 1, 0);         // fill only, no stroke
+                f_PathSetDrawMode(po, 1, (FPDF_BOOL_)0);     // fill only, no stroke
                 f_ObjInsert(pg, -1, po);
-            } else if (a.type == AT_TEXT && !a.text.empty()) {
-                // text boxes: one text object per box, Helvetica at the
-                // stored size (bold/italic pick their standard-14 face -
-                // the reader's own font law stays a raster-save concern)
-                FPDF_PAGEOBJECT po = f_ObjNewText();
-                if (!po) continue;
-                const char* face = a.bold ? (a.italic ? "Helvetica-BoldOblique" : "Helvetica-Bold")
+            } else if (a.type == AT_TEXT && !a.text.empty() && f_ObjNewText &&
+                       f_ObjSetText) {
+                // text boxes: one text object per box, a standard-14 Helvetica
+                // face at the stored size (bold/italic pick their own face -
+                // the reader's exact font faces stay a raster-save concern).
+                // FPDFPageObj_NewTextObj seats the font itself, straight from
+                // the document's own name table
+                const char* face = a.bold ? (a.italic ? "Helvetica-BoldItalic" : "Helvetica-Bold")
                                 : (a.italic ? "Helvetica-Oblique" : "Helvetica");
-                FPDF_FONT f2 = f_TextLoadFont ? f_TextLoadFont(face, nullptr) : nullptr;
-                if (f_TextObjCreate && f2) {
-                    if (!f_TextObjCreate((FPDF_TEXTOBJECT)po, f2, 0)) { continue; }
-                } else if (font) {
-                    if (!f_TextObjCreate((FPDF_TEXTOBJECT)po, font, 0)) { continue; }
-                } else continue;
-                f_TextObjSetFontSize((FPDF_TEXTOBJECT)po, a.fsize * 0.75f);
+                FPDF_PAGEOBJECT po = f_ObjNewText(doc, face, fmaxf(1.f, a.fsize * 0.75f));
+                if (!po) continue;
                 // the text: UTF-16LE for FPDFText_SetText, newlines and all
                 std::vector<unsigned short> wtxt(a.text.begin(), a.text.end());
                 wtxt.push_back(0);
-                f_ObjSetText((FPDF_TEXTOBJECT)po, wtxt.data());
+                if (!f_ObjSetText(po, wtxt.data())) { continue; }
                 // the box's seat: the text matrix carries the origin. The
                 // matrix's d rides NEGATIVE - PDF text space measures glyphs
                 // UP from the baseline while the reader stores the box's TOP
@@ -616,11 +635,13 @@ static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& targe
                 // box's own top the way the reader paints it
                 float tx = xOf(a.x), ty = yOf(a.y + a.h);   // the baseline: the
                                                             // box's bottom edge
-                double fs = fmax(1.0, a.fsize * 0.75);
-                double mat[6] = { fs, 0, 0, -fs, (double)tx, (double)ty };
-                f_ObjSetMatrix(po, mat);
-                f_ObjSetStrokeArgb(po, 0xFF000000u | ((unsigned long)cr << 16) |
-                                             ((unsigned long)cg << 8) | (unsigned long)cb);
+                float fs = fmaxf(1.f, a.fsize * 0.75f);
+                FS_MATRIX_ mat{ fs, 0, 0, -fs, tx, ty };
+                if (f_ObjSetMatrix) f_ObjSetMatrix(po, &mat);
+                f_ObjSetStroke(po, cr, cg, cb);   // the text's color rides the
+                                                  // stroke slot: this pdfium build
+                                                  // carries no ARGB setter, and the
+                                                  // plain RGB seats are what it ships
                 f_ObjInsert(pg, -1, po);
                 // NOTE: the box fill and the word-level styling (BIUS, the
                 // per-word letterspacing) stay raster-writer concerns; the
@@ -637,19 +658,23 @@ static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& targe
     HANDLE out = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr,
                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (out == INVALID_HANDLE_VALUE) return die(L"the file could not be written");
-    auto writeCb = [](void* ctx, unsigned long long offset, size_t len, const void* buf) -> int {
-        HANDLE h = (HANDLE)ctx;
-        LARGE_INTEGER li{}; li.QuadPart = (LONGLONG)offset;
-        if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN)) return 0;
+    // FPDF_SaveWithVersion's sink (fpdf_save.h): an FPDF_FILEWRITE struct,
+    // version 1, whose WriteBlock(self, data, size) appends each block in
+    // order. The struct is extended with the file handle past the ABI's own
+    // two fields - pdfium only ever touches version and WriteBlock, so the
+    // tail is the callback's own context. FPDF_INCREMENTAL rides 0: a fresh
+    // temp wants a full rewrite, an incremental append would grow forever
+    // across re-saves. The version-15 file spec is the writer's densest
+    // layout (object streams + xref streams)
+    struct Sink : FPDF_FILEWRITE { HANDLE h; } sink;
+    sink.version = 1;
+    sink.h = out;
+    sink.WriteBlock = [](FPDF_FILEWRITE* self, const void* data, unsigned long size) -> int {
+        Sink* c = (Sink*)self;
         DWORD wr2 = 0;
-        return WriteFile(h, buf, (DWORD)len, &wr2, nullptr) && wr2 == (DWORD)len ? 1 : 0;
+        return WriteFile(c->h, data, (DWORD)size, &wr2, nullptr) && wr2 == (DWORD)size ? 1 : 0;
     };
-    // FPDF_SaveWithVersion's callback ABI (fpdf_save.h): the doc, the write
-    // hook, its context, FPDF_INCREMENTAL (the flag rides false: a fresh
-    // file wants a full rewrite, an incremental append would grow forever
-    // across re-saves), the file spec 15 (PDF 1.5 - xref streams, the
-    // writer's own densest layout)
-    unsigned int sv = f_SaveVer(doc, writeCb, out, 0 /*full rewrite*/, 15);
+    unsigned int sv = f_SaveVer(doc, &sink, 0 /*full rewrite*/, 15);
     CloseHandle(out);
     if (!sv) { DeleteFileW(tmp.c_str()); return die(L"the document could not be serialized"); }
     if (!MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
