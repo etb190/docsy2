@@ -619,7 +619,7 @@ static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& targe
                 double fs = fmax(1.0, a.fsize * 0.75);
                 double mat[6] = { fs, 0, 0, -fs, (double)tx, (double)ty };
                 f_ObjSetMatrix(po, mat);
-                f_ObjSetStrokeColorArgb(po, 0xFF000000u | ((unsigned long)cr << 16) |
+                f_ObjSetStrokeArgb(po, 0xFF000000u | ((unsigned long)cr << 16) |
                                              ((unsigned long)cg << 8) | (unsigned long)cb);
                 f_ObjInsert(pg, -1, po);
                 // NOTE: the box fill and the word-level styling (BIUS, the
