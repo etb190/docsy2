@@ -1468,6 +1468,24 @@ static void EditorTabOpen() {
                             return S_OK;
                         }).Get(), &nck);
                 EventRegistrationToken wmk;
+                // the stages' own keys, caught at the page's door: the Word
+                // webview owns every key while the caret stands in it, and
+                // F1/F2/F3 would die inside the page without this hook. The
+                // reader's and the browser's F-keys ride their own windows -
+                // the editor's ride the accelerator road because there is no
+                // host window with the focus in Word mode
+                t.ctr->add_AcceleratorKeyPressed(
+                    Microsoft::WRL::Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+                        [](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* a) -> HRESULT {
+                            COREWEBVIEW2_KEY_EVENT_KIND kind{};
+                            if (FAILED(a->get_KeyEventKind(&kind)) ||
+                                kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) return S_OK;
+                            UINT vk = 0;
+                            if (FAILED(a->get_VirtualKey(&vk)) || !ModeKey(vk)) return S_OK;
+                            BOOL handled = TRUE;                 // the stage flip is ours -
+                            a->put_Handled(handled);             // the page never sees the key
+                            return S_OK;
+                        }).Get(), &wmk);
                 t.web->add_WebMessageReceived(
                     Microsoft::WRL::Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                         [idx](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* a) -> HRESULT {

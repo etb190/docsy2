@@ -1644,6 +1644,9 @@ static int WxHit(POINT p) {
 }
 static void WxOpenPopupFor(int k) {
     if (k < 0 || k >= (int)g_wxR.size() || !g_wstrip) return;
+    if (!g_wx[g_wxIdx[k]].enabled) return;   // a gray icon is a statement, not a button:
+                                             // the disabled extension stays visible but its
+                                             // popup does not answer until it is turned on
     RECT r = g_wxR[k];
     POINT a{ r.left, r.top }, b{ r.right, r.bottom };
     ClientToScreen(g_wstrip, &a); ClientToScreen(g_wstrip, &b);

@@ -670,6 +670,8 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         break;
     case WM_KEYDOWN: {
         bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+        if (ModeKey(wp)) return 0;                   // F1 reader / F2 browser / F3 Word: the
+                                                     // stages' own keys, every mode answers them
         if (g_webOn) { WebKey(wp, ctrl, shift); return 0; }   // the browser owns the keyboard
         int line = (int)(56 * g.dpi), pg = max(1, (int)(g.ch * 0.9));
         int& fx = PaneSx(FocusB()); int& fy = PaneSy(FocusB());   // the keys steer the focused pane

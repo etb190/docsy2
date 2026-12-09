@@ -1219,6 +1219,16 @@ static int EDTBH() { return g.full ? 0 : (int)(35 * g.dpi); }
 static int WEBTOOLH() { return g_webOn ? TBH() : 0; }   // ...with one button: back to the PDF reader
 static int WEBTABH() { return (int)(34 * g.dpi); }   // the tab band: the reader's 3px inset + 29px face + 1px foot
 static void WebToggle(bool on);           // the Web / Reader buttons
+// the three stages' own keys: F1 the PDF reader, F2 the browser, F3 the Word
+// editor - one press lands the stage wherever the caret sits (the reader's
+// main switch, the browser's WebKey and the editor's accelerator road all
+// route through here, so the key means the same thing in every mode)
+static bool ModeKey(WPARAM wp) {
+    if (wp == VK_F1) { if (g_webOn) WebToggle(false); if (g_editOn) EditorToggle(false); return true; }
+    if (wp == VK_F2) { if (g_editOn) EditorToggle(false); if (!g_webOn) WebToggle(true); return true; }
+    if (wp == VK_F3) { if (g_webOn) WebToggle(false); if (!g_editOn) EditorToggle(true); return true; }
+    return false;
+}
 static bool WebBtnEnabled(int id);        // the web row's buttons arm without a document
 static void WebNewTab(std::wstring url, bool makeCurrent);
 static void WebCloseTabAt(int i);

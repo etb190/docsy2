@@ -203,14 +203,35 @@ static void WebStripPaint(HDC dc, int w, int h) {
         gx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         if (e.icon) {
             gx.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-            gx.DrawImage(e.icon, ix, iy, is, is);
+            if (e.enabled) {
+                gx.DrawImage(e.icon, ix, iy, is, is);
+            } else {
+                // a disabled extension keeps its icon and loses its colors:
+                // every RGB row becomes the luminance mix (0.21 R + 0.72 G +
+                // 0.07 B) scaled by a 0.55 dim - grayscale AND darker, the
+                // menu's "(off)" twin. The alpha row stays identity: the
+                // icon's own antialiased edges keep their coverage, and the
+                // dim never turns the icon translucent over the strip
+                const float d = 0.55f;
+                Gdiplus::ColorMatrix cm{};
+                for (int rr = 0; rr < 3; rr++) {
+                    cm.m[rr][0] = 0.21f * d;
+                    cm.m[rr][1] = 0.72f * d;
+                    cm.m[rr][2] = 0.07f * d;
+                }
+                cm.m[3][3] = 1.0f; cm.m[4][4] = 1.0f;
+                Gdiplus::ImageAttributes ia;
+                ia.SetColorMatrix(&cm);
+                gx.DrawImage(e.icon, Gdiplus::Rect(ix, iy, is, is), 0, 0,
+                             e.icon->GetWidth(), e.icon->GetHeight(), Gdiplus::UnitPixel, &ia);
+            }
         } else {                                       // no icon: the first letter in a disc
             Gdiplus::SolidBrush db(Gdiplus::Color(255, 0x55, 0x55, 0x58));
             gx.FillEllipse(&db, ix, iy, is, is);
             RECT lr{ ix, iy, ix + is, iy + is };
             wchar_t ch[2] = { e.name.empty() ? L'?' : (wchar_t)towupper(e.name[0]), 0 };
             SelectObject(dc, g_webEditFont ? g_webEditFont : (HFONT)GetStockObject(DEFAULT_GUI_FONT));
-            SetTextColor(dc, wvb::Ink);
+            SetTextColor(dc, e.enabled ? wvb::Ink : wvb::InkOff);
             DrawTextW(dc, ch, 1, &lr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
     }
@@ -579,7 +600,11 @@ static void WebBarLayout() {
     g_wxR.clear(); g_wxIdx.clear();                // work from their own icons, and the pill
     std::vector<int> vis;                          // gains the room they used to bracket. The
     for (int i = 0; i < (int)g_wx.size() && vis.size() < 5; i++)   // icons ride g_wx alone now:
-        if (g_wx[i].enabled && !g_wx[i].popup.empty()) vis.push_back(i);   // g_wxOk was the listing
+        if (!g_wx[i].popup.empty()) vis.push_back(i);   // enabled AND disabled alike - a disabled
+                                                   // extension keeps its seat and goes gray
+                                                   // (the icon is the extension's identity;
+                                                   // taking it away read as "uninstalled").
+                                                   // g_wxOk was the listing
     int n = (int)vis.size();                       // call's verdict, and a listing that fails
     int right0 = (int)g_wbR[WB_AI].left - (pitch - d);    // the icons start LEFT of the AI button,
                                                          // each on its own seat: the old
@@ -658,6 +683,10 @@ static LRESULT CALLBACK WebEditProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             SetFocus(g.main);
             return 0;
         }
+        if (wp == 'A' && GetKeyState(VK_CONTROL) < 0) {   // Ctrl+A: the whole address,
+            SendMessageW(h, EM_SETSEL, 0, -1);            // every editor's own law - the
+            return 0;                                     // edit control ships no such default
+        }
     }
     if (m == WM_SETFOCUS) {                        // focus opens the field to the full address,
         WebTab* ft = WebCur();                     // selects all, and left-aligns it
@@ -705,8 +734,13 @@ static void WebTabX(HDC dc, int xr, int cy, bool hot) {   // the reader's close 
 // ---- the tab band: flat bar, the reader's tab faces, Safari's proportions ----
 static void WebBarDraw(HDC dc, int w, int h) {
     RECT bar{ 0, 0, w, h };
-    HBRUSH bb = CreateSolidBrush(wvb::Band);
-    FillRect(dc, &bar, bb); DeleteObject(bb);
+    // the reader's own #333 field (GrainBrush slot 3, the strip's SurfaceBrush
+    // tile): the band is the CONTAINER the tabs stand in, and the reader's
+    // pages carry that same charcoal - the old flat #1f1f1f wvb::Band read as
+    // a hole cut into the chrome instead of a shelf the tabs ride on. The
+    // brush origin is already phased by BarProc/WM_PRINTCLIENT's own
+    // MapWindowPoints before BarDraw lands here
+    FillRect(dc, &bar, GrainBrush(3));
     {   // the band's foot fade: the reader band's own TabStripFade, over the card
         // tucked under this row - the last of the chrome's shadow before the page
         Gdiplus::Graphics gfade(dc);
@@ -734,10 +768,10 @@ static void WebBarDraw(HDC dc, int w, int h) {
             if (i == ws.sHot && !g_webFail) {      // the hovered face: no floating tile - the
                                                    // tab itself turns one step lighter, the
                                                    // band's own color warmed, and that is all
-                COLORREF bc = wvb::Band;
-                HBRUSH hb = CreateSolidBrush(RGB(min(255, GetRValue(bc) + 14),
-                                                 min(255, GetGValue(bc) + 14),
-                                                 min(255, GetBValue(bc) + 14)));
+                COLORREF bc = RGB(0x33, 0x33, 0x33);   // the field's #333, not wvb::Band: the
+                HBRUSH hb = CreateSolidBrush(RGB(min(255, GetRValue(bc) + 14),   // hover lifts
+                                                 min(255, GetGValue(bc) + 14),   // from what is
+                                                 min(255, GetBValue(bc) + 14))); // actually under it
                 RECT face{ fl, 0, fr, h - 1 };
                 FillRect(dc, &face, hb); DeleteObject(hb);
             }
@@ -2645,6 +2679,7 @@ static std::wstring WebStatusLine() {
 }
 
 static bool WebKey(WPARAM wp, bool ctrl, bool shift) {
+    if (ModeKey(wp)) return true;                   // F1 reader / F3 Word reach the stages
     if (ctrl && wp == 'H') { HistFullOpen(); return true; }
     if (ctrl && wp == 'T') { WebNewTab(L"https://www.google.com/", true); return true; }
     if (ctrl && wp == 'W') { WebCloseTabAt(g_wtCur); return true; }

@@ -1802,6 +1802,15 @@ function handleHostMessage(m){
     }
     break;
 
+  case "gen":
+    // the host's mint, adopted as this page's own counter. The web seat mints
+    // its gens from a base the doc seat can never reach (so a completion
+    // finds its window by the gen alone), and the events that come back ride
+    // that mint - the local counter would disagree with every one of them and
+    // the gate below would drop the run's own words
+    S.gen=m.gen||S.gen;
+    break;
+
   case "progress":
     if(S.gen!==m.gen) return;   // a superseded run's last words die here - the
                                 // status line belongs to the run the page asked for

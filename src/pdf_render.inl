@@ -2150,7 +2150,15 @@ static void SaveDoc(bool saveAs) {
         if (!GetSaveFileNameW(&o)) { SetStatusHold(L"Save canceled (no file written)"); return; }
         file = buf;
     } else {
-        if (!DocDirty(D)) { SetStatusHold(L"No changes to save"); return; }
+        if (!DocDirty(D)) {
+            // a clean document on disk needs nothing written - but the button
+            // must still ANSWER. The old road said "No changes to save" and
+            // read as "the button is dead" (the report that brought this fix);
+            // now it opens the Save As picker instead, so the click always
+            // goes somewhere
+            SaveDoc(true);
+            return;
+        }
         int r = AskPrompt3(L" - Save", (std::wstring(L"Replace ") + D.name + L"?").c_str(),
                            L"Cancel", L"Save As", L"Overwrite");
         if (r == 1) { SaveDoc(true); return; }          // Save As asks for the new path

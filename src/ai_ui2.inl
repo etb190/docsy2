@@ -2965,6 +2965,14 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
         }
         g_sumGen[seat] = gen;                // the accepted gen: stale completions
                                              // recognize themselves against it
+        // the web seat's minted gen rides BACK to the page: the page gates
+        // every event on its own S.gen, and the doc seat's echo (the same
+        // counter the page sent) matched by luck while the web seat's mint
+        // never did - every delta, done and error died at the page's gate
+        // and the card spun on "Reading..." forever. The ack adopts the
+        // mint as the page's own counter, so the two never disagree again
+        if (seat == SUM_WEB)
+            SumPostSeat(seat, "{\"cmd\":\"gen\",\"gen\":" + std::to_string(gen) + "}");
         ++g_sumRun[seat];                    // the new run owns the busy flag
         if (g_sumBusy[seat]) {
             if (g_sumCancel[seat]) *g_sumCancel[seat] = true;   // the old stream folds quietly
