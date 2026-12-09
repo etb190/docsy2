@@ -1889,8 +1889,12 @@ static bool SvWrite(SvSnap& S, std::wstring& err) {
         if (FpuSaveVector(S.src, S.target, S.pw, S.ph, S.prot, S.pflip, perPage, S.n, verr))
             return true;
         // the refusal rides to the log, not the user: the raster road answers
-        // the same click, and its result is the same file
+        // the same click, and its result is the same file. Both sinks: the
+        // webext.log (uploaded by CI as webext-snap.txt) and the debug string
+        // (the shot runner's OutputDebugString capture) - the first flight
+        // crashed before EITHER could speak, and the reason was lost
         WxLogf(L"save: the vector road declined (%s) - the raster writer answers", verr.c_str());
+        OutputDebugStringW((L"save: the vector road declined (" + verr + L") - the raster writer answers\n").c_str());
     }
     std::wstring tmp = S.target + L".docsy-tmp";
     HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);

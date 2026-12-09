@@ -98,7 +98,7 @@ typedef void* (*FpuFnTextLoadStdFont)(FPDF_DOCUMENT, const char*);   // FPDFText
                                               // itself in this build; the binding stays for
                                               // the seat check below)
 typedef int (*FpuFnPageObjSetMatrix)(FPDF_PAGEOBJECT, const FS_MATRIX_*);
-typedef int (*FpuFnPageSetRotation)(FPDF_PAGE, int);
+typedef void (*FpuFnPageSetRotation)(FPDF_PAGE, int);
 typedef int (*FpuFnPageGenerateContent)(FPDF_PAGE);
 
 static HMODULE g_fpuMod = nullptr;          // pdfium.dll beside the exe
@@ -505,6 +505,12 @@ static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& targe
                           const std::unordered_map<int, BYTE>& pflip,
                           const std::vector<std::vector<Annot>>& pageAnnos,
                           int n, std::wstring& err) {
+    // the whole session rides g_fpuM: pdfium is single-threaded, every other
+    // caller (the render worker's fallback, the sync renders) takes this
+    // lock, and a save that loads and edits a document beside a concurrent
+    // render is an access violation waiting to land - exactly the 0xC0000005
+    // the save shots died of on their first flight
+    std::lock_guard<std::mutex> fpuLk(g_fpuM);
     if (!FpuBind() || !f_SaveVer) { err = L"no pdfium"; return false; }
     // the source bytes: the file on disk is the truth (S.src), never a
     // possibly-stale cache
