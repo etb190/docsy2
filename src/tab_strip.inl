@@ -121,10 +121,7 @@ struct TabStripGeo {
 };
 static void TabStripLayout(bool b, TabStripGeo& G) {
     int cardL = PaneX0(b) + CardX(b), cardR = cardL + CardW(b);
-    // the reference's proportions on the 33px band: a dark container row of
-    // ~8px above the faces, one contiguous light face band to the foot, and
-    // the active face rising ~5px higher than its neighbors
-    G.faceTop = TABF(8); G.faceH = TABF(24); G.actH = TABF(29);
+    G.faceTop = TABF(3); G.faceH = TABF(29); G.actH = TABF(30);
     G.start = 0; G.cap = 0; G.chev = false; G.hostW = 0; G.cell = 0; G.x0 = cardL;
     // visible sessions: the doc tabs, in strip order (a blank start slot is
     // not a tab - UniformGrid ignores a collapsed child, so docsy skips it)
@@ -191,14 +188,10 @@ static int TabBandHitAt(bool b, const TabStripGeo& G, const std::vector<int>& vi
     }
     for (int k = G.start; k < G.start + G.cap && k < (int)vis.size(); k++) {
         RECT r; TabSlotRect(G, k, r);
-        // the active slot's face RISES above the shared face top - its hit
-        // zone opens at the raised top, everyone else's at the band's own
-        bool isAct = vis[k] == Act(b);
-        int top = isAct ? G.faceTop - (G.actH - G.faceH) : G.faceTop;
-        if (p.x >= r.left && p.x < r.right && p.y >= top && p.y < G.faceTop + G.faceH) {
+        if (p.x >= r.left && p.x < r.right && p.y >= G.faceTop && p.y < G.faceTop + G.faceH) {
             slot = k;
             int xr = r.right - TABF(2);               // the close x owns its own 24px zone -
-            if (p.x >= xr - TABF(24) && p.x < xr && p.y >= top + TABF(2) && p.y < G.faceTop + G.faceH - TABF(2))
+            if (p.x >= xr - TABF(24) && p.x < xr && p.y >= G.faceTop + TABF(2) && p.y < G.faceTop + G.faceH - TABF(2))
                 return 2;                             // the active tab's included: its x closes it
             return 1;
         }
@@ -226,28 +219,30 @@ static void TabBandPaint(HDC dc, bool b) {
         if ((i == Act(b) ? DV(b).n : Tabs(b)[i].n) > 0) vis.push_back(i);
     int cardL = PaneX0(b) + CardX(b), cardR = cardL + CardW(b);
     int BH = BANDH();
-    // the container: the pocket the faces stand in - the reader's reference
-    // shot wears a DARK noise field there, one step down from the old #333
-    // shelf, so the light canvas faces read as tiles lifted out of it
+    // the field: the band paints no fill of its own - the window's grainy
+    // background shows through, exactly KillerPDF's transparent strip
     int bx0 = PaneX0(b), bw0 = PaneW(b);
     RECT bandR{ bx0, 0, bx0 + bw0, BH - 1 };   // the field stops at the band's foot: the card's
-    FillRect(dc, &bandR, GrainBrush(4));       // tucked ring owns the foot's last row.
-                                              // Slot 4 is the container tile (#242424 grain) -
-                                              // the dark noise the faces sit in; the faces
-                                              // themselves carry the light canvas grain below
-    // the foot fade (TabStripFade): Dark states it fully - transparent to 55%,
-    // #1f000000 at .55, #82000000 at the foot (Themes/App/Dark.xaml)
+    FillRect(dc, &bandR, GrainBrush(1));       // tucked ring owns the foot's last row
+    // the foot fade (TabStripFade): transparent to 45%, #59000000 at the foot,
+    // the whole gradient at BarShadowOpacity 0.38
     {
         Gdiplus::Graphics gfade(dc);
         Gdiplus::Color c0((BYTE)0, (BYTE)0, (BYTE)0, (BYTE)0);
-        Gdiplus::Color c1((BYTE)0x82, (BYTE)0, (BYTE)0, (BYTE)0);
-        Gdiplus::RectF fadeR((float)bx0, (float)BH * 0.55f, (float)bw0, (float)BH * 0.45f);
+        Gdiplus::Color c1((BYTE)0x22, (BYTE)0, (BYTE)0, (BYTE)0);
+        Gdiplus::RectF fadeR((float)bx0, (float)BH * 0.45f, (float)bw0, (float)BH * 0.55f);
         Gdiplus::LinearGradientBrush fadeBr(fadeR, c0, c1, Gdiplus::LinearGradientModeVertical);
         gfade.FillRectangle(&fadeBr, fadeR);
     }
     // the active tab's visible slot, for the paint order and the drag ghost
     int actVis = -1;
     for (int k = 0; k < (int)vis.size(); k++) if (vis[k] == Act(b)) { actVis = k; break; }
+    int r3 = (int)(3 * g.dpi);
+    // the tabs. Painted inactive-first, active last; a grabbed tab sits above
+    // everything, glued to the cursor. The active tab wears no fill - the
+    // field shows through it like through an inactive face, and the only
+    // accent it carries is a thin green rule along its top edge, the mark of
+    // the tab the reader is in.
     int hotK = (g.tbTabHotPane == b) ? g.tbTabHot : -1;
     int kEnd = min(G.start + G.cap, (int)vis.size());
     auto glideDx = [&](int k) -> int {           // a swapping neighbor or a released
@@ -265,7 +260,7 @@ static void TabBandPaint(HDC dc, bool b) {
     };
     auto drawCloseX = [&](int xr, int cy, bool xhot) {
         HPEN xp = CreatePen(PS_SOLID, max(1, (int)std::lround(1.2 * g.dpi)),
-                            xhot ? RGB(0xef, 0x44, 0x44) : RGB(0xbd, 0xbd, 0xbd));
+                            xhot ? RGB(0xE0, 0x44, 0x44) : RGB(0xa3, 0xa3, 0xa3));
         HGDIOBJ op = SelectObject(dc, xp);
         int g2 = TABF(4);                        // the 8px cross inside the 24px zone
         MoveToEx(dc, xr - g2, cy - g2, nullptr); LineTo(dc, xr + g2, cy + g2);
@@ -280,71 +275,39 @@ static void TabBandPaint(HDC dc, bool b) {
         RECT r; TabSlotRect(G, k, r);
         int dx = glideDx(k);
         int fl = r.left + dx, fr = r.right + dx;
-        // the face: the light canvas grain (the reference shot's light noise
-        // band). The reference carries NO dividers and NO gaps between the
-        // faces - the whole row reads as ONE raised band with notches, the
-        // active tab the only thing that rises out of it, so the faces fill
-        // their slot edge to edge and nothing rules a seam between them
-        {
+        // the divider: an inactive tab's 1px right border, dropped on the
+        // strip's last slot while the chevron is hidden (IsLast)
+        bool isLastVis = k == kEnd - 1;
+        if (!G.chev && isLastVis) { /* the band's edge: no stray rule */ }
+        else {
             Gdiplus::Graphics gs(dc);
-            RECT fr2{ fl, G.faceTop, fr, G.faceTop + G.faceH };
-            if (Gdiplus::TextureBrush* tb2 = GrainTex(0)) {   // slot 0: the #3a canvas tile,
-                tb2->ResetTransform();                        // the same one the card and the
-                tb2->TranslateTransform((float)((g_grainPX % 256 + 256) % 256),
-                                        (float)((g_grainPY % 256 + 256) % 256));
-                gs.FillRectangle(tb2, (float)fr2.left, (float)fr2.top,
-                                 (float)(fr2.right - fr2.left), (float)(fr2.bottom - fr2.top));
-            } else {
-                Gdiplus::SolidBrush fb(Gdiplus::Color(255, 58, 58, 58));
-                gs.FillRectangle(&fb, (float)fr2.left, (float)fr2.top,
-                                 (float)(fr2.right - fr2.left), (float)(fr2.bottom - fr2.top));
-            }
+            Gdiplus::SolidBrush db(Gdiplus::Color((BYTE)255, 0x55, 0x55, 0x55));
+            gs.FillRectangle(&db, Gdiplus::RectF((float)fr - 1.f, (float)G.faceTop, 1.f, (float)G.faceH));
         }
         // the label, dirty dot included, ellipsized before the close x
         RECT tr{ fl + TABF(10), G.faceTop, fr - TABF(24) - TABF(6), G.faceTop + G.faceH };
-        TabLabel(dc, TabTitle(b, si), tr, RGB(0xbd, 0xbd, 0xbd));
+        TabLabel(dc, TabTitle(b, si), tr, RGB(0xa3, 0xa3, 0xa3));
         // the close x: muted, danger red under the cursor (TabCloseButton)
         int xr = fr - TABF(2) - TABF(12), cy = G.faceTop + G.faceH / 2;
         drawCloseX(xr, cy, hotK == k && g.tbHotBtn == 1);
     }
     if (actVis >= G.start && actVis < kEnd &&
         !(g.tbDragging && g.tbDragPane == b && actVis == g.tbDragIdx)) {
-        // the ACTIVE tab, the reference's front tab: the same canvas-grain
-        // band its neighbors wear, but RISEN - its face starts ~5px above the
-        // shared face top and its shoulders round over, the one shape that
-        // lifts out of the strip. No ring, no foot underline: the reference
-        // carries neither, and the lift plus the green title does all the
-        // marking (PrimaryBrush #22bb56 on the title is the strip's only
-        // accent)
+        // the ACTIVE tab: no face of its own - the field shows through and
+        // the brighter label carries the emphasis, KillerPDF's TextBrush
+        // over MutedText - and a thin green rule (PrimaryBrush #22bb56)
+        // runs along the top edge, the stripe the reader asked for
         RECT r; TabSlotRect(G, actVis, r);
         int dx = glideDx(actVis);
         int fl = r.left + dx, fr = r.right + dx;
-        int ft = G.faceTop - (G.actH - G.faceH);   // the raised top
-        int fb2 = G.faceTop + G.faceH;             // the shared foot, flush with the band
+        int ft = G.faceTop, fb2 = ft + G.actH;  // the label keeps the flush geometry
         Gdiplus::Graphics gs(dc);
-        gs.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        // the face: top-rounded at the card's own radius (TabCornerRadius rides
-        // PanelCornerRadius, 6px on Dark), the foot open into the band
-        Gdiplus::GraphicsPath face;
-        float rr = (float)max(2, (int)(6 * g.dpi));
-        face.AddArc((float)fl, (float)ft, 2 * rr, 2 * rr, 180, 90);
-        face.AddArc((float)fr - 2 * rr, (float)ft, 2 * rr, 2 * rr, 270, 90);
-        face.AddLine((float)fr, (float)ft + rr, (float)fr, (float)fb2);
-        face.AddLine((float)fr, (float)fb2, (float)fl, (float)fb2);
-        face.CloseFigure();
-        if (Gdiplus::TextureBrush* tb = GrainTex(0)) {  // the canvas tile, the same one
-            tb->ResetTransform();                       // the card bakes - one surface
-            tb->TranslateTransform((float)((g_grainPX % 256 + 256) % 256),
-                                    (float)((g_grainPY % 256 + 256) % 256));
-            gs.FillPath(tb, &face);
-        } else {
-            Gdiplus::SolidBrush cb(Gdiplus::Color(255, 58, 58, 58));
-            gs.FillPath(&cb, &face);
-        }
-        // the label and the x on the active tab: the title in the reference's
-        // green, the strip's only accent
+        Gdiplus::SolidBrush acc(Gdiplus::Color((BYTE)255, 0x22, 0xbb, 0x56));
+        gs.FillRectangle(&acc, Gdiplus::RectF((float)fl, (float)ft,
+                                              (float)(fr - fl), (float)max(1, TABF(1))));
+        // the label and the x on the active tab
         RECT tr{ fl + TABF(10), ft, fr - TABF(24) - TABF(6), fb2 };
-        TabLabel(dc, TabTitle(b, vis[actVis]), tr, RGB(0x22, 0xbb, 0x56));
+        TabLabel(dc, TabTitle(b, vis[actVis]), tr, RGB(0xe0, 0xe0, 0xe0));
         int xr = fr - TABF(2) - TABF(12), cy = ft + G.faceH / 2;
         drawCloseX(xr, cy, hotK == actVis && g.tbHotBtn == 1);
     }
@@ -354,31 +317,20 @@ static void TabBandPaint(HDC dc, bool b) {
         int rel = std::clamp(g.tbDragX - g.tbDragGrab - G.x0, 0, max(0, G.hostW - G.cell));
         int fl = G.x0 + rel, fr = fl + (r.right - r.left);
         bool active = vis[g.tbDragIdx] == Act(b);
-        int ft = active ? G.faceTop - (G.actH - G.faceH) : G.faceTop;   // the raised
-        int fb2 = G.faceTop + G.faceH;         // active or not, the foot is the band's
+        int ft = G.faceTop, fb2 = ft + (active ? G.actH : G.faceH);
         Gdiplus::Graphics gs(dc);
         gs.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         Gdiplus::GraphicsPath face;
-        float rr = (float)max(2, (int)(6 * g.dpi));   // the real face's own radius
+        float rr = (float)r3;
         face.AddArc((float)fl, (float)ft, 2 * rr, 2 * rr, 180, 90);
         face.AddArc((float)fr - 2 * rr, (float)ft, 2 * rr, 2 * rr, 270, 90);
         face.AddLine((float)fr, (float)ft + rr, (float)fr, (float)fb2);
         face.AddLine((float)fr, (float)fb2, (float)fl, (float)fb2);
         face.CloseFigure();
-        // the ghost carries the canvas tile face, lifted over the dark
-        // container the way the real tab is, not the flat #141414 card
-        if (Gdiplus::TextureBrush* tb = GrainTex(0)) {
-            tb->ResetTransform();
-            tb->TranslateTransform((float)((g_grainPX % 256 + 256) % 256),
-                                    (float)((g_grainPY % 256 + 256) % 256));
-            gs.FillPath(tb, &face);
-        } else {
-            Gdiplus::SolidBrush faceBr(Gdiplus::Color((BYTE)255, 0x3a, 0x3a, 0x3a));
-            gs.FillPath(&faceBr, &face);
-        }
+        Gdiplus::SolidBrush faceBr(Gdiplus::Color((BYTE)255, 0x14, 0x14, 0x14));
+        gs.FillPath(&faceBr, &face);
         RECT tr{ fl + TABF(10), ft, fr - TABF(24) - TABF(6), fb2 };
-        TabLabel(dc, TabTitle(b, vis[g.tbDragIdx]), tr,
-                 active ? RGB(0x22, 0xbb, 0x56) : RGB(0xbd, 0xbd, 0xbd));
+        TabLabel(dc, TabTitle(b, vis[g.tbDragIdx]), tr, RGB(0xe0, 0xe0, 0xe0));
         int xr = fr - TABF(2) - TABF(12), cy = ft + G.faceH / 2;
         drawCloseX(xr, cy, false);
     }
@@ -403,7 +355,7 @@ static void TabBandPaint(HDC dc, bool b) {
     {
         int cx = plusL + TABF(TAB_BTN) / 2, cy = (TABF(4) + TABF(24)) / 2;
         int g2 = TABF(5);                        // the 11px plus glyph
-        HPEN xp = CreatePen(PS_SOLID, 1, plusHot ? RGB(0xf2, 0xf2, 0xf2) : RGB(0xbd, 0xbd, 0xbd));
+        HPEN xp = CreatePen(PS_SOLID, 1, plusHot ? RGB(0xe0, 0xe0, 0xe0) : RGB(0xa3, 0xa3, 0xa3));
         HGDIOBJ op = SelectObject(dc, xp);
         MoveToEx(dc, cx - g2, cy, nullptr); LineTo(dc, cx + g2, cy);
         MoveToEx(dc, cx, cy - g2, nullptr); LineTo(dc, cx, cy + g2);
@@ -422,7 +374,7 @@ static void TabBandPaint(HDC dc, bool b) {
         }
         int cx = chevL + TABF(TAB_BTN) / 2, cy = (TABF(4) + TABF(24)) / 2;
         int g2 = TABF(4);
-        HPEN xp = CreatePen(PS_SOLID, 1, chevHot ? RGB(0xf2, 0xf2, 0xf2) : RGB(0xbd, 0xbd, 0xbd));
+        HPEN xp = CreatePen(PS_SOLID, 1, chevHot ? RGB(0xe0, 0xe0, 0xe0) : RGB(0xa3, 0xa3, 0xa3));
         HGDIOBJ op = SelectObject(dc, xp);
         MoveToEx(dc, cx - g2, cy - g2 / 2, nullptr);   // ChevronDown E70D
         LineTo(dc, cx, cy + g2 / 2 + (g2 - g2 / 2));
@@ -455,19 +407,16 @@ static void TabDragPaint(HDC dc) {
     Gdiplus::Graphics gs(dc);
     gs.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     Gdiplus::GraphicsPath face;
-    float rr = (float)max(2, (int)(6 * g.dpi));   // the real face's own radius
-    int gt = Gs.faceTop - (Gs.actH - Gs.faceH);   // the raised top, the active face's own
-    face.AddArc((float)gl, (float)gt, 2 * rr, 2 * rr, 180, 90);
-    face.AddArc((float)gr - 2 * rr, (float)gt, 2 * rr, 2 * rr, 270, 90);
-    face.AddLine((float)gr, (float)gt + rr, (float)gr, (float)Gs.faceTop + Gs.faceH);
-    face.AddLine((float)gr, (float)Gs.faceTop + Gs.faceH, (float)gl, (float)Gs.faceTop + Gs.faceH);
+    float rr = (float)TABF(3);
+    face.AddArc((float)gl, (float)Gs.faceTop, 2 * rr, 2 * rr, 180, 90);
+    face.AddArc((float)gr - 2 * rr, (float)Gs.faceTop, 2 * rr, 2 * rr, 270, 90);
+    face.AddLine((float)gr, (float)Gs.faceTop + rr, (float)gr, (float)Gs.faceTop + Gs.actH);
+    face.AddLine((float)gr, (float)Gs.faceTop + Gs.actH, (float)gl, (float)Gs.faceTop + Gs.actH);
     face.CloseFigure();
-    // the ghost face: the canvas tone at the drag's translucency (.82,
-    // TabDragGhost) - the lifted band's own color, not a menu surface
-    Gdiplus::SolidBrush fb(Gdiplus::Color((BYTE)210, 0x3a, 0x3a, 0x3a));
+    Gdiplus::SolidBrush fb(Gdiplus::Color((BYTE)210, 0x14, 0x14, 0x14));   // TabDragGhost, Opacity .82
     gs.FillPath(&fb, &face);
-    RECT tr{ gl + TABF(10), gt, gr - TABF(24), Gs.faceTop + Gs.faceH };
-    TabLabel(dc, title, tr, RGB(0x22, 0xbb, 0x56));
+    RECT tr{ gl + TABF(10), Gs.faceTop, gr - TABF(24), Gs.faceTop + Gs.faceH };
+    TabLabel(dc, title, tr, RGB(0xe0, 0xe0, 0xe0));
     // the caret: 2px rule at the insertion slot's leading edge - neutral chrome
     // gray, the strip carries no accent of its own any more
     if (g.tbCaret >= 0) {
