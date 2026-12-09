@@ -87,11 +87,11 @@ typedef int (*FpuFnPathMoveTo)(FPDF_PAGEOBJECT, float, float);
 typedef int (*FpuFnPathLineTo)(FPDF_PAGEOBJECT, float, float);
 typedef int (*FpuFnPathCurveTo)(FPDF_PAGEOBJECT, float, float, float, float, float, float);
 typedef int (*FpuFnPathClose)(FPDF_PAGEOBJECT);
-typedef int (*FpuFnPageObjSetStrokeColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int);
-typedef int (*FpuFnPageObjSetFillColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int);
+typedef int (*FpuFnPageObjSetStrokeColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int, unsigned int);   // R,G,B,A - the alpha is the 4th seat, 255 opaque
+typedef int (*FpuFnPageObjSetFillColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int, unsigned int);
 typedef int (*FpuFnPageObjSetStrokeWidth)(FPDF_PAGEOBJECT, float);
 typedef int (*FpuFnPathSetDrawMode)(FPDF_PAGEOBJECT, int, FPDF_BOOL_);
-typedef int (*FpuFnPageObjInsert)(FPDF_PAGE, int, FPDF_PAGEOBJECT);
+typedef int (*FpuFnPageObjInsert)(FPDF_PAGE, FPDF_PAGEOBJECT);   // FPDFPage_InsertObject: 2 args (the -1-index variant is a DIFFERENT export, FPDFPage_InsertObjectAtIndex)
 typedef int (*FpuFnPageObjSetText)(FPDF_PAGEOBJECT, const unsigned short*);
 typedef void* (*FpuFnTextLoadStdFont)(FPDF_DOCUMENT, const char*);   // FPDFText_LoadStandardFont's
                                               // FPDF_FONT seat (NewTextObj seats the font
@@ -580,15 +580,15 @@ static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& targe
                         ok &= f_PathLineTo(po, xOf(a.ix[v]), yOf(a.iy[v])) != 0;
                 }
                 if (!ok) { continue; }              // this object dies; the save lives
-                f_ObjSetStroke(po, cr, cg, cb);
+                f_ObjSetStroke(po, cr, cg, cb, 255u);
                 if (a.fillA) {                      // a filled ellipse carries its fill
-                    f_ObjSetFill(po, fr, fg, fb2);
+                    f_ObjSetFill(po, fr, fg, fb2, 255u);
                     f_PathSetDrawMode(po, 1 /*filled*/, (FPDF_BOOL_)1);
                 } else {
                     f_PathSetDrawMode(po, 0, (FPDF_BOOL_)1);   // stroke only
                 }
                 f_ObjSetStrokeW(po, a.width * 0.75f);
-                f_ObjInsert(pg, -1, po);
+                f_ObjInsert(pg, po);
             } else if (a.type == AT_HIGHLIGHT) {
                 // highlight quads: translucent fill rectangles - PDF has no
                 // alpha per path object, so the quad rides a ExtGState; the
@@ -616,9 +616,9 @@ static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& targe
                 unsigned int hr = (unsigned int)(255 - al * (255 - cr));
                 unsigned int hg = (unsigned int)(255 - al * (255 - cg));
                 unsigned int hb = (unsigned int)(255 - al * (255 - cb));
-                f_ObjSetFill(po, hr, hg, hb);
+                f_ObjSetFill(po, hr, hg, hb, 255u);
                 f_PathSetDrawMode(po, 1, (FPDF_BOOL_)0);     // fill only, no stroke
-                f_ObjInsert(pg, -1, po);
+                f_ObjInsert(pg, po);
             } else if (a.type == AT_TEXT && !a.text.empty() && f_ObjNewText &&
                        f_ObjSetText) {
                 // text boxes: one text object per box, a standard-14 Helvetica
@@ -644,11 +644,10 @@ static bool FpuSaveVector(const std::wstring& srcPath, const std::wstring& targe
                 float fs = fmaxf(1.f, a.fsize * 0.75f);
                 FS_MATRIX_ mat{ fs, 0, 0, -fs, tx, ty };
                 if (f_ObjSetMatrix) f_ObjSetMatrix(po, &mat);
-                f_ObjSetStroke(po, cr, cg, cb);   // the text's color rides the
-                                                  // stroke slot: this pdfium build
-                                                  // carries no ARGB setter, and the
-                                                  // plain RGB seats are what it ships
-                f_ObjInsert(pg, -1, po);
+                f_ObjSetFill(po, cr, cg, cb, 255u);     // text paints with its FILL
+                                                  // color - the RGBA setters carry
+                                                  // the fourth alpha seat, 255 opaque
+                f_ObjInsert(pg, po);
                 // NOTE: the box fill and the word-level styling (BIUS, the
                 // per-word letterspacing) stay raster-writer concerns; the
                 // vector road carries the words, their seat and their size,
