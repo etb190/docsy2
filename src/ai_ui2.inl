@@ -1374,65 +1374,147 @@ static void AiNotesGenerate(const std::wstring& rangeText) {
     AiRangeStart(D.path, first, last, 1, gen);
 }
 static void AiNotesRunModel(std::wstring rangeText, int first, int last) {
+    // BLOCK AT A TIME, not one shot: the whole range's text in a single
+    // request is what broke the feature - a book-sized prompt rides over the
+    // provider's context ceiling (or the reply truncates and every card after
+    // the fold dies), and the reader waits to the very end for anything at
+    // all. Each block is its own call now: the block's text goes in, its
+    // cards come back, they are posted to the panel the moment they land,
+    // and the run continues to the next block. A PDF under 50 pages (or a
+    // smaller selected range) is one block and one call - and AiNoteBlocks'
+    // tail rule folds a short remainder into the previous block instead of
+    // letting it ride alone.
     AiLoadSettings();
     AiCfg cfg = g_aiCfg;
     auto blocks = AiNoteBlocks(first, last);
-    if (AiLetters(rangeText) < 250) {
-        AiEv* e = AiEvMake(AIEV_NOTES_STATUS);
-        e->a = WxU(L"the selected pages have no usable text layer (a scanned book without OCR?)");
-        e->flag = false;
-        AiPost(e);
-        g_aiNotesBusy = false;
+    if (blocks.empty()) {          // never true for last>=first; the belt for a
+        g_aiNotesBusy = false;     // degenerate range - nothing to run
         return;
     }
-    std::string user = "Blocks to cover (one card per block):\n";
-    for (auto& b : blocks)
-        user += "- Pages " + std::to_string(b.first) + "-" + std::to_string(b.second) + "\n";
-    user += "\n=== TEXT (pages " + std::to_string(first) + "-" + std::to_string(last) + ") ===\n";
-    user += WxU(rangeText);
-    std::string sys = PromptBodyOf("notes_standard");
-    int maxTok = max(cfg.maxTokens, 2000 + 1200 * (int)blocks.size());
-    if (!AiIsLocalHost(WxU(cfg.baseUrl)) && maxTok > 8192) maxTok = 8192;
-    std::thread([user, sys, maxTok, first, last]() {
+    std::thread([cfg, blocks, rangeText]() {
         // the worker's guard: an uncaught exception on a detached thread is
         // std::terminate - the notes would die with the app
-        try {
-            AiError err;
-            std::string reply;
-            bool ok = AiChatBuffered(g_aiCfg, sys, {}, user, maxTok, nullptr, true, reply, err,
-                                     &g_aiNotesCancel);
-            g_aiNotesBusy = false;
-            if (g_aiNotesCancel.load()) {
-                AiEv* e = AiEvMake(AIEV_NOTES_STATUS);
-                e->a = ""; e->flag = false;
-                AiPost(e);
-                return;
+        int done = 0;
+        bool failed = false, aborted = false;
+        std::vector<AiNoteCard> all;   // the run's whole board: each block
+                                       // appends here and every post carries
+                                       // the full board, so the panel never
+                                       // sees a partial run twice
+        for (auto& blk : blocks) {
+            if (g_aiNotesCancel.load()) { aborted = true; break; }
+            // the block's own slice of the range text: the pump's text is
+            // "[p. N]\n<page text>\n\n" per page, so the slice runs from the
+            // first in-block marker to the end of the last in-block page's
+            // text (the next marker, or the end of the string)
+            std::wstring blkText;
+            {
+                size_t s = std::wstring::npos, epos = 0;
+                size_t j = 0;
+                while (j < rangeText.size()) {
+                    size_t m = rangeText.find(L"[p. ", j);
+                    if (m == std::wstring::npos) break;
+                    size_t e2 = rangeText.find(L']', m);
+                    if (e2 == std::wstring::npos) break;
+                    int p = _wtoi(rangeText.substr(m + 4, e2 - m - 4).c_str());
+                    if (p >= blk.first && p <= blk.second) {
+                        if (s == std::wstring::npos) s = m;
+                        size_t next = rangeText.find(L"[p. ", e2 + 1);
+                        epos = (next == std::wstring::npos) ? rangeText.size() : next;
+                        // keep scanning: a later in-block page extends the end
+                        // only when the markers are out of order, which the
+                        // pump never emits - the loop stops at the first
+                        // past-block marker instead
+                    } else if (p > blk.second && s != std::wstring::npos) {
+                        epos = min(epos, m);   // first past-block marker caps it
+                    }
+                    j = e2 + 1;
+                }
+                if (s != std::wstring::npos) blkText = rangeText.substr(s, epos - s);
             }
-            if (!ok) {
+            if (AiLetters(blkText) < 250) {
+                // this block alone has no readable text (a scanned stretch):
+                // say so on the status line, and let the rest of the run go
+                // on - one dead block must not kill the living ones
                 AiEv* e = AiEvMake(AIEV_NOTES_STATUS);
-                std::wstring f = err.Friendly();
-                if (f.size() > 160) f.resize(160);
-                e->a = WxU(L"Notes failed: " + f);
+                e->a = WxU(L"Pages " + std::to_wstring(blk.first) + L"-" + std::to_wstring(blk.second) +
+                           L" have no usable text layer (a scanned stretch without OCR?) - skipped");
+                e->flag = true;
+                AiPost(e);
+                done++;
+                continue;
+            }
+            std::string user = "Blocks to cover (one card per block):\n";
+            user += "- Pages " + std::to_string(blk.first) + "-" + std::to_string(blk.second) + "\n";
+            user += "\n=== TEXT (pages " + std::to_string(blk.first) + "-" + std::to_string(blk.second) + ") ===\n";
+            user += WxU(blkText);
+            std::string sys = PromptBodyOf("notes_standard");
+            int maxTok = max(cfg.maxTokens, 3200);
+            if (!AiIsLocalHost(WxU(cfg.baseUrl)) && maxTok > 8192) maxTok = 8192;
+            // the seat speaks: which block is grinding now
+            AiEv* st = AiEvMake(AIEV_NOTES_STATUS);
+            wchar_t sb[160];
+            _snwprintf_s(sb, _TRUNCATE, L"Notes for pages %d-%d (block %d of %d)\u2026",
+                         blk.first, blk.second, done + 1, (int)blocks.size());
+            st->a = WxU(sb); st->flag = true;
+            AiPost(st);
+            try {
+                AiError err;
+                std::string reply;
+                bool ok = AiChatBuffered(cfg, sys, {}, user, maxTok, nullptr, true, reply, err,
+                                         &g_aiNotesCancel);
+                if (g_aiNotesCancel.load()) { aborted = true; break; }
+                if (!ok) {
+                    failed = true;
+                    AiEv* e = AiEvMake(AIEV_NOTES_STATUS);
+                    std::wstring f = err.Friendly();
+                    if (f.size() > 160) f.resize(160);
+                    e->a = WxU(L"Notes failed on pages " + std::to_wstring(blk.first) + L"-" +
+                               std::to_wstring(blk.second) + L": " + f +
+                               std::wstring(all.empty() ? L"" : L" - the cards before this block stay"));
+                    e->flag = false;
+                    AiPost(e);
+                    break;   // stop the run: the provider is refusing or dead -
+                              // grinding the rest only stacks failures. The
+                              // blocks already delivered keep their cards.
+                }
+                std::vector<AiNoteCard> cards = AiParseNoteCards(reply, blk.first, blk.second);
+                for (auto& c : cards) all.push_back(c);
+                done++;
+                // the board goes out per block: the reader reads batch one
+                // while batch two grinds
+                AiEv* e = AiEvMake(AIEV_NOTES_CARDS);
+                std::string sb2 = "[";
+                for (size_t i = 0; i < all.size(); i++) {
+                    if (i) sb2 += ",";
+                    sb2 += "{\"first\":" + std::to_string(all[i].first) +
+                           ",\"last\":" + std::to_string(all[i].last) +
+                           ",\"content\":" + WxJsonStr(WxU(all[i].content)) + "}";
+                }
+                sb2 += "]";
+                e->b = sb2;
+                AiPost(e);
+            } catch (...) {
+                failed = true;
+                AiEv* e = AiEvMake(AIEV_NOTES_STATUS);
+                e->a = WxU(L"Notes stopped after an internal error" +
+                           std::wstring(all.empty() ? L"." : L" - the cards before it stay."));
                 e->flag = false;
                 AiPost(e);
-                return;
+                break;
             }
-            std::vector<AiNoteCard> cards = AiParseNoteCards(reply, first, last);
-            AiEv* e = AiEvMake(AIEV_NOTES_CARDS);
-            std::string sb = "[";
-            for (size_t i = 0; i < cards.size(); i++) {
-                if (i) sb += ",";
-                sb += "{\"first\":" + std::to_string(cards[i].first) +
-                      ",\"last\":" + std::to_string(cards[i].last) +
-                      ",\"content\":" + WxJsonStr(WxU(cards[i].content)) + "}";
-            }
-            sb += "]";
-            e->b = sb;
-            AiPost(e);
-        } catch (...) {
-            g_aiNotesBusy = false;
+        }
+        g_aiNotesBusy = false;
+        if (aborted) {
             AiEv* e = AiEvMake(AIEV_NOTES_STATUS);
-            e->a = WxU(L"Notes stopped after an internal error.");
+            e->a = ""; e->flag = false;
+            AiPost(e);
+            return;
+        }
+        if (!failed && done > 0) {
+            AiEv* e = AiEvMake(AIEV_NOTES_STATUS);
+            e->a = WxU(L"Notes done - " + std::to_wstring(done) + L" block" +
+                       std::wstring(done == 1 ? L"" : L"s") + L", " +
+                       std::to_wstring(all.size()) + L" cards \u2713");
             e->flag = false;
             AiPost(e);
         }

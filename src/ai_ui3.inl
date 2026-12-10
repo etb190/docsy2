@@ -613,7 +613,8 @@ static void AiHandleEvent(AiEv* e) {
                 g_aiNotesCards.push_back(std::move(c));
             }
         }
-        NotesPost("{\"cmd\":\"notes-cards\",\"cards\":" + e->b + "}");
+        NotesPost("{\"cmd\":\"notes-cards\",\"cards\":" + e->b +
+                  ",\"busy\":" + (g_aiNotesBusy ? "true" : "false") + "}");
         break;
     }
     case AIEV_WEB_TEXT: {

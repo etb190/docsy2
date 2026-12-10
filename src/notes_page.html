@@ -236,8 +236,11 @@ __wv.addEventListener("message", function(e){
     break;
   case "notes-cards":
     S.cards=m.cards||[]; renderNotes();
-    $("notesStatus").style.display="none";
-    $("notesGen").disabled=false;
+    // a multi-block run posts its board per block: mid-run cards are NOT the
+    // end - the busy flag the status line carries stays the only one that
+    // re-arms Generate, so a batch landing while the next grinds cannot fire
+    // a second run on top of the living one
+    if(!m.busy){ $("notesStatus").style.display="none"; $("notesGen").disabled=false; }
     break;
   case "notes-clear":
     S.cards=[]; renderNotes();
