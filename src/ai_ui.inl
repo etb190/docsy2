@@ -39,11 +39,13 @@ struct AiCtxState {
     unsigned long long gen = 0;
     // web sidechat
     std::string pageTitle, pageUrl;
-    // the doc chat's toggle: true = Book (retrieval + citations, the road
-    // that always was), false = Chat (plain semantic answer, no retrieval).
-    // Rides the context so a rebind keeps the reader's last pick, and rides
-    // the store per document so a restart finds it.
-    bool bookMode = true;
+    // the doc chat's depth toggle: false = NORMAL (one pass, the semantic
+    // answer that always was), true = DEEP (two passes - the normal answer
+    // first, then the final reply with that result as context). BOTH faces
+    // retrieve and cite; the sources never leave the answer. Rides the
+    // context so a rebind keeps the reader's last pick, and rides the store
+    // per document so a restart finds it.
+    bool deepMode = false;
 };
 static std::map<std::string, AiCtxState> g_aiCtx;
 static std::string g_aiCurKey;
@@ -256,20 +258,17 @@ static std::string AiSidechatSystem(const std::vector<AiRetrieved>& ev) {
     return s;
 }
 // ---- the doc chat's two faces (the toggle above the composer) ----
-// BOOK is the retrieval road that always was: the question rides a semantic
-// pass, the passages ride back as evidence, the answer carries [SOURCE_n]
-// chips that jump to the page. CHAT answers from the conversation alone - a
-// plain semantic answer with no retrieval, no evidence block, no chips: the
-// reader who wants the model's own mind asks here, the reader who wants the
-// book's own words asks there.
-static std::string AiSidechatPlainSystem() {
-    std::string s = PromptFirstBody("sidechat_plain");
-    s += "\n\nYou are answering in a chat beside a PDF reader. There is no document evidence"
-         " in front of you for this turn: answer from the conversation and your own knowledge."
-         " Be direct and useful; if the question clearly needs the book's own words, say so"
-         " and suggest the Book mode toggle.";
-    return s;
-}
+// BOTH faces run the semantic pass - the sources ride every answer, no
+// exceptions (the reader was burned by a citation-less face once; that face
+// is gone for good). The faces differ in depth only:
+//   NORMAL  - one pass: the question rides a semantic search, the passages
+//             ride back as evidence, the answer carries [SOURCE_n] chips
+//             that jump to the page.
+//   DEEP    - two passes: the first works out what the question would
+//             NORMALLY answer from the book (the same retrieval road, one
+//             buffered call); the second writes the final reply with that
+//             result as context, on top of the same evidence - so the
+//             citations keep their numbers and jump exactly as before.
 static std::string AiWebSystem(const std::string& pageText, const std::string& title,
                                const std::string& url, bool article, bool truncated) {
     std::string s = PromptFirstBody("websidechat");
@@ -603,19 +602,9 @@ static void AiRunReply(const std::string& key, const std::string& input) {
             system = AiWebSystem(webPageText, title, url, article, tr);
             break;
         }
-        // document: the toggle picks the road. BOOK (the default, the road
-        // that always was): retrieval, evidence, citation chips. CHAT: the
-        // plain system - no retrieval call, no evidence block, no chips - a
-        // plain semantic answer from the conversation alone.
-        bool book = true;
-        {
-            std::lock_guard<std::mutex> lk(g_aiMtx);
-            book = st->bookMode;
-        }
-        if (!book) {
-            system = AiSidechatPlainSystem();
-            break;
-        }
+        // document: the semantic pass runs for BOTH faces - the evidence and
+        // its citation chips ride every answer, no exceptions. The depth
+        // toggle below only decides whether a second pass rides on top.
         ev.clear();
         {
             // the index rides a SNAPSHOT: the reply thread must never read the
@@ -657,10 +646,40 @@ static void AiRunReply(const std::string& key, const std::string& input) {
     if (!ok && !system.empty()) {
         AiPushHistoryWindow(hist, msgsSnapshot, (size_t)max(2, cfg.maxHistory));
         std::string full;
+        // the DEEP face's first pass: what this question would NORMALLY
+        // answer from the book - the same retrieval system, one buffered
+        // call, no stream. Its answer rides the second pass as context.
+        // The NORMAL face skips straight to the one-pass stream below.
+        bool deep = false;
+        {
+            std::lock_guard<std::mutex> lk(g_aiMtx);
+            deep = st->deepMode;
+        }
+        std::string research;
+        if (deep && !st->cancel.load()) {
+            AiError e1;
+            std::string pass1;
+            if (AiChatBuffered(cfg, system, hist, input, 0, nullptr, false,
+                               pass1, e1, &st->cancel, false))
+                research = AiStripThinkSpans(pass1);
+        }
+        // pass two's system: the same evidence, same SOURCE_n numbering (the
+        // chips resolve against THIS list at finalize), with the research
+        // result wedged in as context. An empty first pass (an error, a
+        // cancel, a reasoning stub) degrades silently to the normal answer.
+        std::string system2 = system;
+        if (!research.empty())
+            system2 += "\n\nSEMANTIC RESEARCH RESULT - what this question would normally"
+                       " answer from this book:\n" + research +
+                       "\n\nNow write the FINAL answer to the user's question. Use the research"
+                       " result above as context: build on what it got right, correct what it"
+                       " missed, and go beyond it with the numbered evidence above. Keep the"
+                       " same [SOURCE_n] markers against that numbered evidence - every claim"
+                       " still cites the passage it drew from.";
         // wantJson=false: the sidechat prompt asks for prose with [SOURCE_n]
         // markers - a json grammar here fights the prompt and, on a
         // thinking-default template, chokes the reply to a reasoning stub
-        ok = AiChatStream(cfg, system, hist, input, 0, nullptr, false,
+        ok = AiChatStream(cfg, system2, hist, input, 0, nullptr, false,
                           [&](const std::string& piece) {
                               raw += piece;
                               AiEv* e = AiEvMake(AIEV_DELTA);
@@ -842,7 +861,7 @@ static void AiSendCtxFrame(AiCtxState& st) {
     const char* mode = st.mode == 1 ? "web" : "doc";
     std::string j = std::string("{\"cmd\":\"ctx\",\"mode\":\"") + mode + "\",\"title\":" +
                     WxJsonStr(st.title) +
-                    ",\"bookMode\":" + std::string(st.bookMode ? "true" : "false") + "}";
+                    ",\"deep\":" + std::string(st.deepMode ? "true" : "false") + "}";
     AiPanelSend(j);
     AiSendSnapshot(st);
     if (st.loadingBubble) AiPanelSend("{\"cmd\":\"loading\"}");
@@ -930,10 +949,12 @@ static void AiBindContext() {
             st->mode = mode;
             st->title = title;
             st->pathOrRef = ref;
-            // the doc chat's face (Chat | Book) rides the store per document:
-            // a restart and a rebind both find the reader's last pick
+            // the doc chat's depth (NORMAL | DEEP) rides the store per
+            // document: a restart and a rebind both find the reader's last
+            // pick. The retired bookmode.* keys stay unread on purpose -
+            // everyone lands on NORMAL, the face that always cites.
             if (mode == 0)
-                st->bookMode = AiGetSetting("bookmode." + key, "1") != "0";
+                st->deepMode = AiGetSetting("airesearch." + key, "0") == "1";
             // restore the newest conversation for this source (memory wins)
             AiConv* cv = AiHistLatest(mode == 1 ? "web" : "doc",
                                       WxU(st->pathOrRef));

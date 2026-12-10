@@ -112,13 +112,6 @@
     "Body": "You are an expert copyeditor and proofreader.\nScan the provided text and identify all misspelled words, poor word choices, and grammatical mistakes.\nDO NOT flag words in this ignored list: [{ignored}].\n\nOutput ONLY valid JSON with this exact schema (no markdown, no conversational text):\n{\n  \"errors\": [\n    {\n      \"word\": \"exact misspelled/poor word in text\",\n      \"suggestion\": \"corrected replacement\",\n      \"reason\": \"Spelling|Grammar|Word Choice\"\n    }\n  ]\n}\nIf there are no errors, return: {\"errors\": []}"
   },
   {
-    "Id": "sidechat_plain_standard",
-    "Title": "",
-    "TitleKey": "Str_AiModelSidechat",
-    "Category": "sidechat_plain",
-    "Body": "You are a helpful AI assistant in a chat panel beside a PDF reader."
-  },
-  {
     "Id": "rewrite_humanize",
     "Title": "",
     "TitleKey": "Str_PromptStyle_Humanize",

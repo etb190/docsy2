@@ -121,10 +121,10 @@ static void AiPanelMessage(const wchar_t* json) {
                 return;
             }
         }
-        // the index gate is the BOOK face's own need: the retrieval runs on
-        // it. The CHAT face never reads the index, so its sends walk straight
-        // through - a plain question never waits for (or dies on) a build.
-        if (st->mode == 0 && st->bookMode && !g_aiIndexReady) {
+        // the index gate serves BOTH doc faces now - the semantic pass runs
+        // for every document answer (the citations never leave), so every
+        // doc send queues behind the build the same way it always did
+        if (st->mode == 0 && !g_aiIndexReady) {
             // queued behind the index build (or refused when the build failed)
             if (g_aiIndexing) {
                 std::lock_guard<std::mutex> lk(g_aiMtx);
@@ -146,7 +146,10 @@ static void AiPanelMessage(const wchar_t* json) {
             st->msgs.push_back({ 0, input, (long long)GetTickCount64(), {} });
         }
         AiPanelSend("{\"cmd\":\"user\",\"text\":" + WxJsonStr(input) + "}");
-        AiPanelSend("{\"cmd\":\"loading\",\"text\":\"Thinking…\"}");
+        // the deep face's first pass works before anything streams - the
+        // wait box names the work instead of a bare "Thinking…"
+        AiPanelSend(std::string("{\"cmd\":\"loading\",\"text\":") +
+                    (st->deepMode ? "\"Researching the book…\"}" : "\"Thinking…\"}"));
         st->loadingBubble = true;
         if (st->mode == 1) {
             // the live page: one fresh extraction per question - the pending
@@ -214,10 +217,14 @@ static void AiPanelMessage(const wchar_t* json) {
                 }
             }
         }
-        AiPanelSend("{\"cmd\":\"loading\",\"text\":\"Thinking…\"}");
+        // the deep face's first pass works before anything streams - the
+        // wait box names the work instead of a bare "Thinking…"
         {
             std::lock_guard<std::mutex> lk(g_aiMtx);
             auto it = g_aiCtx.find(g_aiCurKey);
+            bool deep = it != g_aiCtx.end() && it->second.mode == 0 && it->second.deepMode;
+            AiPanelSend(std::string("{\"cmd\":\"loading\",\"text\":") +
+                        (deep ? "\"Researching the book…\"}" : "\"Thinking…\"}"));
             if (it != g_aiCtx.end()) it->second.loadingBubble = true;
         }
         if (mode1) {
@@ -227,17 +234,18 @@ static void AiPanelMessage(const wchar_t* json) {
         } else {
             AiStartReplyThread(g_aiCurKey, input);
         }
-    } else if (t == "bookmode") {
-        // the doc chat's face picker (Chat | Book) above the composer: the
+    } else if (t == "deepmode") {
+        // the doc chat's depth picker above the composer (NORMAL | DEEP):
+        // both faces retrieve and cite; this only arms the second pass. The
         // pick rides the live context and the store per document, so a
-        // rebind or a restart keeps it
+        // rebind or a restart keeps it.
         const crxk::J* on = m.get("on");
-        bool book = !(on && on->t == 'b' && !on->b);
+        bool deep = on && on->t == 'b' && on->b;
         std::lock_guard<std::mutex> lk(g_aiMtx);
         auto it = g_aiCtx.find(g_aiCurKey);
         if (it != g_aiCtx.end() && it->second.mode == 0) {
-            it->second.bookMode = book;
-            AiSetSetting("bookmode." + g_aiCurKey, book ? "1" : "0");
+            it->second.deepMode = deep;
+            AiSetSetting("airesearch." + g_aiCurKey, deep ? "1" : "0");
         }
     } else if (t == "settings-get") {
         AiPanelSend("{\"cmd\":\"settings\",\"settings\":" + AiSettingsJson() + "}");
