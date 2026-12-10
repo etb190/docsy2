@@ -1368,6 +1368,30 @@ static size_t AiFirstBalancedObject(const std::string& s, size_t from, std::stri
 }
 struct AiModelSource { std::string id, quote, reason; };
 struct AiModelReply { std::string answer; std::vector<AiModelSource> sources; };
+static int AiParseSourceId(const std::string& s) {
+    // SOURCE_3 / source 3 / [3] / bare digits
+    std::string low;
+    for (char c : s) low += (char)tolower((unsigned char)c);
+    size_t p = low.find("source");
+    if (p != std::string::npos) {
+        size_t d = low.find_first_of("0123456789", p);
+        if (d != std::string::npos) return atoi(low.c_str() + d);
+    }
+    size_t d0 = low.find_first_of("0123456789");
+    if (d0 != std::string::npos) return atoi(low.c_str() + d0);
+    return -1;
+}
+// the page's chips key sources by the canonical SOURCE_n form - the model's
+// own spelling of its ids must never leak into that map: a numeric sourceId
+// (JSON lets a model write 1 instead of "SOURCE_1") or a lowercase variant
+// resolved to an id no chip could ever match, and every chip in the answer
+// rendered dead - there but unclickable. The parsed digits win; an id that
+// parses to nothing falls back to the marker's own number (n - offset, the
+// same derivation the marker backfill uses).
+static std::string AiCanonicalSourceId(const std::string& id, int fallbackN) {
+    int v = AiParseSourceId(id);
+    return "SOURCE_" + std::to_string(v >= 0 ? v : (fallbackN > 0 ? fallbackN : 0));
+}
 static AiModelReply AiParseStructured(const std::string& content) {
     AiModelReply r;
     auto tryObj = [&](const std::string& o) -> bool {

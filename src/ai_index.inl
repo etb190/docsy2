@@ -1052,6 +1052,12 @@ static void AiHistLoad() {
                         if (e.t != 'o') continue;
                         AiSource src;
                         if ((p = e.get("id")) && p->t == 's') src.id = p->s;
+                        // the chips key sources by the canonical SOURCE_n
+                        // form - a store answer saved with the model's own
+                        // id spelling (numeric, lowercase) relit dead chips
+                        // on every reopen
+                        { int v = AiParseSourceId(src.id);
+                          if (v >= 0) src.id = "SOURCE_" + std::to_string(v); }
                         if ((p = e.get("page")) && p->t == 'd') src.page = (int)p->d;
                         if ((p = e.get("pageIndex")) && p->t == 'd') src.pageIndex = (int)p->d;
                         if ((p = e.get("quote")) && p->t == 's') src.quote = p->s;

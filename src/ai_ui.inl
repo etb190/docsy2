@@ -296,19 +296,8 @@ static std::string AiWebSystem(const std::string& pageText, const std::string& t
 // the browser own the two side chats; Word carries none.
 
 // ---- source id parsing + resolution (ResolveSources) ----
-static int AiParseSourceId(const std::string& s) {
-    // SOURCE_3 / source 3 / [3] / bare digits
-    std::string low;
-    for (char c : s) low += (char)tolower((unsigned char)c);
-    size_t p = low.find("source");
-    if (p != std::string::npos) {
-        size_t d = low.find_first_of("0123456789", p);
-        if (d != std::string::npos) return atoi(low.c_str() + d);
-    }
-    size_t d0 = low.find_first_of("0123456789");
-    if (d0 != std::string::npos) return atoi(low.c_str() + d0);
-    return -1;
-}
+// AiParseSourceId and AiCanonicalSourceId live in ai_core.inl (the store's
+// load path canonicalizes restored ids through the same door)
 static std::vector<AiSource> AiResolveDocSources(const std::vector<AiModelSource>& in,
                                                  const std::string& answer,
                                                  const std::vector<AiRetrieved>& ev) {
@@ -333,7 +322,7 @@ static std::vector<AiSource> AiResolveDocSources(const std::vector<AiModelSource
         seen.insert(n);
         const AiChunk& ch = *ev[n - 1].chunk;
         AiSource src;
-        src.id = in[i].id.empty() ? ("SOURCE_" + std::to_string(n - offset)) : in[i].id;
+        src.id = AiCanonicalSourceId(in[i].id, n - offset);
         src.quote = in[i].quote;
         src.reason = in[i].reason;
         size_t ws = 0, we = 0;
@@ -454,7 +443,7 @@ static std::vector<AiSource> AiResolveWebSources(const std::vector<AiModelSource
         if (seen.count(n)) return;
         seen.insert(n);
         AiSource src;
-        src.id = id.empty() ? ("SOURCE_" + std::to_string(n - offset)) : id;
+        src.id = AiCanonicalSourceId(id, n - offset);
         src.reason = reason;
         src.pageIndex = -1;
         src.page = 0;
