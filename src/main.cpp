@@ -134,9 +134,23 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
             for (int a = 2; a < pargc; a++) if (wcsncmp(pargv[a], L"tabs=", 5) == 0) tabs = pargv[a] + 5;
             LocalFree(pargv);
             AiSetSetting("app.view", "editor");
-            AiSetSetting("word.deck", "5 1.0\n6 1.25\n");
-            AiSetSetting("word.act", "0");
-            AiSetSetting("word.nextid", "6");
+            // THREE tabs now, not two: the restore chain must carry every tab,
+            // not just the first pair - a session the user left with three
+            // documents open (one per document, saved or never-saved) comes
+            // back with all three under their own ids. The zooms are uneven
+            // (1.0 / 1.25 / 1.75) so a relaunch that forgets zooms reads as a
+            // mismatch, and the id mint sits past the highest id so a fresh
+            // tab never reissues a restored one's key (the draft under
+            // #wtab=<id> is the tab's document - a reissue would put the new
+            // tab on the old tab's document).
+            AiSetSetting("word.deck", "5 1.0\n6 1.25\n7 1.75\n");
+            AiSetSetting("word.act", "2");          // the front tab is the THIRD
+            AiSetSetting("word.nextid", "8");
+            // scroll seats: the tabs land where the session left them - the
+            // relaunch must give every tab back its own saved scroll
+            AiSetSetting("word.scroll.5", "0 0");
+            AiSetSetting("word.scroll.6", "120 40");
+            AiSetSetting("word.scroll.7", "300 15");
             AiSetSetting("app.aion", "1");
             AiSetSetting("app.notes", "0");
             AiSetSetting("app.sideon", "1");

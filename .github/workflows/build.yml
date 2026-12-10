@@ -179,12 +179,48 @@ jobs:
       - name: Editor reopen self-test (the word-last relaunch)
         shell: pwsh
         run: |
-          "editor reopen self-test: plant a word-last session, relaunch plain, the window must survive" | Out-File edreopen.txt
+          "editor reopen self-test: plant a word session, relaunch plain, every tab must come back" | Out-File edreopen.txt
           $cl = "$env:LOCALAPPDATA\Docsy\AI\crash.log"
           if (Test-Path $cl) { Remove-Item $cl -Force }
           $seed = Start-Process .\docsy.exe -ArgumentList '--edseed',"tabs=$PWD\sample.pdf" -Wait -PassThru
           "seed exit: $($seed.ExitCode)" | Out-File -Append edreopen.txt
           if ($seed.ExitCode -ne 0) { Get-Content edreopen.txt; exit 1 }
+          # The verdict reader: settings.json is the app's own write-out - the
+          # deck (one line per live tab, id + zoom) is rewritten on every tab
+          # open, close and activate, and the relaunch's EditorRestoreDeck
+          # re-mints it from what it restored. So a relaunch that lost tabs,
+          # zooms or the front seat reads as a mismatch here.
+          function Assert-Deck([string]$phase) {
+            $json = Get-Content "$env:LOCALAPPDATA\Docsy\AI\settings.json" -Raw | ConvertFrom-Json
+            $deck = "$($json.'word.deck')"
+            $act  = "$($json.'word.act')"
+            $deck | Out-File -Append edreopen.txt
+            "word.act: $act" | Out-File -Append edreopen.txt
+            $lines = @($deck -split "`n" | Where-Object { $_.Trim() })
+            if ($lines.Count -ne 3) {
+              "$phase FAIL: deck holds $($lines.Count) tab(s), expected 3 - the relaunch lost tabs" | Out-File -Append edreopen.txt
+              Get-Content edreopen.txt; exit 1
+            }
+            $expect = @(@('5','1'), @('6','1.25'), @('7','1.75'))
+            for ($i = 0; $i -lt 3; $i++) {
+              $parts = @($lines[$i].Trim() -split '\s+')
+              if ($parts.Count -lt 2 -or $parts[0] -ne $expect[$i][0]) {
+                "$phase FAIL: tab $i is `"$($lines[$i])`" - expected id $($expect[$i][0]) (order and ids must survive)" | Out-File -Append edreopen.txt
+                Get-Content edreopen.txt; exit 1
+              }
+              if ([math]::Abs([double]$parts[1] - [double]$expect[$i][1]) -gt 0.02) {
+                "$phase FAIL: tab $i zoom is $($parts[1]), expected $($expect[$i][1]) - the saved zoom must ride back" | Out-File -Append edreopen.txt
+                Get-Content edreopen.txt; exit 1
+              }
+            }
+            if ($act -ne '2') {
+              "$phase FAIL: word.act is $act, expected 2 - the session's front tab (the third) must take the stage" | Out-File -Append edreopen.txt
+              Get-Content edreopen.txt; exit 1
+            }
+            "$phase OK: 3 tabs (ids 5/6/7, zooms 1.0/1.25/1.75), front = tab 3" | Out-File -Append edreopen.txt
+          }
+          # First relaunch: restore, then let the app settle (the chain opens the
+          # tabs one at a time and the deck write lands on each controller).
           $g = Start-Process .\docsy.exe -PassThru
           Start-Sleep -Seconds 30
           if ($g.HasExited) {
@@ -195,7 +231,22 @@ jobs:
             exit 1
           }
           "launch alive after 30s (no crash)" | Out-File -Append edreopen.txt
+          Assert-Deck 'relaunch 1'
+          # The kill's own verdict matters too: a force-kill is the crash road,
+          # so the settings the relaunch wrote are all that survives. Kill and
+          # relaunch again - the deck must survive a second generation.
           Stop-Process -Id $g.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          $g2 = Start-Process .\docsy.exe -PassThru
+          Start-Sleep -Seconds 30
+          if ($g2.HasExited) {
+            "second relaunch DIED: exit code $($g2.ExitCode)" | Out-File -Append edreopen.txt
+            if (Test-Path $cl) { "----- crash.log -----" | Out-File -Append edreopen.txt; Get-Content $cl | Out-File -Append edreopen.txt }
+            Get-Content edreopen.txt
+            exit 1
+          }
+          Assert-Deck 'relaunch 2'
+          Stop-Process -Id $g2.Id -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
           if (Test-Path $cl) { "----- crash.log -----" | Out-File -Append edreopen.txt; Get-Content $cl | Out-File -Append edreopen.txt }
           Get-Content edreopen.txt

@@ -283,8 +283,8 @@ static const PtChk g_ptKeys[] = {
     { "summary.win.web.relx", "12" },{ "summary.win.web.rely", "33" },
     { "summary.lang", "Esperanto" }, { "summary.words", "777" },
     { "app.actA", "1" },     { "web.session.cur", "1" },
-    { "word.deck", "5 1.0\n6 1.25\n" },   // the word tabs' own deck: ids, zooms
-    { "word.act", "0" },     { "word.nextid", "6" },
+    { "word.deck", "5 1.0\n6 1.25\n7 1.75\n" },   // the word tabs' own deck: ids, zooms
+    { "word.act", "2" },     { "word.nextid", "8" },
     { "app.view", "editor" },{ "app.edside", "0" },   // the Pages button's stand
 };
 static const char* PT_TABS = "C:\\persist-a.pdf\nC:\\persist-b.pdf\n";
@@ -316,8 +316,8 @@ static int WxPersistTestWrite(const std::wstring& outPath) {
     AiSetSetting("summary.win.web.relx", "12"); AiSetSetting("summary.win.web.rely", "33");
     AiSetSetting("summary.lang", "Esperanto");  AiSetSetting("summary.words", "777");
     AiSetSetting("app.view", "editor");         AiSetSetting("app.edside", "0");
-    AiSetSetting("word.deck", "5 1.0\n6 1.25\n");
-    AiSetSetting("word.act", "0");              AiSetSetting("word.nextid", "6");
+    AiSetSetting("word.deck", "5 1.0\n6 1.25\n7 1.75\n");
+    AiSetSetting("word.act", "2");              AiSetSetting("word.nextid", "8");
     AiSetSetting("app.tabsA", PT_TABS);         AiSetSetting("app.actA", "1");
     AiSetSetting("web.session.urls", PT_URLS);  AiSetSetting("web.session.cur", "1");
     AiSetSetting("summary.digest." + AiDocSessionKey(WxW(PT_DOCREF)), WxU(PT_DIGEST));
