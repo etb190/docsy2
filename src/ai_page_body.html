@@ -74,6 +74,8 @@
           <option value="gemini-3.7">Google Gemini 3.7 Flash</option>
           <option value="gemini">Google Gemini 3.8 Flash</option>
           <option value="kimi">Moonshot Kimi K3 (NIM)</option>
+          <option value="kimi-k3.1">Moonshot Kimi K3.1 Pro (NIM)</option>
+          <option value="inkling">Thinking Machines Inkling 2 Mini (NIM)</option>
           <option value="glm-flash">GLM 5.3 Flash (NIM)</option>
           <option value="glm-5.3">GLM 5.3 (NIM)</option>
           <option value="gemma-4">Google Gemma 4 31B (NIM)</option>
@@ -534,6 +536,8 @@ var PRESETS={
   "gemini":["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.8-flash"],
   "nemotron":["https://integrate.api.nvidia.com/v1","nvidia/nemotron-3-ultra-550b-a55b"],
   "kimi":["https://integrate.api.nvidia.com/v1","moonshotai/kimi-k3"],
+  "kimi-k3.1":["https://integrate.api.nvidia.com/v1","moonshotai/kimi-k3.1-pro"],
+  "inkling":["https://integrate.api.nvidia.com/v1","thinkingmachines/inkling-2-mini"],
   "glm-flash":["https://integrate.api.nvidia.com/v1","z-ai/glm-5.3-flash"],
   "glm-5.3":["https://integrate.api.nvidia.com/v1","z-ai/glm-5.3"],
   "gemma-4":["https://integrate.api.nvidia.com/v1","google/gemma-4-31b-it"],
@@ -667,6 +671,8 @@ function fillSettings(s){
     else if(s.model.indexOf("gemini-3.7") !== -1) foundKey = "gemini-3.7";
     else if(s.model.indexOf("gemini") !== -1) foundKey = "gemini";
     else if(s.model.indexOf("nemotron") !== -1) foundKey = "nemotron";
+    else if(s.model.indexOf("kimi-k3.1") !== -1) foundKey = "kimi-k3.1";
+    else if(s.model.indexOf("inkling") !== -1) foundKey = "inkling";
     else if(s.model.indexOf("kimi") !== -1) foundKey = "kimi";
     else if(s.model.indexOf("glm-5.3-flash") !== -1) foundKey = "glm-flash";
     else if(s.model.indexOf("glm-5.3") !== -1) foundKey = "glm-5.3";
