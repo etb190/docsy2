@@ -25,7 +25,8 @@ static bool g_aiBuilding = false, g_aiReady = false;
 // ---- the per-context state (AiChatViewModel's world, one map) ----
 struct AiCtxState {
     std::string key;                     // doc_ / wt_ / ed_ session key
-    int mode = 0;                        // 0 doc, 1 web, 2 editor
+    int mode = 0;                        // 0 doc, 1 web (2 was the editor chat,
+                                         // retired 2026-12)
     std::wstring title;                  // ContextTitle
     std::wstring pathOrRef;              // book path / page URL / editor title
     std::vector<AiChatMsg> msgs;         // the live transcript (no error/loading rows)
@@ -38,6 +39,11 @@ struct AiCtxState {
     unsigned long long gen = 0;
     // web sidechat
     std::string pageTitle, pageUrl;
+    // the doc chat's toggle: true = Book (retrieval + citations, the road
+    // that always was), false = Chat (plain semantic answer, no retrieval).
+    // Rides the context so a rebind keeps the reader's last pick, and rides
+    // the store per document so a restart finds it.
+    bool bookMode = true;
 };
 static std::map<std::string, AiCtxState> g_aiCtx;
 static std::string g_aiCurKey;
@@ -156,10 +162,9 @@ static unsigned long long g_webAiCb = 0;   // the sidechat's extraction callback
                                           // token - an opaque id of its own,
                                           // never a summary run's gen
 
-// editor text (the aitext round trip)
-static std::string g_edAiText;
-static bool g_edAiTextPending = false;
-static std::string g_edAiPendingInput;
+// editor text (the aitext round trip) - retired with the editor chat: the
+// globals stayed only because the panel's send/resend switch and the event
+// pump's AIEV_ED_TEXT still named them. Both roads are gone with the binding.
 
 // web page text
 static std::string g_webAiText;
@@ -250,6 +255,21 @@ static std::string AiSidechatSystem(const std::vector<AiRetrieved>& ev) {
          "Example: 'The trial lasted twelve weeks. [SOURCE_2] The double-blind arm ran eight weeks. [SOURCE_1]'.";
     return s;
 }
+// ---- the doc chat's two faces (the toggle above the composer) ----
+// BOOK is the retrieval road that always was: the question rides a semantic
+// pass, the passages ride back as evidence, the answer carries [SOURCE_n]
+// chips that jump to the page. CHAT answers from the conversation alone - a
+// plain semantic answer with no retrieval, no evidence block, no chips: the
+// reader who wants the model's own mind asks here, the reader who wants the
+// book's own words asks there.
+static std::string AiSidechatPlainSystem() {
+    std::string s = PromptFirstBody("sidechat_plain");
+    s += "\n\nYou are answering in a chat beside a PDF reader. There is no document evidence"
+         " in front of you for this turn: answer from the conversation and your own knowledge."
+         " Be direct and useful; if the question clearly needs the book's own words, say so"
+         " and suggest the Book mode toggle.";
+    return s;
+}
 static std::string AiWebSystem(const std::string& pageText, const std::string& title,
                                const std::string& url, bool article, bool truncated) {
     std::string s = PromptFirstBody("websidechat");
@@ -269,13 +289,8 @@ static std::string AiWebSystem(const std::string& pageText, const std::string& t
     s += "If citing multiple sources for one statement, write separate markers like [SOURCE_1] [SOURCE_2]. NEVER write combined brackets like [SOURCE_1, SOURCE_2] or [ , ].";
     return s;
 }
-static std::string AiEditorSystem(const std::string& title, const std::string& text) {
-    std::string s = PromptFirstBody("editorsidechat");
-    s += "\n\nDOCUMENT TITLE: " + (title.empty() ? "Untitled Document" : title) + "\n";
-    s += "DOCUMENT CONTENT:\n";
-    s += text.empty() ? "(The document is currently empty.)" : text;
-    return s;
-}
+// AiEditorSystem is retired with the editor chat (2026-12): the reader and
+// the browser own the two side chats; Word carries none.
 
 // ---- source id parsing + resolution (ResolveSources) ----
 static int AiParseSourceId(const std::string& s) {
@@ -435,12 +450,19 @@ static std::vector<AiSource> AiResolveWebSources(const std::vector<AiModelSource
     };
     for (size_t i = 0; i < in.size(); i++)
         keep(ids[i] + offset, in[i].id, in[i].quote, in[i].reason);
-    // marker backfill: inline SOURCE_n the sources list never carried
-    std::regex rx("SOURCE[\\s_\\-]*(\\d{1,3})", std::regex_constants::icase);
+    // marker backfill: inline SOURCE_n the sources list never carried. The
+    // doc mode's regex also catches bare [n] brackets - the web mode's older
+    // backfill missed them, so a model that cited as [3] in text (the exact
+    // shape the websidechat prompt's example teaches) rendered a dead chip
+    // the click gate swallowed: the number was THERE and inert. Both marker
+    // families resolve now, same as the doc side.
+    std::regex rx("SOURCE[\\s_\\-]*(\\d{1,3})|\\[(\\d{1,3})\\](?!\\s*\\()",
+                  std::regex_constants::icase);
     auto begin = std::sregex_iterator(answer.begin(), answer.end(), rx);
     for (auto it = begin; it != std::sregex_iterator(); ++it) {
-        int n = atoi(it->str(1).c_str()) + offset;
-        keep(n, "SOURCE_" + it->str(1), "", "");
+        std::string digits = (*it)[1].matched ? (*it)[1].str() : (*it)[2].str();
+        int n = atoi(digits.c_str()) + offset;
+        keep(n, "SOURCE_" + digits, "", "");
     }
     return out;
 }
@@ -540,16 +562,6 @@ static void AiRunReply(const std::string& key, const std::string& input) {
         webUrl = WxU(st->pageUrl);
     }
     do {
-        if (mode == 2) {   // editor: the document IS the evidence
-            std::string docText, title;
-            {
-                std::lock_guard<std::mutex> lk(g_aiMtx);
-                docText = g_edAiText;
-                title = WxU(st->title);
-            }
-            system = AiEditorSystem(title, docText);
-            break;
-        }
         if (mode == 1) {   // web: the page snapshot from the browser
             std::string snap;
             bool readable = false;
@@ -591,7 +603,19 @@ static void AiRunReply(const std::string& key, const std::string& input) {
             system = AiWebSystem(webPageText, title, url, article, tr);
             break;
         }
-        // document: retrieval
+        // document: the toggle picks the road. BOOK (the default, the road
+        // that always was): retrieval, evidence, citation chips. CHAT: the
+        // plain system - no retrieval call, no evidence block, no chips - a
+        // plain semantic answer from the conversation alone.
+        bool book = true;
+        {
+            std::lock_guard<std::mutex> lk(g_aiMtx);
+            book = st->bookMode;
+        }
+        if (!book) {
+            system = AiSidechatPlainSystem();
+            break;
+        }
         ev.clear();
         {
             // the index rides a SNAPSHOT: the reply thread must never read the
@@ -815,9 +839,10 @@ static void AiSendSnapshot(AiCtxState& st) {
     AiPanelSend(j);
 }
 static void AiSendCtxFrame(AiCtxState& st) {
-    const char* mode = st.mode == 2 ? "editor" : st.mode == 1 ? "web" : "doc";
+    const char* mode = st.mode == 1 ? "web" : "doc";
     std::string j = std::string("{\"cmd\":\"ctx\",\"mode\":\"") + mode + "\",\"title\":" +
-                    WxJsonStr(st.title) + "}";
+                    WxJsonStr(st.title) +
+                    ",\"bookMode\":" + std::string(st.bookMode ? "true" : "false") + "}";
     AiPanelSend(j);
     AiSendSnapshot(st);
     if (st.loadingBubble) AiPanelSend("{\"cmd\":\"loading\"}");
@@ -827,14 +852,18 @@ static void AiBindContext() {
     std::string key;
     int mode = 0;
     std::wstring title, ref;
+    // Word no longer carries a chat of its own: the panel binds ONLY the two
+    // surfaces that own one - the browser (per-tab, the live page) and the
+    // reader (per-book). The editor kept its binding only by seniority of the
+    // old priority list; the reader asked for it gone, and its context (the
+    // document text) is already reachable the way it always was: through the
+    // document itself.
     if (g_editOn) {
-        mode = 2;
-        std::wstring id = !g_edPath.empty() ? g_edPath
-                          : (g_edTitle.empty() ? L"untitled" : g_edTitle);   // Word binds by the
-                                                                             // document's own name
-        key = AiEditorSessionKey(id);
-        title = g_edTitle.empty() ? L"Document" : g_edTitle;
-        ref = title.empty() ? L"Document" : g_edTitle;
+        // Word mode: no chat binds here (2026-12). The panel may still stand
+        // open from the reader's session - it shows the no-context face, the
+        // same one a PDF-less reader shows, and binds the book again the
+        // moment the reader takes the stage back.
+        key = "";
     } else if (g_webOn) {
         mode = 1;
         WebTab* t = (g_wtCur >= 0 && g_wtCur < (int)g_wt.size()) ? &g_wt[g_wtCur] : nullptr;
@@ -901,8 +930,12 @@ static void AiBindContext() {
             st->mode = mode;
             st->title = title;
             st->pathOrRef = ref;
+            // the doc chat's face (Chat | Book) rides the store per document:
+            // a restart and a rebind both find the reader's last pick
+            if (mode == 0)
+                st->bookMode = AiGetSetting("bookmode." + key, "1") != "0";
             // restore the newest conversation for this source (memory wins)
-            AiConv* cv = AiHistLatest(mode == 2 ? "editor" : mode == 1 ? "web" : "doc",
+            AiConv* cv = AiHistLatest(mode == 1 ? "web" : "doc",
                                       WxU(st->pathOrRef));
             if (cv) { st->convId = cv->id; st->msgs = cv->msgs; }
         } else {

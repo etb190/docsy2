@@ -143,6 +143,16 @@ body{
 
 /* ---- composer ---- */
 #composer{flex:0 0 auto; display:flex; gap:8px; padding:8px; border-top:1px solid var(--line);}
+/* the doc chat's face picker: two quiet segments in one row above the
+   composer - Chat (plain answer) | Book (semantic research in the book).
+   The standing face carries the primary green; the resting face reads muted.
+   Hidden outside the doc mode: the browser chat has no book to research. */
+#modeRow{display:none; flex:0 0 auto; align-items:center; gap:6px; padding:7px 12px 0 12px;}
+#modeRow .mseg{border:1px solid var(--line); background:var(--pane); color:var(--muted);
+  font:600 11px inherit; font-family:inherit; border-radius:4px; padding:4px 14px; cursor:pointer;}
+#modeRow .mseg:hover{background:var(--rowhover); color:var(--text);}
+#modeRow .mseg.on{background:rgba(30,165,76,.14); border-color:var(--primary); color:var(--primary);}
+#modeRow .msegSep{width:1px; height:14px; background:var(--line);}
 #input{flex:1 1 auto; background:var(--pane); border:1px solid var(--line); border-radius:4px;
   color:var(--text); font-family:inherit; font-size:12px; padding:11px 10px; line-height:16px;
   resize:none; min-height:38px; max-height:120px; outline:none; user-select:text;}

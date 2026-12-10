@@ -2046,17 +2046,46 @@ static void AiWebCiteJump(const std::wstring& quote) {
             else if (c == L'\n' || c == L'\r') q += L" ";
             else q += c;
         }
+        // the click's own promise: the number is THERE, the reader presses it,
+        // the page itself walks to the passage. The old probe matched one
+        // 80-char head against element text and gave up - a quote the model
+        // reshaped, or an element tree the text splits across, read as "the
+        // chip does nothing", which is exactly the report this fixes. The
+        // walk now tries progressive probes (full quote, head, tail), walks
+        // the element list for a CONTAINING match before giving up, and the
+        // page answers through the host's status line either way - silence
+        // was the bug, not the miss.
         std::wstring js =
-            L"(function(){var q=\"" + q + L"\".toLowerCase();function norm(s){return (s||'').replace(/[\\s\\u00A0]+/g,' ');}"
-            L"var els=document.querySelectorAll('p,h1,h2,h3,h4,li,td,blockquote');"
-            L"var probe=q.length>80?q.substr(0,80):q;var target=null;"
-            L"for(var i=0;i<els.length;i++){var t=norm(els[i].textContent).toLowerCase();"
-            L"if(t.length>10&&t.indexOf(probe)>=0){target=els[i];break;}}"
+            L"(function(){var q=\"" + q + L"\".toLowerCase();"
+            L"function norm(s){return (s||'').replace(/[\\s\\u00A0]+/g,' ');}"
+            L"var els=document.querySelectorAll('p,h1,h2,h3,h4,li,td,blockquote,span,div');"
+            L"var probes=[q, q.length>80?q.substr(0,80):q, q.length>40?q.substr(0,40):q, q.length>20?q.substr(q.length-40):q];"
+            L"probes=probes.filter(function(p){return p&&p.length>=8;});"
+            L"var target=null;"
+            L"for(var pi=0; pi<probes.length&&!target; pi++){"
+            L" var probe=probes[pi];"
+            L" for(var i=0;i<els.length;i++){var t=norm(els[i].textContent).toLowerCase();"
+            L"  if(t.length>10&&t.indexOf(probe)>=0){target=els[i];break;}}"
+            L" if(!target){for(var i=0;i<els.length;i++){var t=norm(els[i].textContent).toLowerCase();"
+            L"  if(t.length>10&&(t.indexOf(probe)>=0||norm(probe).indexOf(t)>=0)){target=els[i];break;}}}}"
             L"if(target){target.scrollIntoView({behavior:'smooth',block:'center'});"
             L"try{var r=document.createRange();r.selectNodeContents(target);var s=window.getSelection();"
             L"s.removeAllRanges();s.addRange(r);}catch(e){}return JSON.stringify({ok:true});}"
             L"return JSON.stringify({ok:false});})()";
-        g_wt[g_wtCur].web->ExecuteScript(js.c_str(), nullptr);
+        g_wt[g_wtCur].web->ExecuteScript(js.c_str(),
+            Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                [](HRESULT, LPCWSTR res) -> HRESULT {
+                    // the page spoke: ok or miss, the reader sees the click
+                    // did something - a silent jump was the "not interactable"
+                    // report's other half
+                    bool ok = res && wcsstr(res, L"\"ok\":true") != nullptr;
+                    g.statusHoldText = ok
+                        ? L"Walked to the passage on the page."
+                        : L"The passage moved on the page - the quote could not be located.";
+                    g.statusHoldUntil = GetTickCount64() + 4000;
+                    StatusRepaint();
+                    return S_OK;
+                }).Get());
     }
 }
 

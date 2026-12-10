@@ -27,9 +27,9 @@ static std::string AiDocSessionKey(const std::wstring& path) {
 static std::string AiWebSessionKey(const std::wstring& tabId) {
     return "wt_" + WxU(tabId);
 }
-static std::string AiEditorSessionKey(const std::wstring& tabId) {
-    return "ed_" + WxU(tabId);
-}
+// AiEditorSessionKey retired with the editor chat (2026-12): no binding
+// mints ed_ keys anymore; the reader (doc_) and the browser (wt_) own the
+// two side chats.
 
 // ---- AiSource (the citation the model's answer carries) ----
 enum AiQuoteLoc { AQL_EXACT, AQL_APPROX, AQL_UNLOCATED };
@@ -1072,6 +1072,13 @@ static void AiHistLoad() {
             }
         g_aiHist.push_back(std::move(cv));
     }
+    // the editor chat retired (2026-12): its conversations stay on disk but
+    // never ride the panel again - dropped here so the history lists only
+    // the two live surfaces (documents and web pages)
+    size_t w = 0;
+    for (size_t i = 0; i < g_aiHist.size(); i++)
+        if (g_aiHist[i].kind != "editor") g_aiHist[w++] = std::move(g_aiHist[i]);
+    g_aiHist.resize(w);
 }
 static void AiHistSave() {
     std::string j = "{\"conversations\":[";

@@ -42,16 +42,19 @@ static std::wstring g_edTitle = L"Word";   // rides DocumentTitleChanged: the AI
 // branch) - one door for one room, lit green while the sidebar stands, the
 // stand riding the session store (app.edside).
 enum {
-    EB_WEB, EB_PDF, EB_AI,
+    EB_WEB, EB_PDF,
     EB_COUNT
 };
 static const wchar_t* const EbLabel[EB_COUNT] = {
-    L"Web", L"PDF", L"AI"
+    L"Web", L"PDF"
 };
 static const wchar_t* const EbGlyph[EB_COUNT] = {
-    L"\uE774", L"\uE8F1", L"\uE8BD"
+    L"\uE774", L"\uE8F1"
 };   // EB_PDF rides the browser's own PDF glyph (E8F1): one icon means
      // "back to the reader" everywhere the app draws it
+// EB_AI is gone with the editor chat (2026-12): Word carries no AI panel
+// binding anymore - the browser's tab strip and the reader's rail own the
+// two side chats, and each opens the panel from its own room.
 
 // the session store and the AI settings ride ai_core.inl, later in the TU
 static std::string AiGetSetting(const std::string& key, const std::string& defVal);
@@ -1757,9 +1760,6 @@ static void EditorClick(int id, HWND h, const RECT& r) {
     case EB_WEB:
         EditorToggle(false);
         WebToggle(true);
-        break;
-    case EB_AI:
-        AiChatToggle();
         break;
     }
     EditorRefocus();

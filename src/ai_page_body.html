@@ -48,6 +48,11 @@
     <div id="idxStrip" class="strip"></div>
     <div id="semStrip" class="strip"></div>
     <div id="durLine" class="strip"><span id="durModel"></span></div>
+    <!-- the doc chat's two faces: Chat answers from the conversation alone;
+         Book runs the semantic pass and answers from the book's own words
+         with jumpable citation chips. Rides per document, remembered by the
+         host, and only stands in the doc mode - the browser chat has no book -->
+    <div id="modeRow"><button class="mseg" id="mChat" title="Plain answer from the conversation - no retrieval, no citations">Chat</button><span class="msegSep"></span><button class="mseg" id="mBook" title="Semantic research in the book - the answer carries citation chips that jump to the page">Book</button></div>
     <div id="composer">
       <textarea id="input" rows="1" placeholder="Ask about this PDF..."></textarea>
       <button class="sbtn" id="bStop" title="Stop the current reply">&#xE71A;</button>
@@ -388,6 +393,22 @@ function paintBusy(){
   $("bNew").disabled=S.streaming;
 }
 
+/* ---------------- the doc chat's face picker (Chat | Book) ----------------
+   Chat: plain semantic answer from the conversation, no retrieval.
+   Book: the semantic pass runs in the book and the answer carries chips.
+   The row only stands in the doc mode; the host remembers the pick. */
+S.bookMode=true;
+function paintModeRow(){
+  var doc=S.mode==="doc";
+  $("modeRow").style.display=doc?"flex":"none";
+  $("mChat").className="mseg"+(doc&&!S.bookMode?" on":"");
+  $("mBook").className="mseg"+(doc&&S.bookMode?" on":"");
+}
+$("mChat").onclick=function(){ if(S.bookMode){ S.bookMode=false; paintModeRow();
+  post({type:"bookmode", on:false}); } };
+$("mBook").onclick=function(){ if(!S.bookMode){ S.bookMode=true; paintModeRow();
+  post({type:"bookmode", on:true}); } };
+
 /* ---------------- C++ -> panel ---------------- */
 /* Host->page frames ride the chrome.webview event target: WebView2 delivers
    PostWebMessageAsJson on window.chrome.webview's message event, and a plain
@@ -406,11 +427,13 @@ __wv.addEventListener("message", function(e){
     S.mode=m.mode||"doc"; $("ctxTitle").textContent=m.title||"";
     paintStatus(m); S.streaming=false; paintBusy();
     if(m.settings) fillSettings(m.settings);
-    setEmpty(); break;
+    if(m.bookMode!==undefined) S.bookMode=!!m.bookMode;
+    paintModeRow(); setEmpty(); break;
   case "ctx":
     S.mode=m.mode||""; $("ctxTitle").textContent=m.title||"";
     clearMsgs(); S.msgs=[]; S.archive=false; $("archive").style.display="none";
-    paintStatus(m); setEmpty(); break;
+    if(m.bookMode!==undefined) S.bookMode=!!m.bookMode;
+    paintStatus(m); paintModeRow(); setEmpty(); break;
   case "title":
     $("ctxTitle").textContent=m.title||""; break;
   case "msgs":
@@ -674,8 +697,8 @@ function showHistory(m){
   var ents=m.entries||[];
   if(!ents.length){ b.innerHTML='<div id="histEmpty">No conversations yet.</div>'; }
   else{
-    var secs={doc:"Documents", web:"Web pages", editor:"Editor"};
-    var order=["doc","web","editor"];
+    var secs={doc:"Documents", web:"Web pages"};
+    var order=["doc","web"];   // the editor chat retired: two surfaces own the history
     for(var k of order){
       var rows=ents.filter(function(x){ return x.kind===k; });
       if(!rows.length) continue;

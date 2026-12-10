@@ -85,7 +85,7 @@ static void AiPanelMessage(const wchar_t* json) {
             // the swept conversation is archived, not destroyed
             AiCtxState& st = it->second;
             if (!st.msgs.empty()) {
-                const char* kind = st.mode == 2 ? "editor" : st.mode == 1 ? "web" : "doc";
+                const char* kind = st.mode == 1 ? "web" : "doc";
                 if (st.convId.empty())
                     st.convId = AiHistEnsure(kind, WxU(st.pathOrRef), WxU(st.title));
                 AiHistUpsert(st.convId, kind, WxU(st.pathOrRef), WxU(st.title), st.msgs);
@@ -121,7 +121,10 @@ static void AiPanelMessage(const wchar_t* json) {
                 return;
             }
         }
-        if (st->mode == 0 && !g_aiIndexReady) {
+        // the index gate is the BOOK face's own need: the retrieval runs on
+        // it. The CHAT face never reads the index, so its sends walk straight
+        // through - a plain question never waits for (or dies on) a build.
+        if (st->mode == 0 && st->bookMode && !g_aiIndexReady) {
             // queued behind the index build (or refused when the build failed)
             if (g_aiIndexing) {
                 std::lock_guard<std::mutex> lk(g_aiMtx);
@@ -145,13 +148,7 @@ static void AiPanelMessage(const wchar_t* json) {
         AiPanelSend("{\"cmd\":\"user\",\"text\":" + WxJsonStr(input) + "}");
         AiPanelSend("{\"cmd\":\"loading\",\"text\":\"Thinking…\"}");
         st->loadingBubble = true;
-        if (st->mode == 2) {
-            // the editor's text: ask the page, the reply starts on the answer
-            g_edAiPendingInput = input;
-            g_edAiTextPending = true;
-            if (g_edWeb) g_edWeb->PostWebMessageAsJson(L"{\"cmd\":\"aitext\"}");
-            else g_edAiTextPending = false;
-        } else if (st->mode == 1) {
+        if (st->mode == 1) {
             // the live page: one fresh extraction per question - the pending
             // flag MUST ride here: the extraction's answer routes on it, and
             // an unarmed flag ate the question whole (the web sidechat's
@@ -174,7 +171,7 @@ static void AiPanelMessage(const wchar_t* json) {
         // - no new user bubble (the question is already on the transcript),
         // the thinking box rides in like any send.
         std::string input;
-        bool inflight = true, mode1 = false, mode2 = false;
+        bool inflight = true, mode1 = false;
         {
             std::lock_guard<std::mutex> lk(g_aiMtx);
             auto it = g_aiCtx.find(g_aiCurKey);
@@ -182,7 +179,6 @@ static void AiPanelMessage(const wchar_t* json) {
                 AiCtxState* st = &it->second;
                 inflight = st->inflight;
                 mode1 = st->mode == 1;
-                mode2 = st->mode == 2;
                 for (auto ri = st->msgs.rbegin(); ri != st->msgs.rend(); ++ri)
                     if (ri->role == 0) { input = ri->content; break; }
             }
@@ -224,17 +220,24 @@ static void AiPanelMessage(const wchar_t* json) {
             auto it = g_aiCtx.find(g_aiCurKey);
             if (it != g_aiCtx.end()) it->second.loadingBubble = true;
         }
-        if (mode2) {
-            g_edAiPendingInput = input;
-            g_edAiTextPending = true;
-            if (g_edWeb) g_edWeb->PostWebMessageAsJson(L"{\"cmd\":\"aitext\"}");
-            else g_edAiTextPending = false;
-        } else if (mode1) {
+        if (mode1) {
             g_webAiPendingInput = input;
             g_webAiTextPending = true;
             AiWebExtract(++g_webAiCb);
         } else {
             AiStartReplyThread(g_aiCurKey, input);
+        }
+    } else if (t == "bookmode") {
+        // the doc chat's face picker (Chat | Book) above the composer: the
+        // pick rides the live context and the store per document, so a
+        // rebind or a restart keeps it
+        const crxk::J* on = m.get("on");
+        bool book = !(on && on->t == 'b' && !on->b);
+        std::lock_guard<std::mutex> lk(g_aiMtx);
+        auto it = g_aiCtx.find(g_aiCurKey);
+        if (it != g_aiCtx.end() && it->second.mode == 0) {
+            it->second.bookMode = book;
+            AiSetSetting("bookmode." + g_aiCurKey, book ? "1" : "0");
         }
     } else if (t == "settings-get") {
         AiPanelSend("{\"cmd\":\"settings\",\"settings\":" + AiSettingsJson() + "}");
@@ -505,7 +508,7 @@ static void AiHandleEvent(AiEv* e) {
                     m.sources.push_back(std::move(src));
                 }
             st->msgs.push_back(std::move(m));
-            const char* kind = st->mode == 2 ? "editor" : st->mode == 1 ? "web" : "doc";
+            const char* kind = st->mode == 1 ? "web" : "doc";
             if (st->convId.empty())
                 st->convId = AiHistEnsure(kind, WxU(st->pathOrRef), WxU(st->title));
             AiHistUpsert(st->convId, kind, WxU(st->pathOrRef), WxU(st->title), st->msgs);
@@ -676,15 +679,10 @@ static void AiHandleEvent(AiEv* e) {
         }
         break;
     }
-    case AIEV_ED_TEXT: {
-        std::lock_guard<std::mutex> lk(g_aiMtx);
-        g_edAiText = e->a;
-        if (g_edAiTextPending) {
-            g_edAiTextPending = false;
-            AiStartReplyThread(g_aiCurKey, g_edAiPendingInput);
-        }
+    case AIEV_ED_TEXT:
+        // retired with the editor chat (2026-12): no page posts "aitext"
+        // anymore, so an arrival here is a dead letter - accepted, dropped.
         break;
-    }
     case AIEV_EXTRACT_DONE: {
         int what = atoi(e->key.c_str());
         if (what == 1) {
