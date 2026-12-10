@@ -714,8 +714,18 @@ static void AiIndexSaveAsync(const AiDocIndex& ix) {
     // detached thread is std::terminate, and std::terminate is the whole app
     // dying with nothing on screen. A failed save is silent by nature.
     std::thread([copy]() {
+        g_aiSaveBusy++;
         try { AiIndexSave(*copy); } catch (...) {}
+        g_aiSaveBusy--;
     }).detach();
+}
+static void AiSaveFlush(int maxMs) {
+    // the close path's bounded wait: a build that landed seconds before the
+    // user closed the app gets its deck onto disk instead of dying with the
+    // process (see g_aiSaveBusy). The semantic thread can sit on a network
+    // call for minutes - the wait covers what is writeable, never the network.
+    for (int waited = 0; g_aiSaveBusy.load() > 0 && waited < maxMs; waited += 50)
+        Sleep(50);
 }
 static bool AiIndexLoad(const std::string& docId, AiDocIndex& ix) {
     std::string s;

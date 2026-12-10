@@ -635,6 +635,7 @@ static void AiIndexKickoff(const std::wstring& path) {
                            // aborted or a doc switch) must not fire THIS build
     g_aiIdxPage = 0;
     g_aiIdxEmpty = 0;
+    g_aiIdxStrand = 0;
     g_aiIdxKey = docId;
     g_aiIdxPath = path;
     if (g_aiIdxChunk) { delete g_aiIdxChunk; g_aiIdxChunk = nullptr; }
@@ -656,6 +657,19 @@ static void AiIndexKickoff(const std::wstring& path) {
 }
 static void AiIndexTick() {
     if (!g_aiIndexing) { KillTimer(g.main, 4713); return; }
+    // the flight watchdog the range pump already carries: a render or
+    // recognition that never comes home (a hung engine, a lost WM_APP + 72)
+    // must not park the index pump forever - AiOcrPrewarm parks every tick
+    // while g_ocrFlight.busy is true, and busy only clears in the flight's
+    // arrival paths. 30s frees the seat so the next tick re-fires; three
+    // strands on the same page park it and the build moves on (the strip's
+    // frozen "Preparing document… 0%" was exactly this strand, on the one
+    // pump that never got the watchdog its sibling pump carried).
+    if (g_ocrFlight.busy && GetTickCount() - g_ocrFlight.born > 30000) {
+        g_ocrFlight.busy = false;
+        g_ocrFlight.page = -1;
+        g_aiIdxStrand++;
+    }
     if (!g_aiOn) return;   // the panel's absence pauses the build: the "app runs
                            // at 5 fps with the AI panel closed" report was this
                            // pump grinding pages nobody was asking about
@@ -709,6 +723,18 @@ static void AiIndexTick() {
                 queued = it->second.pendingInput;
                 it->second.pendingInput.clear();
             }
+            // the restored transcript's second chance: the bind may have flown
+            // its snapshot before the cache loaded (or while this rebuild ran),
+            // so the conversation the reader is staring at arrived chipless.
+            // The deck is live NOW - the dead-marker answers re-resolve and
+            // the panel re-renders the healed rows once, before the queued
+            // question lands. Only the context the panel is SHOWING re-renders:
+            // a snapshot for another tab's doc would overwrite the live rows.
+            if (it != g_aiCtx.end() && key == g_aiCurKey &&
+                it->second.mode == 0 &&
+                !it->second.inflight && it->second.pendingInput.empty() &&
+                AiHealDocMsgs(it->second.msgs) > 0)
+                AiSendSnapshot(it->second);
         }
         AiPanelSend(WxW(AiStatusJson("status")));
         if (!queued.empty()) AiStartReplyThread(key, queued);
@@ -732,7 +758,13 @@ static void AiIndexTick() {
             TtTrim(D, p);
             it = D.txt.find(p);
         } else if (it == D.txt.end()) {
-            if (AiOcrPrewarm(D, p)) return;   // parked; the flight's arrival continues
+            // the strand cap: a page whose flights keep stranding (the watchdog
+            // freed three) parks as a placeholder instead of re-firing the same
+            // dying flight forever - the pump advances, the cache's emptyPages
+            // count records it, and the next kickoff can tell a real index
+            // from a thin one
+            if (g_aiIdxStrand < 3 && AiOcrPrewarm(D, p)) return;   // parked; the flight's arrival continues
+            g_aiIdxStrand = 0;
             // no engine text and no OCR seat: a placeholder the index moves
             // past - TtFor rebuilds the page on the user's touch, not a verdict
             TxtPage empty; empty.w = D.pw[p]; empty.h = D.ph[p];
@@ -756,6 +788,7 @@ static void AiIndexTick() {
                           // next kickoff can tell a real index from a thin one
     }
     g_aiIdxPage++;
+    g_aiIdxStrand = 0;    // real progress: the next page gets its full strand budget
     AiPanelSend(WxW(AiStatusJson("status")));
 }
 
@@ -1107,7 +1140,9 @@ static void AiSemanticStart() {
                 auto savePartial = [&]() {
                     pix->dim = dimA.load();
                     pix->semComplete = false;
-                    AiIndexSave(*pix);
+                    g_aiSaveBusy++;          // the close path's flush reads this
+                    try { AiIndexSave(*pix); } catch (...) {}
+                    g_aiSaveBusy--;
                 };
                 auto lane = [&](unsigned laneId) {
                     for (size_t k = laneId; k < nb; k += lanes) {
@@ -1205,7 +1240,9 @@ static void AiSemanticStart() {
                 pix->prefixKey = WxU(prefixKey);
                 pix->dim = dimA.load();
                 pix->semComplete = true;
-                saved = AiIndexSave(*pix);
+                g_aiSaveBusy++;              // the close path's flush reads this:
+                try { saved = AiIndexSave(*pix); } catch (...) {}   // the deck's
+                g_aiSaveBusy--;              // whole point is the NEXT session
             }
             // the vectors ride home: the pass used to end here with its work in a
             // local copy - the file was saved, the memory dropped, and the live

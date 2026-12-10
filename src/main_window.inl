@@ -995,6 +995,13 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                                                      // landed write-outs to adopt
     case WM_CLOSE: {
         if (g_svQuitting) return 0;              // the quit's wait owns the window now
+        // the index cache's last chance: the deck saves ride detached threads,
+        // and a process that dies here never lands the file - the next session
+        // rebuilt the same book from zero and the reader watched "Preparing
+        // document" for a document they had already prepared. Bounded wait:
+        // the semantic thread may sit on a network call, and the close never
+        // waits for the network (see g_aiSaveBusy).
+        AiSaveFlush(5000);
         // Word's documents ask first: the gate probes every word tab's own
         // dirty verdict, then shows the shared prompt once (Save covers both
         // word and the reader), then the window dies - or a canceled or

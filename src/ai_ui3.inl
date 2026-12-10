@@ -139,6 +139,28 @@ static void AiPanelMessage(const wchar_t* json) {
                 AiPanelSend("{\"cmd\":\"error\",\"text\":\"Open a PDF first, then ask me about it here.\"}");
                 return;
             }
+            // not ready and NOT building: the build died (an abort, a strand).
+            // The old fall-through answered from an EMPTY index - retrieval
+            // found nothing, the model answered from the conversation history,
+            // and its citation markers pointed at evidence that no longer
+            // existed: every chip dead, no sources list. Kick the build first:
+            // the kickoff loads the cache synchronously when one exists (ready
+            // here means the answer runs now with real evidence) or reopens
+            // the build, and the input queues behind it like any in-flight one.
+            AiIndexKickoff(st->pathOrRef);
+            if (g_aiIndexing) {
+                std::lock_guard<std::mutex> lk(g_aiMtx);
+                st->pendingInput = input;
+                st->msgs.push_back({ 0, input, (long long)GetTickCount64(), {} });
+                st->loadingBubble = true;
+                AiPanelSend("{\"cmd\":\"user\",\"text\":" + WxJsonStr(input) + "}");
+                AiPanelSend("{\"cmd\":\"loading\",\"text\":\"Preparing document…\"}");
+                return;
+            }
+            if (!g_aiIndexReady) {
+                AiPanelSend("{\"cmd\":\"error\",\"text\":\"The document index could not start - try reopening the PDF, then ask again.\"}");
+                return;
+            }
         }
         // the user bubble + the thinking box ride at once
         {

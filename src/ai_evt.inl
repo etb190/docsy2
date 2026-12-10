@@ -77,6 +77,17 @@ static void AiPost(AiEv* e) {
     if (g.main) PostMessageW(g.main, WM_APP + 71, 0, (LPARAM)e);
     else delete e;
 }
+// The index cache's save-in-flight counter. Every deck save rides a detached
+// thread (the build's landing save, the embedding pass's partial saves), and
+// a process that closes before its detached threads finish never lands the
+// file: the session's reader watched the whole build complete, closed the app
+// on the way out, and the next session rebuilt the same book from zero -
+// "Preparing document" for a document they had already prepared, and a
+// semantic deck that stayed unbuilt on disk forever. AiSaveFlush gives the
+// close path a bounded wait (the semantic thread can sit on a network call
+// for minutes; the close waits for what is WRITEABLE, never the network).
+static std::atomic<int> g_aiSaveBusy{0};
+static void AiSaveFlush(int maxMs);        // defined in ai_index.inl, beside the save
 static AiEv* AiEvMake(AiEvKind k) { AiEv* e = new AiEv(); e->kind = k; return e; }
 
 // the UI-side entry points the early modules call (defined in ai_ui*.inl)

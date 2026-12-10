@@ -65,6 +65,10 @@ static bool g_aiIndexReady = false;
 static bool g_aiIndexing = false;
 static int g_aiIdxPage = 0;
 static int g_aiIdxEmpty = 0;             // pages that contributed zero words this build
+static int g_aiIdxStrand = 0;            // OCR flights the watchdog had to free for
+                                         // THIS page: three strands park the page and
+                                         // the pump moves on (a hung engine must not
+                                         // freeze the whole build at one page)
 static std::string g_aiIdxKey;
 static std::wstring g_aiIdxPath;
 static AiChunker* g_aiIdxChunk = nullptr;
@@ -494,6 +498,43 @@ static std::vector<AiSource> AiResolveWebSources(const std::vector<AiModelSource
         keep(n, "SOURCE_" + digits, "", "");
     }
     return out;
+}
+
+// AiHealDocMsgs: the store's answers from the builds that dropped a marker
+// family (the circled-marker era, the prose answers before the backfill)
+// were saved with EMPTY sources - a reloaded conversation relights only if
+// the bind re-resolves the markers against the live deck. The query is the
+// answer's own preceding user turn, retrieval rides keyword-only (the
+// embedding flight would cost a network round trip per answer), and the
+// resolution is the same one the live answer used. Returns how many answers
+// healed: zero means the transcript needs no re-render.
+static int AiHealDocMsgs(std::vector<AiChatMsg>& msgs) {
+    if (!g_aiIndexReady) return 0;
+    AiDocIndex snap;
+    {
+        // the snapshot rule: the heal must never read the live index across
+        // a retrieval - same contract as the reply thread's
+        std::lock_guard<std::mutex> lk(g_aiIdxMtx);
+        snap = g_aiIndex;
+    }
+    if (snap.chunks.empty()) return 0;
+    AiCfg cfg = g_aiCfg;
+    int healed = 0, scanned = 0;
+    for (size_t i = msgs.size(); i-- > 0 && scanned < 30; ) {
+        AiChatMsg& m = msgs[i];
+        if (m.role != 1) continue;
+        scanned++;
+        if (!m.sources.empty() || m.content.empty()) continue;
+        std::string q = m.content;
+        for (size_t k = i; k-- > 0; )
+            if (msgs[k].role == 0) { q = msgs[k].content; break; }
+        std::vector<AiRetrieved> ev = AiRetrieve(snap, q, nullptr,
+                                                 cfg.topK, cfg.evidenceBudget);
+        if (ev.empty()) continue;
+        std::vector<AiSource> srcs = AiResolveDocSources({}, m.content, ev);
+        if (!srcs.empty()) { m.sources = std::move(srcs); healed++; }
+    }
+    return healed;
 }
 
 // ---- the reply thread's body (GenerateReplyAsync) ----
@@ -940,12 +981,25 @@ static void AiBindContext() {
     // same key: the title may have drifted (a tab's load finished) but the
     // conversation must NOT reset - only the title line repaints
     if (key == g_aiCurKey && !key.empty()) {
-        std::lock_guard<std::mutex> lk(g_aiMtx);
-        auto it = g_aiCtx.find(key);
-        if (it != g_aiCtx.end()) {
-            it->second.title = title;
-            AiPanelSend("{\"cmd\":\"title\",\"title\":" + WxJsonStr(title) + "}");
+        {
+            std::lock_guard<std::mutex> lk(g_aiMtx);
+            auto it = g_aiCtx.find(key);
+            if (it != g_aiCtx.end()) {
+                it->second.title = title;
+                AiPanelSend("{\"cmd\":\"title\",\"title\":" + WxJsonStr(title) + "}");
+            }
         }
+        // the rebind is the one event every panel return fires, so it owns
+        // two heals a plain repaint never got: a build that died (the tick's
+        // path-mismatch abort, a strand) must re-kick - the old early return
+        // left it dead until the document CHANGED - and the strip must speak
+        // the current truth, because the frame that froze it as "Preparing
+        // document… 0%" may be the last status the page ever received. The
+        // disk lock stays outside: the kickoff's cache load and file hash
+        // ride their own mutex, not this one.
+        if (mode == 0 && !g_aiIndexReady && !g_aiIndexing)
+            AiIndexKickoff(DVF().path);
+        AiPanelSend(WxW(AiStatusJson("status")));
         return;
     }
     auto resetDocIdx = [&]() {
@@ -969,6 +1023,27 @@ static void AiBindContext() {
         AiPanelSend("{\"cmd\":\"ctx\",\"mode\":\"doc\",\"title\":\"\"}");
         AiPanelSend(WxW(AiStatusJson("status")));
         return;
+    }
+    // the index rebind rides BEFORE the context frame now: the kickoff's
+    // cache path arms the deck synchronously (ready the moment it returns),
+    // and the restored transcript's dead-marker answers heal against that
+    // deck before the snapshot frame flies - the old order sent the frame
+    // first, so the heal always ran one bind too late (a restart showed the
+    // conversation chipless until a SECOND bind, which never came)
+    if (mode == 0) {
+        std::string curId;
+        {
+            std::lock_guard<std::mutex> lk(g_aiIdxMtx);
+            curId = g_aiIndex.docId;
+        }
+        // Rebind the live document index whenever the active PDF changes so a
+        // newly opened PDF never inherits the previous book's vectors or
+        // semComplete flag.
+        if (curId != key) resetDocIdx();
+        if (!g_aiIndexReady && !g_aiIndexing)
+            AiIndexKickoff(DVF().path);
+        else
+            AiPanelSend(WxW(AiStatusJson("status")));
     }
     AiCtxState* st = nullptr;
     {
@@ -994,21 +1069,12 @@ static void AiBindContext() {
             st->title = title;
             if (mode == 0) st->pathOrRef = ref;
         }
+        // the heal: the store's answers saved chipless (the marker families
+        // the old resolvers dropped) re-resolve against the deck that is
+        // armed by now - when the cache missed and a rebuild is RUNNING
+        // instead, the build-finish path re-runs the heal and re-renders
+        if (mode == 0 && !st->inflight) AiHealDocMsgs(st->msgs);
         AiSendCtxFrame(*st);
-    }
-    // Rebind the live document index whenever the active PDF changes so a newly
-    // opened PDF never inherits the previous book's vectors or semComplete flag.
-    if (mode == 0) {
-        std::string curId;
-        {
-            std::lock_guard<std::mutex> lk(g_aiIdxMtx);
-            curId = g_aiIndex.docId;
-        }
-        if (curId != key) resetDocIdx();
-        if (!g_aiIndexReady && !g_aiIndexing)
-            AiIndexKickoff(DVF().path);
-        else
-            AiPanelSend(WxW(AiStatusJson("status")));
     }
 }
 static void AiIndexKickoff(const std::wstring& path);   // defined with the pump
