@@ -13,6 +13,8 @@
 // reader's key field is empty; the reader's own key always overrides.
 #pragma once
 
+#include <ctime>   // time(nullptr): the 5-day sweep's open stamps
+
 // ---- small JSON helpers the module speaks everywhere ----
 static bool WxFileExists(const std::wstring& p) {
     DWORD a = GetFileAttributesW(p.c_str());
@@ -351,6 +353,77 @@ static void AiSetSetting(const std::string& key, const std::string& val) {
     std::string out;
     WxJsonEmit(j, out);
     WxWriteFile(AiRootDir() + L"\\settings.json", (const unsigned char*)out.data(), out.size());
+}
+
+// ---- the 5-day sweep: a document's summary seats die 5 days after its last open ----
+// Each PDF's summary window state is per-document (summary.*.<docId>, keyed by the
+// session key), so one PDF's saved digest, scroll and range never leak into another's
+// card. Seats are small rows in settings.json, but they accrue forever without this:
+// the sweep runs on every document open, and kills every summary.* row of a doc whose
+// last-open stamp is missing or older than 5 days. The just-opened document's own rows
+// are re-stamped first (below, in Open's caller), so they are never swept out from
+// under the reader; a document opened again within 5 days keeps everything.
+static void AiSettingsSweepStaleDocs(double now) {
+    const double kSweepSeconds = 5.0 * 24 * 3600;    // 5 days without an open
+    std::string s;
+    if (!WxReadFile(AiRootDir() + L"\\settings.json", s)) return;
+    crxk::J j;
+    if (!crxk::JParse(s, j) || j.t != 'o') return;
+    // pass 1: collect this doc's live stamp - and every other doc's. A missing
+    // stamp counts as stale: rows written before the sweep shipped (or a stamp
+    // that never landed) must not squat in settings.json forever.
+    std::map<std::string, double> stamps;
+    for (auto& kv : j.o) {
+        const std::string& k = kv.first;
+        const std::string pre = "summary.openat.";
+        if (k.compare(0, pre.size(), pre) == 0 && kv.second.t == 's') {
+            std::string docId = k.substr(pre.size());
+            char* end = nullptr;
+            double v = strtod(kv.second.s.c_str(), &end);
+            if (end && *end == 0) stamps[docId] = v;
+        }
+    }
+    // pass 2: delete the stale docs' rows. The row shape is
+    // summary.<what>.<docId> or summary.<what>.<docId>.<suffix> (what = digest,
+    // start, book, pin, openat; e.g. summary.digest.doc_ab12.scroll), so the
+    // doc's id is the FIRST segment that starts with "doc_" - found by scanning
+    // for ".doc_" after the summary. prefix. A doc that never had a stamp still
+    // has its rows caught here, and the digest's own seats (book, pin, openat
+    // itself) ride the same docId.
+    bool dirty = false;
+    for (size_t i = 0; i < j.o.size(); ) {
+        const std::string& k = j.o[i].first;
+        const std::string pre = "summary.";
+        if (k.compare(0, pre.size(), pre) == 0) {
+            size_t at = k.find(".doc_", pre.size());      // first document segment
+            if (at != std::string::npos) {
+                size_t end = k.find('.', at + 1);          // up to its suffix (.scroll) or the end
+                std::string docId = (end == std::string::npos) ? k.substr(at + 1)
+                                                               : k.substr(at + 1, end - at - 1);
+                double stamp = 0;
+                auto it = stamps.find(docId);
+                if (it != stamps.end()) stamp = it->second;
+                if (now - stamp > kSweepSeconds) {
+                    j.o.erase(j.o.begin() + i);
+                    dirty = true;
+                    continue;   // the row died; the index stays on the next row
+                }
+            }
+        }
+        ++i;
+    }
+    if (!dirty) return;   // nothing expired: the settings file is not rewritten
+    std::string out;
+    WxJsonEmit(j, out);
+    WxWriteFile(AiRootDir() + L"\\settings.json", (const unsigned char*)out.data(), out.size());
+}
+
+// the open stamp: called by the open path AFTER the document loads, so this
+// document's own rows carry a fresh 5-day lease from the moment it is read
+static void AiSettingsStampDoc(const std::string& docId) {
+    char b[32];
+    snprintf(b, sizeof b, "%.0f", (double)time(nullptr));
+    AiSetSetting("summary.openat." + docId, b);
 }
 
 // ---- the prompt deck (Features/AI/prompts.default.json, embedded verbatim) ----

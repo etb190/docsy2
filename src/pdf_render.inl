@@ -28,6 +28,13 @@
 static HBRUSH g_grainBrush[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
 static HBITMAP g_grainBmp[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
 
+// prototypes for the open path's summary-lease hook (Open, below): the
+// definitions live in ai_core.inl / ai_index.inl, later in main.cpp's include
+// chain. Same translation unit, so plain file-scope declarations suffice.
+static void AiSettingsSweepStaleDocs(double now);
+static void AiSettingsStampDoc(const std::string& docId);
+static std::string AiDocSessionKey(const std::wstring& path);
+
 static HBRUSH GrainBrush(int which) {
     if (which > 4) which = 4;
     if (g_grainBrush[which]) return g_grainBrush[which];
@@ -1569,6 +1576,16 @@ static bool Open(DocState& D, const std::wstring& p) {   // opens into ONE pane:
         ClearCache(D);
         TtPdfSessionDrop(D);              // the old file's text session dies with its document
         D.doc = d; D.n = (int)n; D.pw = w; D.ph = h; D.name = nm; D.path = full;
+        // the summary seats' 5-day lease: this open re-stamps the document (its
+        // own digest/scroll/start rows keep their 5 days from NOW), then the
+        // sweep kills every OTHER document's summary rows that have not been
+        // opened for 5 days. Both live later in the include chain (ai_core.inl,
+        // ai_index.inl), so the prototypes at this file's top bridge the gap.
+        {
+            std::string docId = AiDocSessionKey(full);
+            AiSettingsStampDoc(docId);
+            AiSettingsSweepStaleDocs((double)time(nullptr));
+        }
         D.id = ++g.nextDocId;               // the render queue's stable handle for this document
         D.sx = D.sy = 0; D.cur = -1;        // -1 so LayoutMain's UpdateTitle sees the change
         D.readStart = 0;                    // and syncs the sidebar highlight
