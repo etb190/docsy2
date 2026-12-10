@@ -250,7 +250,7 @@ static std::string AiSidechatSystem(const std::vector<AiRetrieved>& ev) {
          // (AiParseStructured keeps unwrapping it, backward compatible).
          "3. Write the answer as plain prose (markdown allowed). Do NOT wrap it in JSON.\n"
          "4. Every claim needs its citation marker: right after that claim, append the supporting source's marker in the exact form [SOURCE_n] using the SOURCE_n IDs above. An answer without [SOURCE_n] markers is an incomplete answer.\n"
-         "5. Use the EXACT SOURCE_n IDs from the evidence (e.g., 'SOURCE_1', 'SOURCE_2'); never invent IDs or page numbers.\n"
+         "5. Use the EXACT SOURCE_n IDs from the evidence (e.g., 'SOURCE_1', 'SOURCE_2'); never invent IDs or page numbers. Never swap the marker's shape - no circled numbers (①), no bare parentheses like (1), no footnotes: the marker is always the bracketed [SOURCE_n] form.\n"
          "6. Distinguish the document's claims from your explanation.\n"
          "7. CRITICAL CITATION MANDATE - IMMEDIATE INLINE PLACEMENT: every factual claim, date, name, statistic, or finding carries its [SOURCE_n] marker IMMEDIATELY after that clause or sentence; NEVER cluster citations at the end of a sentence, paragraph, or answer.\n"
          "   If citing multiple sources for one statement, write separate markers like [SOURCE_1] [SOURCE_2]; NEVER write combined brackets like [SOURCE_1, SOURCE_2] or [ , ].\n"
@@ -374,12 +374,31 @@ static std::vector<AiSource> AiResolveDocSources(const std::vector<AiModelSource
     // gets the same door: every SOURCE_n (or bare [n]) marker the answer
     // text carries resolves against the retrieved evidence, quote filled
     // from the chunk head, verified by construction (the text IS the chunk's).
-    std::regex rx("SOURCE[\\s_\\-]*(\\d{1,3})|\\[(\\d{1,3})\\](?!\\s*\\()",
+    // The page's chip renderer (CIT_RX) accepts FOUR marker families and the
+    // backfill must speak every one of them - a family the renderer chips but
+    // the resolver misses resolves to zero sources and renders the whole
+    // answer's chips dead (the circled-marker report: the model cited ①⑩⑭,
+    // the chips drew, the sources list came back empty, nothing clicked).
+    // ①-⑳ = U+2460..U+2473 = exactly E2 91 A0..B3 in UTF-8; the escapes are
+    // split into their own literals so no hex escape swallows a neighbour.
+    std::regex rx(std::string("SOURCE[\\s_\\-]*(\\d{1,3})|\\[(\\d{1,3})\\](?!\\s*\\()|") +
+                  "\xE2\x91" "[\xA0-\xB3]",
                   std::regex_constants::icase);
     auto begin = std::sregex_iterator(answer.begin(), answer.end(), rx);
     for (auto it = begin; it != std::sregex_iterator(); ++it) {
-        std::string digits = (*it)[1].matched ? (*it)[1].str() : (*it)[2].str();
-        int n = atoi(digits.c_str()) + offset;
+        std::string m0 = it->str();
+        std::string digits;
+        int n;
+        if (m0.size() == 3 && (unsigned char)m0[0] == 0xE2) {
+            // circled ①-⑳: one-based by construction, the same mapping the
+            // chip renderer applies (charCode - 0x2460 + 1 -> SOURCE_n), so
+            // the blob's id and the chip's data-src key land on one name
+            n = (unsigned char)m0[2] - 0xA0 + 1;
+            digits = std::to_string(n);
+        } else {
+            digits = (*it)[1].matched ? (*it)[1].str() : (*it)[2].str();
+            n = atoi(digits.c_str()) + offset;
+        }
         if (n < 1 || n > (int)ev.size()) continue;
         if (seen.count(n)) continue;
         seen.insert(n);
@@ -454,13 +473,24 @@ static std::vector<AiSource> AiResolveWebSources(const std::vector<AiModelSource
     // backfill missed them, so a model that cited as [3] in text (the exact
     // shape the websidechat prompt's example teaches) rendered a dead chip
     // the click gate swallowed: the number was THERE and inert. Both marker
-    // families resolve now, same as the doc side.
-    std::regex rx("SOURCE[\\s_\\-]*(\\d{1,3})|\\[(\\d{1,3})\\](?!\\s*\\()",
+    // families resolve now, same as the doc side. Circled ①-⑳ ride too - the
+    // chip renderer chips them, so the resolver must speak them (same
+    // byte-exact family the doc backfill carries).
+    std::regex rx(std::string("SOURCE[\\s_\\-]*(\\d{1,3})|\\[(\\d{1,3})\\](?!\\s*\\()|") +
+                  "\xE2\x91" "[\xA0-\xB3]",
                   std::regex_constants::icase);
     auto begin = std::sregex_iterator(answer.begin(), answer.end(), rx);
     for (auto it = begin; it != std::sregex_iterator(); ++it) {
-        std::string digits = (*it)[1].matched ? (*it)[1].str() : (*it)[2].str();
-        int n = atoi(digits.c_str()) + offset;
+        std::string m0 = it->str();
+        std::string digits;
+        int n;
+        if (m0.size() == 3 && (unsigned char)m0[0] == 0xE2) {
+            n = (unsigned char)m0[2] - 0xA0 + 1;      // ①-⑳, one-based
+            digits = std::to_string(n);
+        } else {
+            digits = (*it)[1].matched ? (*it)[1].str() : (*it)[2].str();
+            n = atoi(digits.c_str()) + offset;
+        }
         keep(n, "SOURCE_" + digits, "", "");
     }
     return out;

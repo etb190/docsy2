@@ -146,7 +146,7 @@
 function post(o){ try{ window.chrome.webview.postMessage(o); }catch(e){} }
 var $=function(id){ return document.getElementById(id); };
 
-var S={ mode:"", streaming:false, msgs:[], displayN:{}, semReady:false, semActive:false,
+var S={ mode:"doc", streaming:false, msgs:[], displayN:{}, semReady:false, semActive:false,
         archive:false };
 
 /* ---------------- the sheet: the app's own grain ---------------- */
@@ -411,6 +411,11 @@ $("mNorm").onclick=function(){ if(S.deepMode){ S.deepMode=false; paintModeRow();
   post({type:"deepmode", on:false}); } };
 $("mDeep").onclick=function(){ if(!S.deepMode){ S.deepMode=true; paintModeRow();
   post({type:"deepmode", on:true}); } };
+/* painted at load, not only on init: the row's visibility must never hang on
+   a host frame arriving (or on a settings surprise mid-init) - the doc chat
+   owns the doc mode by default, so the row stands first and init/ctx just
+   correct it */
+paintModeRow();
 
 /* ---------------- C++ -> panel ---------------- */
 /* Host->page frames ride the chrome.webview event target: WebView2 delivers
@@ -428,10 +433,11 @@ __wv.addEventListener("message", function(e){
   switch(m.cmd){
   case "init":
     S.mode=m.mode||"doc"; $("ctxTitle").textContent=m.title||"";
-    paintStatus(m); S.streaming=false; paintBusy();
-    if(m.settings) fillSettings(m.settings);
     if(m.deep!==undefined) S.deepMode=!!m.deep;
-    paintModeRow(); setEmpty(); break;
+    paintStatus(m); S.streaming=false; paintBusy();
+    paintModeRow();                 // painted BEFORE settings fill: a surprise
+    if(m.settings) fillSettings(m.settings);   // in fillSettings can never
+    setEmpty(); break;              // leave the picker hidden
   case "ctx":
     S.mode=m.mode||""; $("ctxTitle").textContent=m.title||"";
     clearMsgs(); S.msgs=[]; S.archive=false; $("archive").style.display="none";

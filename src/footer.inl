@@ -13,6 +13,17 @@
 
 #define APP_VER L"1.0"
 
+// the status bar's copyright cell carries the CI build number: one glance at
+// the bar names the exact binary - the Downloads folder collects several
+// builds and a report from the wrong one wastes the whole round trip. CI
+// stamps WX_BUILD_NUM from the run number (build.yml's cl line); a local
+// build without the define stays clean ("© 2026 Docsy").
+static std::wstring StVerCopyright() {
+    if (!WX_BUILD_NUM) return L"\u00A9 2026 Docsy";
+    return std::wstring(L"\u00A9 2026 Docsy \u00B7 build ") + WX_BUILD_TAG;
+}
+
+
 static int SBH() { return (int)(24 * g.dpi); }        // FooterBorder MinHeight=24
 
 static HFONT g_stfont = nullptr, g_stfontL = nullptr, g_stfontF = nullptr,
@@ -258,7 +269,7 @@ static void StatusRects(int w) {
     int btnH = (int)(20 * dpi), by = (SBH() - btnH) / 2;
     for (auto& r : g_stR) r = { 0, 0, 0, 0 };
     int x = w;
-    int wC = TextW(StFontL(), L"\u00A9 2026 Docsy"), wV = TextW(StFontL(), L"v" APP_VER);
+    int wC = TextW(StFontL(), StVerCopyright().c_str()), wV = TextW(StFontL(), L"v" APP_VER);
     int vw = (int)(20 * dpi) + wC + (int)(12 * dpi) + wV + (int)(8 * dpi) + 1 + (int)(5 * dpi);
     g_stR[ST_VER] = { x - vw, 0, x, SBH() };
     x -= vw;
@@ -444,9 +455,10 @@ static void DrawVersion(HDC dc) {
     COLORREF vcol = g.stHot == ST_VER ? RGB(0x90, 0x90, 0x90) : RGB(0x6b, 0x6b, 0x6b);
     RECT t1 = vr; t1.left = d.right + (int)(8 * dpi); t1.right = t1.left + TextW(StFontL(), L"v" APP_VER);
     StText(dc, t1, L"v" APP_VER, DT_LEFT, StFontL(), 16 * g.dpi, StCapK, vcol);
+    std::wstring cr = StVerCopyright();
     RECT t2 = vr; t2.right -= (int)(20 * dpi);
-    t2.left = t2.right - TextW(StFontL(), L"\u00A9 2026 Docsy");
-    StText(dc, t2, L"\u00A9 2026 Docsy", DT_LEFT, StFontL(), 16 * g.dpi, StCapK, vcol);
+    t2.left = t2.right - TextW(StFontL(), cr.c_str());
+    StText(dc, t2, cr.c_str(), DT_LEFT, StFontL(), 16 * g.dpi, StCapK, vcol);
 }
 
 static HDC g_stbdc = nullptr; static HBITMAP g_stbm = nullptr, g_stbold = nullptr;
