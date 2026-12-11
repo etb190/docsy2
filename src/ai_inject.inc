@@ -49,8 +49,78 @@ static int AiMarkerNumber(const std::string& m0, const std::smatch& m) {
     if (m[3].matched) return atoi(m[3].str().c_str());
     return -1;
 }
+// match-side text normalization: PDF extraction breaks words at line ends
+// ("cov-\nenant" -> "cov- enant" once the newline collapses) and some fonts
+// leave soft hyphens behind. The model reads through those silently, so the
+// matcher must too - the join runs before any token or trigram is cut, on
+// BOTH sides (answer and evidence), and only fires on a true syllable break
+// (a letter directly before the hyphen and another letter two back), never
+// on spaced dashes ("treaties - the" stays two words).
+static std::string AiMatchNorm(const std::string& s) {
+    std::string t;
+    t.reserve(s.size());
+    for (size_t i = 0; i < s.size(); i++) {
+        if ((unsigned char)s[i] == 0xC2 && i + 1 < s.size() &&
+            (unsigned char)s[i + 1] == 0xAD) { i++; continue; }   // soft hyphen
+        t += s[i];
+    }
+    std::string u;
+    u.reserve(t.size());
+    for (size_t i = 0; i < t.size(); i++) {
+        char c = t[i];
+        if (c == '-' && i >= 2 && i + 1 < t.size() &&
+            isalnum((unsigned char)t[i - 2]) &&
+            (isalpha((unsigned char)t[i - 1]) || (unsigned char)t[i - 1] >= 0x80)) {
+            size_t q = i + 1;
+            while (q < t.size() && isspace((unsigned char)t[q])) q++;
+            if (q < t.size() &&
+                (isalpha((unsigned char)t[q]) || (unsigned char)t[q] >= 0x80)) {
+                i = q - 1;                     // swallow hyphen + the break's
+                continue;                      // whitespace; glue the halves
+            }
+        }
+        u += c;
+    }
+    return u;
+}
+// light English suffix folding, the same rules both sides: inflection is
+// the cheapest way a paraphrase hides its own source ("treaties" vs
+// "treaty", "indicates" vs "indicate", "declined" vs "decline"). Very
+// conservative on purpose - a wrong fold can only merge unrelated words,
+// while a missing fold hides a real one.
+static void AiStem(std::string& w) {
+    size_t n = w.size();
+    if (n >= 5 && w.compare(n - 3, 3, "ies") == 0) { w.replace(n - 3, 3, "y"); return; }
+    if (n >= 6 && w.compare(n - 3, 3, "ing") == 0) w.resize(n - 3);
+    else if (n >= 5 && w.compare(n - 2, 2, "ed") == 0) w.resize(n - 2);
+    else if (n >= 4 && w.compare(n - 1, 1, "s") == 0 &&
+             w.compare(n - 2, 2, "ss") != 0) w.resize(n - 1);
+    if (w.size() >= 4 && w.back() == 'e') w.pop_back();
+}
+// character trigrams over the normalized text: robust to paraphrase,
+// inflection and word-order swaps the exact tokens miss, and language
+// agnostic. Containment is measured against the sentence's own trigrams,
+// so a long chunk cannot drown a short sentence.
+static void AiTriGrams(const std::string& s, std::set<std::string>& out) {
+    std::string t = AiMatchNorm(s);
+    for (size_t i = 0; i < t.size(); i++) {
+        if (isalnum((unsigned char)t[i]) || (unsigned char)t[i] >= 0x80)
+            t[i] = (char)tolower((unsigned char)t[i]);
+        else t[i] = ' ';
+    }
+    std::string n2;
+    for (char c : t) {
+        if (c == ' ' && !n2.empty() && n2.back() == ' ') continue;
+        if (c == ' ' && n2.empty()) continue;
+        n2 += c;
+    }
+    if (n2.size() < 3) return;
+    for (size_t i = 0; i + 3 <= n2.size(); i++)
+        out.insert(n2.substr(i, 3));
+}
 // content tokens: lowercased alnum runs (UTF-8 bytes ride along), the
-// function words dropped - overlap is measured on what carries meaning
+// function words dropped, suffixes folded - overlap is measured on what
+// carries meaning
 static void AiContentTokens(const std::string& s, std::set<std::string>& out) {
     static const char* STOP[] = {
         "a","an","the","and","or","but","if","then","of","to","in","on","at","by","for","with","from",
@@ -62,6 +132,7 @@ static void AiContentTokens(const std::string& s, std::set<std::string>& out) {
         "between","during","through","when","where","which","who","whom","whose","why","how","what",
         "there","here","while","because","however","thus","hence","therefore","upon","among","across",
         "per","via","etc","only","own","same","just","even","still" };
+    std::string ns = AiMatchNorm(s);
     std::string w;
     auto flush = [&]() {
         if (w.size() >= 2) {
@@ -71,11 +142,14 @@ static void AiContentTokens(const std::string& s, std::set<std::string>& out) {
             bool stop = false;
             for (const char* st : STOP)
                 if (lw == st) { stop = true; break; }
-            if (!stop) out.insert(std::move(lw));
+            if (!stop) {
+                AiStem(lw);
+                out.insert(std::move(lw));
+            }
         }
         w.clear();
     };
-    for (char c : s) {
+    for (char c : ns) {
         if (isalnum((unsigned char)c) || (unsigned char)c >= 0x80) w += c;
         else flush();
     }
@@ -180,42 +254,78 @@ static std::string AiInjectCitations(const std::string& body,
             if (namedFirst && !namedCount && namedSecond) shift = 1;
         }
     }
-    // unit token sets once
-    std::vector<std::set<std::string>> unitTok(units.size());
-    for (size_t u = 0; u < units.size(); u++) AiContentTokens(units[u], unitTok[u]);
-    // score every sentence, insert the chips, rebuild losslessly
+    // unit token and trigram sets once (through the same normalization the
+    // sentence side uses, so a PDF's broken words meet their whole selves)
+    std::vector<std::set<std::string>> unitTok(units.size()), unitTri(units.size());
+    for (size_t u = 0; u < units.size(); u++) {
+        AiContentTokens(units[u], unitTok[u]);
+        AiTriGrams(units[u], unitTri[u]);
+    }
+    // recall-first floors. The reader's hard requirement is that citations
+    // EXIST: the answer was written against this very evidence, so every
+    // sentence sharing a content word with a unit takes the best unit's
+    // chip - the floor only keeps out sentences with no textual relation at
+    // all (pure model knowledge, pleasantries). The net catches the answer
+    // whose every sentence scores below the floor but whose best sentence
+    // still ties to a unit weakly: one chip beats none for the reader.
+    static const double AI_CHIP_FLOOR = 0.10;
+    static const double AI_NET_FLOOR = 0.04;
+    // phase A: best unit per sentence
+    std::vector<int> bestUnit(sents.size(), -1);
+    std::vector<double> bestSc(sents.size(), 0);
+    for (size_t k = 0; k < sents.size(); k++) {
+        std::set<std::string> sentTok, sentTri;
+        AiContentTokens(stripped[k], sentTok);
+        AiTriGrams(stripped[k], sentTri);
+        if (sentTok.size() < 3) continue;
+        int hinted = sents[k].hint > 0 ? sents[k].hint - 1 + shift : -1;
+        for (size_t u = 0; u < unitTok.size(); u++) {
+            size_t sh = 0;
+            for (auto& tk : sentTok)
+                if (unitTok[u].count(tk)) sh++;
+            if (sh == 0) continue;             // no content word shared: the
+                                               // trigram layer cannot rescue
+                                               // it from pure function words
+            double tok = (double)sh / (double)sentTok.size();
+            size_t tg = 0;
+            for (auto& g : sentTri)
+                if (unitTri[u].count(g)) tg++;
+            double tsc = sentTri.empty() ? 0 : (double)tg / (double)sentTri.size();
+            double sc = tok > tsc ? tok : tsc;
+            if (hinted == (int)u) sc += 0.15;
+            if (sc > bestSc[k]) { bestSc[k] = sc; bestUnit[k] = (int)u; }
+        }
+    }
+    // phase B: the net - one chip when every sentence fell below the floor
+    int netK = -1;
+    bool anyChip = false;
+    for (size_t k = 0; k < sents.size() && !anyChip; k++)
+        if (bestUnit[k] >= 0 && bestSc[k] >= AI_CHIP_FLOOR) anyChip = true;
+    if (!anyChip) {
+        double nbSc = 0;
+        for (size_t k = 0; k < sents.size(); k++)
+            if (bestSc[k] > nbSc) { nbSc = bestSc[k]; netK = (int)k; }
+        if (netK >= 0 && nbSc < AI_NET_FLOOR) netK = -1;
+    }
+    // phase C: rebuild losslessly, chips at the terminators
     std::string out2;
     size_t prevEnd = 0;
     for (size_t k = 0; k < sents.size(); k++) {
         out2 += body.substr(prevEnd, sents[k].start - prevEnd);
         prevEnd = sents[k].start + sents[k].text.size();
         const std::string& st = stripped[k];
-        std::set<std::string> sentTok;
-        AiContentTokens(st, sentTok);
-        int best = -1;
-        double bestScore = 0;
-        if (sentTok.size() >= 3) {
-            for (size_t u = 0; u < unitTok.size(); u++) {
-                size_t sh = 0;
-                for (auto& tk : sentTok)
-                    if (unitTok[u].count(tk)) sh++;
-                if (sh < 2) continue;
-                double sc = (double)sh / (double)sentTok.size();
-                int hinted = sents[k].hint > 0 ? sents[k].hint - 1 + shift : -1;
-                if (hinted == (int)u) sc += 0.15;
-                if (sc > bestScore) { bestScore = sc; best = (int)u; }
-            }
-        }
-        if (best >= 0 && bestScore >= 0.30) {
+        bool chip = bestUnit[k] >= 0 &&
+                    (bestSc[k] >= AI_CHIP_FLOOR || (int)k == netK);
+        if (chip) {
             std::string chunk = st;
             size_t t = chunk.find_last_of(".!?");
             size_t pos = (t == std::string::npos) ? chunk.size() : t + 1;
             while (pos < chunk.size() &&
                    (chunk[pos] == '*' || chunk[pos] == '_' || chunk[pos] == '"' ||
                     chunk[pos] == '\'' || chunk[pos] == ')' || chunk[pos] == ']')) pos++;
-            chunk.insert(pos, " [SOURCE_" + std::to_string(best + 1) + "]");
+            chunk.insert(pos, " [SOURCE_" + std::to_string(bestUnit[k] + 1) + "]");
             out2 += chunk;
-            inserted.push_back(best + 1);
+            inserted.push_back(bestUnit[k] + 1);
         } else {
             out2 += st;
         }

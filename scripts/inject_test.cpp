@@ -127,13 +127,41 @@ int main() {
               contains(out, "matters too. [SOURCE_1]"));
     }
 
-    // T6: noise floor - a vague sentence sharing a single word gets no chip
+    // T6: recall-first - a vague sentence sharing ONE content word now
+    // takes its best-match chip (the reader's hard requirement: citations
+    // exist); the floor only rejects sentences with no content word at all
     {
         std::vector<int> ins;
         std::string out = AiInjectCitations(
             "The document also mentions intelligence many times here.",
             U, ins);
-        CHECK("T6 one shared word stays chipless", ins.empty());
+        CHECK("T6 one shared word takes its best-match chip",
+              ins.size() == 1 && ins[0] == 1 &&
+              contains(out, "here. [SOURCE_1]"));
+    }
+
+    // T6b: the net - every sentence below the floor but tied to a unit by
+    // one content word among many: one chip beats none for the reader
+    {
+        const std::vector<std::string> U1 = {
+            "The sun sets late in June near the coast." };
+        std::vector<int> ins;
+        std::string out = AiInjectCitations(
+            "Rhubarb custard trifle pudding apple strudel muffin doughnut "
+            "brownie cheesecake sun.",
+            U1, ins);
+        CHECK("T6b the net lands the lone weak tie",
+              ins.size() == 1 && ins[0] == 1);
+    }
+
+    // T6c: pure model knowledge with zero content words shared - neither
+    // the floor nor the net fabricates a citation for it
+    {
+        std::vector<int> ins;
+        std::string out = AiInjectCitations(
+            "The weather today is quite pleasant outside.",
+            U, ins);
+        CHECK("T6c no shared content word, no chip", ins.empty());
     }
 
     // T7: markdown bullets survive; each bullet's sentence chips its own
@@ -175,6 +203,43 @@ int main() {
         ok = ok && rest.find("[SOURCE_") == std::string::npos &&
              rest.find("\xE2\x91") == std::string::npos;
         CHECK("T8 sources array IS the chip list", ok);
+    }
+
+    // T10: the field report that forced the recall-first rewrite (build 95
+    // answered with ZERO chips). The evidence chunk carries the PDF's own
+    // scars - words the line break split with hyphens - and the answer is a
+    // soft paraphrase with inflected forms; the model reads through both
+    // silently, so the matcher must too. Every sentence of the real answer
+    // must take its chip.
+    {
+        const std::vector<std::string> UB = {
+            "The form of the Covenant Code resembles that of the ancient "
+            "Near East-\nern treaty collections. Scholars in the 1950s "
+            "noted the similarity of the form of these trea-\nties to the "
+            "form of the various presentations of God's covenant with "
+            "Israel. A Near East-\nern potentate presenting his covenant "
+            "stipulations in a form altogether reminiscent of the treaties "
+            "between human suzerains and vassal states.",
+        };
+        std::vector<int> ins;
+        std::string out = AiInjectCitations(
+            "The document indicates that the Covenant Code's form resembles "
+            "ancient Near Eastern treaties. It states that in the 1950s, "
+            "scholars noted the similarity of the form of these treaties to "
+            "the form of various presentations of God's covenant with "
+            "Israel. Additionally, it describes a Near Eastern potentate "
+            "presenting his covenant stipulations in a form altogether "
+            "reminiscent of treaties between human suzerains and vassal "
+            "states.",
+            UB, ins);
+        CHECK("T10 every sentence of the field report chipped",
+              ins.size() == 3);
+        CHECK("T10 the chips name the one chunk",
+              ins[0] == 1 && ins[1] == 1 && ins[2] == 1);
+        CHECK("T10 chips sit at the terminators",
+              contains(out, "treaties. [SOURCE_1]") &&
+              contains(out, "with Israel. [SOURCE_1]") &&
+              contains(out, "vassal states. [SOURCE_1]"));
     }
 
     // T9: empty evidence or empty body - pass-through, no crash

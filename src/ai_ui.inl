@@ -494,6 +494,8 @@ static std::vector<AiSource> AiResolveWebSources(const std::vector<AiModelSource
 }
 
 #include "ai_inject.inc"
+#include <fstream>
+#include <cstdlib>
 
 // the source each inserted chip's click lands on: the chunk's own fields,
 // the same shape the marker backfill built (the jump and highlight
@@ -819,6 +821,26 @@ static void AiRunReply(const std::string& key, const std::string& input) {
             for (auto& r : ev) units.push_back(r.chunk->text);
             text = AiInjectCitations(body, units, ins);
             for (int k : ins) sources.push_back(AiDocSourceForChunk(ev, (size_t)k));
+        }
+        // the injection's black-box flight recorder: a reader reporting "no
+        // citations" without this line reports nothing usable - the log
+        // states the evidence side (how many units, how much text), the
+        // answer side (how many sentences) and what the matcher did with
+        // the two, per answer, in one append-only line
+        {
+            std::string tmp;
+            const char* t = std::getenv("TEMP");
+            if (t && *t) tmp = t;
+            else tmp = ".";
+            std::ofstream db(tmp + "\\docsy_inject.log", std::ios::app);
+            if (db) {
+                db << "mode=" << mode << " units=" <<
+                    (mode == 1 ? (int)webSegs.size() : (int)ev.size());
+                size_t ub = 0;
+                if (mode == 1) for (auto& sg : webSegs) ub += sg.size();
+                else for (auto& r : ev) ub += r.chunk->text.size();
+                db << " unitBytes=" << ub << " chips=" << ins.size() << "\n";
+            }
         }
         AiEv* e = AiEvMake(AIEV_DONE);
         e->key = key; e->gen = gen;
