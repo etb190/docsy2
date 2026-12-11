@@ -246,7 +246,17 @@ function inlineMd(t){
 }
 function citeTip(id){
   var s=S.sources[id];
-  if(!s) return id;
+  if(!s){
+    // a dead chip explains itself: the reader pressed a number that did
+    // nothing and had no way to tell "the answer carried no sources at all"
+    // from "this marker points past the sources it carried" - the hover
+    // states which, so the report carries the cause, not just the symptom
+    var ids=Object.keys(S.sources);
+    var why=ids.length
+      ? "sources available: "+ids.slice(0,8).join(", ")+(ids.length>8?" …":"")
+      : "no sources arrived with this answer";
+    return id+" - nothing behind this marker ("+why+")";
+  }
   var q=(s.quote||s.reason||"");
   if(q.length>180) q=q.slice(0,180)+"…";
   return (s.page?("Page "+s.page+" - "):"")+q;

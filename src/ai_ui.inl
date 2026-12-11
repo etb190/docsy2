@@ -241,6 +241,13 @@ static std::string AiSidechatSystem(const std::vector<AiRetrieved>& ev) {
         s += ev[i].chunk->text;
         s += "\n\n";
     }
+    // the count clamp: a model citing past the evidence invented SOURCE_13
+    // against eight retrieved chunks - the markers past the last source
+    // could never resolve, and the reader pressed dead numbers
+    if (!ev.empty())
+        s += "There are exactly " + std::to_string(ev.size()) + " sources: SOURCE_1 through SOURCE_" +
+             std::to_string(ev.size()) + ". NEVER cite a marker above SOURCE_" +
+             std::to_string(ev.size()) + " - no such source exists.\n\n";
     s += "INSTRUCTIONS:\n"
          "1. Answer based ONLY on the provided sources above.\n"
          "2. If sources don't contain the answer, say: 'The document does not contain information about this.'\n"
@@ -287,9 +294,23 @@ static std::string AiWebSystem(const std::string& pageText, const std::string& t
     }
     s += "Return ONLY a JSON object in this exact shape:\n";
     s += "{\"answer\": \"<your full answer with inline [SOURCE_n] markers>\", \"sources\": [{\"sourceId\": \"SOURCE_1\", \"quote\": \"<exact text copied from that segment>\", \"reason\": \"<why it supports the answer>\"}]}\n";
-    s += "The 'quote' must be a short exact excerpt (up to ~300 characters) copied verbatim from the cited segment - it is used to find the passage on the live page.\n";
-    s += "CRITICAL CITATION MANDATE - IMMEDIATE INLINE PLACEMENT: every factual claim, date, name, statistic, or finding carries its [SOURCE_n] marker IMMEDIATELY after that clause or sentence; NEVER cluster citations at the end of a sentence, paragraph, or answer.\n";
-    s += "If citing multiple sources for one statement, write separate markers like [SOURCE_1] [SOURCE_2]. NEVER write combined brackets like [SOURCE_1, SOURCE_2] or [ , ].";
+    if (segs.empty()) {
+        // the capture came up empty: the citation mandate below ran anyway
+        // and taught the model to answer from its own knowledge with
+        // INVENTED markers - the resolver had no segments to back any of
+        // them, every chip rendered dead, and the reader pressed numbers
+        // that could never open anything. The mandate exists only while
+        // sources exist to back it.
+        s += "The page's text could not be read, so NO sources are attached.\n";
+        s += "Answer in plain prose from your own knowledge and the conversation. Do NOT emit any [SOURCE_n] marker anywhere in the answer, and return an empty sources array: [].\n";
+    } else {
+        s += "There are exactly " + std::to_string(segs.size()) + " sources: SOURCE_1 through SOURCE_" +
+             std::to_string(segs.size()) + ". NEVER cite a marker above SOURCE_" +
+             std::to_string(segs.size()) + " - no such source exists.\n";
+        s += "The 'quote' must be a short exact excerpt (up to ~300 characters) copied verbatim from the cited segment - it is used to find the passage on the live page.\n";
+        s += "CRITICAL CITATION MANDATE - IMMEDIATE INLINE PLACEMENT: every factual claim, date, name, statistic, or finding carries its [SOURCE_n] marker IMMEDIATELY after that clause or sentence; NEVER cluster citations at the end of a sentence, paragraph, or answer.\n";
+        s += "If citing multiple sources for one statement, write separate markers like [SOURCE_1] [SOURCE_2]. NEVER write combined brackets like [SOURCE_1, SOURCE_2] or [ , ].";
+    }
     return s;
 }
 // AiEditorSystem is retired with the editor chat (2026-12): the reader and
