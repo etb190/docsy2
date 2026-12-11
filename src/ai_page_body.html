@@ -455,8 +455,27 @@ paintModeRow();
    chrome.webview - that is why the summary popup answers and the sidechat
    stood mute. The window fallback keeps the page testable outside WebView2. */
 var __wv = (window.chrome && window.chrome.webview) ? window.chrome.webview : window;
+function m_safe(d){ if(!d || typeof d!=="object"){ 
+  try{ __wv.postMessage({type:"page-gate", reason:"non-object", 
+    kind:(d===null?"null":typeof d)}); }catch(_){}
+  return false; } return true; }
+window.onerror=function(msg,src,line,col){
+  try{ __wv.postMessage({type:"page-gate", reason:"exception",
+    msg:String(msg).slice(0,160), at:(src||"")+":"+line+":"+(col||0)}); }catch(_){}
+  return false; };
 __wv.addEventListener("message", function(e){
-  var m=e.data; if(!m||!m.cmd) return;
+  // the trap: a PostWebMessageAsJson call with invalid JSON delivers the
+  // payload as a PLAIN STRING (typeof e.data === "string", no .cmd). The
+  // old gate swallowed it silently - the whole "dead citations" saga
+  // happened in this exact blind spot. Now the page TELLS the host.
+  if (typeof e.data === "string") {
+    try{ __wv.postMessage({type:"page-gate",
+      reason:"string-frame", len:e.data.length,
+      head:(e.data||"").slice(0,80)}); }catch(_){}
+    return;
+  }
+  var m=e.data;
+  if (!m_safe(m)) return;   // non-objects get logged the same way
   switch(m.cmd){
   case "init":
     S.mode=m.mode||"doc"; $("ctxTitle").textContent=m.title||"";
@@ -484,16 +503,18 @@ __wv.addEventListener("message", function(e){
       if(nearBottom()) scrollBottom(); }
     break;
   case "answer":
-    if(H){ var src=m.sources||[];
-      // the delivery receipt: tell the host exactly what arrived - chips,
-      // live count, ids - so a field report of "dead citations" carries the
-      // page's own observation, not just the host's intent. Rides the same
-      // post road as every user action; the host logs it beside author=.
-      try{ __wv.postMessage({type:"cite-echo",
-        textChips:(m.text||"").split(/\[S\d+\]/).length-1,
-        sources:src.length,
-        live:src.filter(function(x){return x&&x.id;}).length,
-        ids:src.slice(0,12).map(function(x){return x&&x.id;}).join(",")}); }catch(e){}
+    // the echo receipt fires BEFORE the H gate: a delivered answer frame
+    // must be reported even when the loading box was lost (a racing stop,
+    // an error frame) - the old code discarded the whole answer silently
+    // inside if(H), no echo, no row, the field's exact signature
+    var src=m.sources||[];
+    try{ __wv.postMessage({type:"cite-echo",
+      textChips:(m.text||"").split(/\[S\d+\]/).length-1,
+      sources:src.length,
+      live:src.filter(function(x){return x&&x.id;}).length,
+      hasH:!!H,
+      ids:src.slice(0,12).map(function(x){return x&&x.id;}).join(",")}); }catch(e){}
+    if(H){
       // the answer's chips read only the answer's own sources: the
       // conversation-wide merge kept the OLDEST owner of a colliding flat
       // id, so this answer's chip quoted the FIRST answer's chunk - the
@@ -505,6 +526,10 @@ __wv.addEventListener("message", function(e){
       if(H.bubble) H.bubble.remove();
       var el=addMsg("bot", m.text||"", src, m.durMs);
       H.wrap.remove(); H=el;
+    } else {
+      // no loading box: the answer still lands as its own row - a delivered
+      // frame must never vanish for want of a transient think box
+      addMsg("bot", m.text||"", src, m.durMs);
     }
     S.msgs.push({role:"assistant", content:m.text||"", sources:m.sources||[], durMs:m.durMs||0});
     if(m.model) $("durModel").textContent=m.model;

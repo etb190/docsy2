@@ -7,6 +7,9 @@
 #ifndef WX_BUILD_NUM
 #define WX_BUILD_NUM 0
 #endif
+// every docsy_inject.log line carries it: a field report without a build
+// mark cannot be trusted against the tree it claims to describe
+#define AI_BUILD_VER WXSTR(WX_BUILD_NUM)
 #define WXSTR_(x) #x
 #define WXSTR(x) WXSTR_(x)
 #define WXTAG_(a, b) a##b

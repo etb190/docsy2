@@ -946,7 +946,7 @@ static void AiRunReply(const std::string& key, const std::string& input) {
             else tmp = ".";
             std::ofstream db(tmp + "\\docsy_inject.log", std::ios::app);
             if (db) {
-                db << "mode=" << mode << " units=" <<
+                db << "b=" << AI_BUILD_VER << " mode=" << mode << " units=" <<
                     (mode == 1 ? (int)webSegs.size() : (int)ev.size());
                 size_t ub = 0;
                 if (mode == 1) for (auto& sg : webSegs) ub += sg.size();

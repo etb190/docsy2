@@ -382,6 +382,26 @@ static void AiPanelMessage(const wchar_t* json) {
         }
     } else if (t == "reopen") {
         // docsy has no external reopen path: the archive banner explains itself
+    } else if (t == "page-gate") {
+        // the page's blind-spot report: a frame PostWebMessageAsJson could
+        // not parse arrives as a plain string, a non-object, or a page
+        // exception. Without this line that entire failure class is
+        // invisible to every diagnostic - the dead-citations saga lived
+        // exactly here.
+        const crxk::J* rs = m.get("reason"), * ln = m.get("len"),
+                     * hd = m.get("head"), * mg = m.get("msg"), * at = m.get("at");
+        {
+            const char* tmp = std::getenv("TEMP");
+            std::string dir = (tmp && *tmp) ? tmp : ".";
+            std::ofstream db(dir + "\\docsy_inject.log", std::ios::app);
+            if (db)
+                db << "page-gate reason=" << (rs && rs->t == 's' ? rs->s : std::string("?"))
+                   << " len=" << (ln && ln->t == 'd' ? (long)ln->d : -1)
+                   << " head=" << (hd && hd->t == 's' ? hd->s : std::string("-"))
+                   << " msg=" << (mg && mg->t == 's' ? mg->s : std::string("-"))
+                   << " at=" << (at && at->t == 's' ? at->s : std::string("-"))
+                   << "\n";
+        }
     } else if (t == "cite-echo") {
         // the page's delivery receipt, logged the moment it answers: how
         // many chip markers the text carried, how many sources the frame
@@ -390,7 +410,7 @@ static void AiPanelMessage(const wchar_t* json) {
         // built them" (sources=0 there) from "the host built them but the
         // frame lost them" (author says chips>0, echo says sources=0).
         const crxk::J* tc = m.get("textChips"), * sc = m.get("sources"),
-                     * lv = m.get("live"), * ids = m.get("ids");
+                     * lv = m.get("live"), * ids = m.get("ids"), * hh = m.get("hasH");
         {
             const char* tmp = std::getenv("TEMP");
             std::string dir = (tmp && *tmp) ? tmp : ".";
@@ -399,6 +419,7 @@ static void AiPanelMessage(const wchar_t* json) {
                 db << "echo textChips=" << (tc && tc->t == 'd' ? (long)tc->d : -1)
                    << " sources=" << (sc && sc->t == 'd' ? (long)sc->d : -1)
                    << " live=" << (lv && lv->t == 'd' ? (long)lv->d : -1)
+                   << " hasH=" << (hh && hh->t == 'b' ? (hh->b ? 1 : 0) : -1)
                    << " ids=" << (ids && ids->t == 's' ? ids->s : std::string("?"))
                    << "\n";
         }
@@ -577,6 +598,20 @@ static void AiHandleEvent(AiEv* e) {
                 // the notes tab's save-all rides the last assistant's cards? no:
                 // g_aiNotesCards stays the notes feature's own state
             }
+        }
+        // the seam's own receipt: did the answer's key still match the
+        // panel's current context, and did the frame actually leave the
+        // host? Sent beside the blob so a field log can order the two ends.
+        {
+            const char* tmp = std::getenv("TEMP");
+            std::string dir = (tmp && *tmp) ? tmp : ".";
+            std::ofstream db(dir + "\\docsy_inject.log", std::ios::app);
+            if (db)
+                db << "done keyMatch=" << (e->key == g_aiCurKey ? 1 : 0)
+                   << " answerSent=" << ((e->key == g_aiCurKey) ? 1 : 0)
+                   << " chips=" << (int)e->b.size()
+                   << " dur=" << (long)e->d
+                   << "\n";
         }
         if (e->key == g_aiCurKey) {
             std::string j = "{\"cmd\":\"answer\",\"text\":" + WxJsonStr(e->a) +
