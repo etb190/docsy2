@@ -1,5 +1,6 @@
 // ---------------- docsy AI: the panel's message switch + the event pump ----------------
 #pragma once
+#include <fstream>
 
 // ---- the connection test (AiSettingsViewModel.TestConnectionAsync) ----
 static void AiRunTest(std::string settingsJson) {
@@ -972,5 +973,5 @@ static void AiHandleEvent(AiEv* e) {
 static void AiModeChanged() {
     if (!g_aiOn) return;
     AiBindContext();
-}#include <fstream>
+}
 
