@@ -34,7 +34,16 @@ static std::string AiWebSessionKey(const std::wstring& tabId) {
 // ---- AiSource (the citation the model's answer carries) ----
 enum AiQuoteLoc { AQL_EXACT, AQL_APPROX, AQL_UNLOCATED };
 struct AiSource {
-    std::string id;              // SOURCE_n, the model's spelling kept
+    std::string id;              // the chip's key. Historic spelling SOURCE_n
+                                 // (the model's spelling kept) collides across
+                                 // answers - two answers in one conversation
+                                 // both mint a SOURCE_1 and the page's flat map
+                                 // keeps the oldest owner, so the second
+                                 // answer's chip quotes the first answer's
+                                 // chunk and its tooltip lies. New answers mint
+                                 // through AiNextSourceId(): a process-wide
+                                 // monotone S<n> that can never collide with a
+                                 // restored SOURCE_n or another answer.
     int page = 0;                // 1-based
     int pageIndex = -1;          // 0-based
     std::string quote, reason;
@@ -49,6 +58,19 @@ struct AiSource {
     // reloaded conversations' chips light their full passages too.
     std::vector<std::pair<int, std::string>> passages;
 };
+
+// ---- the answer-scoped id mint ----
+// One monotone sequence for the whole process: every new source - live or
+// healed - takes the next value, so no two sources ever share an id, across
+// answers in one conversation, across conversations, or against restored
+// transcripts whose ids spell SOURCE_n (a different prefix, and the parse
+// reads only digits after "source", so S12 is 12 just the same; the prefix
+// differs from SOURCE_ so a restored SOURCE_12 can never equal a fresh S12).
+static std::string AiNextSourceId() {
+    static std::atomic<long> g_seq{0};
+    long n = ++g_seq;
+    return "S" + std::to_string(n);
+}
 struct AiChatMsg {
     int role = 0;                // 0 user, 1 assistant
     std::string content;

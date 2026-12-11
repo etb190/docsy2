@@ -391,12 +391,22 @@ static void AiPanelMessage(const wchar_t* json) {
                 if (it == g_aiCtx.end()) return;
                 st = &it->second;
             }
-            // find the source by its id across the assistant messages
-            int n = AiParseSourceId(id->s);
+            // find the source by its id across the assistant messages.
+            // Exact match FIRST: ids are unique strings now (the flat
+            // SOURCE_n era collided across answers - this search walked
+            // newest-first and landed on a different chunk than the one the
+            // chip's tooltip quoted). The numeric parse stays only as the
+            // legacy fallback for restored transcripts whose ids a parse
+            // once normalized; it must never shadow an exact id.
             AiSource* src = nullptr;
             for (auto it = st->msgs.rbegin(); it != st->msgs.rend() && !src; ++it)
                 for (auto& s : it->sources)
-                    if (AiParseSourceId(s.id) == n) { src = &s; break; }
+                    if (s.id == id->s) { src = &s; break; }
+            int n = src ? -1 : AiParseSourceId(id->s);
+            if (!src && n >= 0)
+                for (auto it = st->msgs.rbegin(); it != st->msgs.rend() && !src; ++it)
+                    for (auto& s : it->sources)
+                        if (AiParseSourceId(s.id) == n) { src = &s; break; }
             if (!src) return;
             if (st->mode == 1) {
                 AiWebCiteJump(WxW(src->quote));

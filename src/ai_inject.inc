@@ -246,7 +246,8 @@ static void AiSplitSentences(const std::string& s, std::vector<AiSent>& out) {
 // what makes a dead chip impossible: the array IS the chip list.
 static std::string AiInjectCitations(const std::string& body,
                                      const std::vector<std::string>& units,
-                                     std::vector<int>& inserted) {
+                                     std::vector<int>& inserted,
+                                     std::vector<std::string>* chipIds = nullptr) {
     inserted.clear();
     if (units.empty() || body.empty()) return body;
     // split, strip, hint: markers inside a sentence hint it; a marker at a
@@ -390,9 +391,17 @@ static std::string AiInjectCitations(const std::string& body,
             while (pos < chunk.size() &&
                    (chunk[pos] == '*' || chunk[pos] == '_' || chunk[pos] == '"' ||
                     chunk[pos] == '\'' || chunk[pos] == ')' || chunk[pos] == ']')) pos++;
-            chunk.insert(pos, " [SOURCE_" + std::to_string(bestUnit[k] + 1) + "]");
+            // the chip's id is the answer-scoped mint, not the flat unit
+            // number: a second answer in the same conversation mints its own
+            // SOURCE_1 and the page's flat map keeps the oldest owner - the
+            // wrong chunk's quote rides the newer answer's chip. The mint is
+            // process-wide monotone and can never collide; the display number
+            // stays the per-message ordinal the page's numberer assigns.
+            std::string cid = AiNextSourceId();
+            chunk.insert(pos, " [" + cid + "]");
             out2 += chunk;
             inserted.push_back(bestUnit[k] + 1);
+            if (chipIds) chipIds->push_back(cid);
         } else {
             out2 += st;
         }

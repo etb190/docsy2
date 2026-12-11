@@ -148,7 +148,7 @@
 function post(o){ try{ window.chrome.webview.postMessage(o); }catch(e){} }
 var $=function(id){ return document.getElementById(id); };
 
-var S={ mode:"doc", streaming:false, msgs:[], displayN:{}, semReady:false, semActive:false,
+var S={ mode:"doc", streaming:false, msgs:[], msgN:{}, semReady:false, semActive:false,
         archive:false };
 
 /* ---------------- the sheet: the app's own grain ---------------- */
@@ -200,19 +200,31 @@ function expandMulti(t){   // [SOURCE_1, SOURCE_2] -> [SOURCE_1] [SOURCE_2]
   return t.replace(/\[\s*(?:SOURCE[\s_\-]*)?(\d{1,3})\s*,\s*(?:SOURCE[\s_\-]*)?(\d{1,3})\s*\]/gi,
     "[SOURCE_$1] [SOURCE_$2]");
 }
-var CIT_RX=/[\[\uff3b\u3010(\uff08]\s*SOURCE[\s_\-]*(\d{1,3})\s*[\]\uff3d\u3011)\uff09]|\[(\d{1,3})\](?!\s*\()|SOURCE[\s_\-]*(\d{1,3})(?!\w)|[\u2460-\u2473]/gi;
-function citeNum(id){      // appearance-order display number (AiCitationNumberer)
-  if(S.displayN[id]===undefined){ var n=1; for(var k in S.displayN) n++;
-    S.displayN[id]=n; }
-  return S.displayN[id];
+/* the marker families: bracketed [SOURCE_n], bare [n] (not a link), unbracketed
+   SOURCE_n, circled ①-⑳, and the host's own [S12] chips - the answer-scoped
+   ids the injector mints, unique per source so no two answers in one
+   conversation can ever collide (a flat SOURCE_1 from answer 2 used to land
+   on answer 1's SOURCE_1 in the id map - the wrong chunk's quote rode the
+   chip and its number burned a slot in the conversation-wide counter) */
+var CIT_RX=/[\[\uff3b\u3010(\uff08]\s*SOURCE[\s_\-]*(\d{1,3})\s*[\]\uff3d\u3011)\uff09]|\[(\d{1,3})\](?!\s*\()|SOURCE[\s_\-]*(\d{1,3})(?!\w)|\[S(\d{1,9})\]|[\u2460-\u2473]/gi;
+function citeNum(id){      // per-message appearance order (AiCitationNumberer)
+  // numbers restart at 1 for every answer: a chip's number is its position
+  // among THIS message's chips, so an answer citing its 2nd and 5th sources
+  // shows 1 and 2 - never a skip, never a number borrowed from an earlier
+  // answer's counter
+  if(S.msgN[id]===undefined){ var n=1; for(var k in S.msgN) n++;
+    S.msgN[id]=n; }
+  return S.msgN[id];
 }
-function inlineMd(t){
+function inlineMd(t, msgSources){
   t=expandMulti(t);
   var out="", last=0, m;
   CIT_RX.lastIndex=0;
   var parts=[];
   while((m=CIT_RX.exec(t))){
-    parts.push({a:m.index, b:m.index+m[0].length, cite:(m[1]||m[2]||m[3])!==undefined?
+    parts.push({a:m.index, b:m.index+m[0].length, cite:
+      (m[4]!==undefined)? "S"+parseInt(m[4],10):      // the host's chip id
+      (m[1]||m[2]||m[3])!==undefined?
       "SOURCE_"+parseInt((m[1]||m[2]||m[3]),10) : "SOURCE_"+(t.charCodeAt(m.index)-0x2460+1)});
   }
   var i=0;
@@ -237,21 +249,21 @@ function inlineMd(t){
   }
   function inlinePlain(x){ return esc(x).replace(/\*\*([^*\n]+)\*\*/g,"<strong>$1</strong>"); }
   for(var p of parts){ out+=flush(t.slice(i,p.a));
-    var n=citeNum(p.cite), dead=!S.sources[p.cite];
+    var n=citeNum(p.cite), dead=!msgSources[p.cite];
     out+='<span class="cite'+(dead?" dead":"")+'" data-src="'+p.cite+'" title="'+
-      esc(citeTip(p.cite))+'">'+n+"</span>";
+      esc(citeTip(p.cite, msgSources))+'">'+n+"</span>";
     i=p.b; }
   out+=flush(t.slice(i));
   return out;
 }
-function citeTip(id){
-  var s=S.sources[id];
+function citeTip(id, msgSources){
+  var s=msgSources[id];
   if(!s){
     // a dead chip explains itself: the reader pressed a number that did
     // nothing and had no way to tell "the answer carried no sources at all"
     // from "this marker points past the sources it carried" - the hover
     // states which, so the report carries the cause, not just the symptom
-    var ids=Object.keys(S.sources);
+    var ids=Object.keys(msgSources);
     var why=ids.length
       ? "sources available: "+ids.slice(0,8).join(", ")+(ids.length>8?" …":"")
       : "no sources arrived with this answer";
@@ -261,8 +273,7 @@ function citeTip(id){
   if(q.length>180) q=q.slice(0,180)+"…";
   return (s.page?("Page "+s.page+" - "):"")+q;
 }
-S.sources={};
-function renderMd(text, el){
+function renderMd(text, el, msgSources){
   var lines=text.replace(/\r\n|\r/g,"\n").split("\n"), html="", i=0, para=[], listOpen="";
   function flushPara(){ if(para.length){ html+="<p>"+para.join(" ")+"</p>"; para=[]; } }
   function closeList(){ if(listOpen){ html+="</"+listOpen+">"; listOpen=""; } }
@@ -274,18 +285,18 @@ function renderMd(text, el){
       html+="<pre><code>"+esc(code.join("\n"))+"</code></pre>"; i=j+1; continue; }
     var hm=ln.match(/^(#{1,6})\s+(.*)$/);
     if(hm){ flushPara(); closeList(); var lv=hm[1].length;
-      html+="<h"+lv+">"+inlineMd(hm[2])+"</h"+lv+">"; i++; continue; }
+      html+="<h"+lv+">"+inlineMd(hm[2], msgSources)+"</h"+lv+">"; i++; continue; }
     if(/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(ln)){ flushPara(); closeList(); html+="<hr>"; i++; continue; }
     var bm=ln.match(/^\s*[-*+]\s+(.*)$/);
     if(bm){ flushPara(); if(listOpen!=="ul"){ closeList(); html+="<ul>"; listOpen="ul"; }
-      html+="<li>"+inlineMd(bm[1])+"</li>"; i++; continue; }
+      html+="<li>"+inlineMd(bm[1], msgSources)+"</li>"; i++; continue; }
     var nm=ln.match(/^\s*(\d{1,3})[.)]\s+(.*)$/);
     if(nm){ flushPara(); if(listOpen!=="ol"){ closeList(); html+="<ol>"; listOpen="ol"; }
-      html+="<li>"+inlineMd(nm[2])+"</li>"; i++; continue; }
+      html+="<li>"+inlineMd(nm[2], msgSources)+"</li>"; i++; continue; }
     var qm=ln.match(/^\s*>\s?(.*)$/);
-    if(qm){ flushPara(); closeList(); html+="<blockquote>"+inlineMd(qm[1])+"</blockquote>"; i++; continue; }
+    if(qm){ flushPara(); closeList(); html+="<blockquote>"+inlineMd(qm[1], msgSources)+"</blockquote>"; i++; continue; }
     if(ln.trim()===""){ flushPara(); closeList(); i++; continue; }
-    para.push(inlineMd(ln.trim())); i++;
+    para.push(inlineMd(ln.trim(), msgSources)); i++;
   }
   flushPara(); closeList();
   el.innerHTML=html||"<p></p>";
@@ -322,11 +333,15 @@ function resRow(title, dur){
 }
 
 function addMsg(role, content, sources, durMs){
-  // the transcript's own sources ride back into the chip map: a restored
-  // conversation's inline citations were dead chips - the msgs frame never
-  // refilled S.sources, and the click gate swallowed every one of them
+  // per-message chip map and numbering: a chip's tooltip, dead check and
+  // number all read THIS message's own sources. The conversation-wide map
+  // kept the oldest owner of a colliding flat id - the second answer's
+  // chip quoted the first answer's chunk - and the shared counter skipped
+  // numbers into the bargain.
+  var msgSources={};
   if(role!=="user"&&sources) for(var s of sources)
-    if(s&&s.id&&!S.sources[s.id]) S.sources[s.id]=s;
+    if(s&&s.id) msgSources[s.id]=s;
+  S.msgN={};        // numbering restarts at 1 for every message
   var wrap=document.createElement("div");
   wrap.className="msg "+(role==="user"?"user":"bot");
   var ava=document.createElement("div"); ava.className="ava";
@@ -335,7 +350,7 @@ function addMsg(role, content, sources, durMs){
   var cell=document.createElement("div"); cell.className="cell";
   var b=document.createElement("div"); b.className="bubble";
   if(role==="user") b.textContent=content;
-  else { renderMd(content, b); }
+  else { renderMd(content, b, msgSources); }
   cell.appendChild(b);
   // the trailing footnote plate is gone (2026-11: the reader asked for the
   // inline rounded chips only) - the .cite chips in the text still carry the
@@ -362,7 +377,7 @@ function addThink(text){  // the thinking box: spinner + status word
   t.lastChild.textContent=text||"Thinking…";
   cell.appendChild(t); wrap.appendChild(ava); wrap.appendChild(cell);
   $("msgs").appendChild(wrap); scrollBottom();
-  return {wrap:wrap, cell:cell, think:t, bubble:null};
+  return {wrap:wrap, cell:cell, think:t, bubble:null, liveSources:{}};
 }
 function thinkToBubble(h){  // the first delta replaces the wait box in place
   if(h.bubble) return;
@@ -381,7 +396,7 @@ function setError(h,text){   // the error box: the single surface of a failure
   // arrow retries it through the host's resend door
   h.cell.appendChild(resRow("Try again"));
 }
-function clearMsgs(){ $("msgs").innerHTML=""; S.displayN={}; S.sources={}; }
+function clearMsgs(){ $("msgs").innerHTML=""; S.msgN={}; }
 function setEmpty(){ var any=S.msgs.length>0 || $("msgs").children.length>0;
   $("empty").style.display=any?"none":"flex"; }
 
@@ -465,17 +480,18 @@ __wv.addEventListener("message", function(e){
   case "loading":
     H=addThink(m.text||"Thinking…"); setEmpty(); break;
   case "delta":
-    if(H){ thinkToBubble(H); renderMd(m.text, H.bubble);
+    if(H){ thinkToBubble(H); S.msgN={}; renderMd(m.text, H.bubble, H.liveSources||{});
       if(nearBottom()) scrollBottom(); }
     break;
   case "answer":
     if(H){ var src=m.sources||[];
-      // merge, not reset: the reset made every EARLIER answer's chips die the
-      // moment the next answer landed - S.sources held only the newest msg's
-      // map. The msgs rebuild path merges across all messages (addMsg); the
-      // live landing now matches it, same-id collisions resolving to the
-      // earliest source exactly as the snapshot rebuild does.
-      for(var s of src) if(!S.sources[s.id]) S.sources[s.id]=s;
+      // the answer's chips read only the answer's own sources: the
+      // conversation-wide merge kept the OLDEST owner of a colliding flat
+      // id, so this answer's chip quoted the FIRST answer's chunk - the
+      // wrong passage, the wrong tooltip, a jump to nowhere. Unique ids per
+      // answer make the collision impossible; the per-message map makes the
+      // read immune even to a model that spells a flat id.
+      H.liveSources={}; for(var s of src) if(s&&s.id) H.liveSources[s.id]=s;
       if(H.think){ H.think.remove(); H.think=null; }
       if(H.bubble) H.bubble.remove();
       var el=addMsg("bot", m.text||"", src, m.durMs);

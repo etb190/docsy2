@@ -326,7 +326,9 @@ static std::vector<AiSource> AiResolveDocSources(const std::vector<AiModelSource
         seen.insert(n);
         const AiChunk& ch = *ev[n - 1].chunk;
         AiSource src;
-        src.id = AiCanonicalSourceId(in[i].id, n - offset);
+        src.id = AiNextSourceId();   // unique across answers: a restored
+                                     // transcript's flat ids never collide
+                                     // with a second answer's fresh mint
         src.quote = in[i].quote;
         src.reason = in[i].reason;
         size_t ws = 0, we = 0;
@@ -378,6 +380,12 @@ static std::vector<AiSource> AiResolveDocSources(const std::vector<AiModelSource
     // the chips drew, the sources list came back empty, nothing clicked).
     // ①-⑳ = U+2460..U+2473 = exactly E2 91 A0..B3 in UTF-8; the escapes are
     // split into their own literals so no hex escape swallows a neighbour.
+    // The [S12] family is deliberately NOT here: those are host-authored
+    // chip ids, and their digits are a lost answer-scoped sequence, not a
+    // unit number - binding one to unit 12 would silently light the wrong
+    // chunk. A build-98 answer carries its sources, so the heal never
+    // touches it; a truly lost one shows the dead-chip tooltip instead of a
+    // wrong binding.
     std::regex rx(std::string("SOURCE[\\s_\\-]*(\\d{1,3})|\\[(\\d{1,3})\\](?!\\s*\\()|") +
                   "\xE2\x91" "[\xA0-\xB3]",
                   std::regex_constants::icase);
@@ -401,7 +409,9 @@ static std::vector<AiSource> AiResolveDocSources(const std::vector<AiModelSource
         seen.insert(n);
         const AiChunk& ch = *ev[n - 1].chunk;
         AiSource src;
-        src.id = "SOURCE_" + digits;
+        src.id = AiNextSourceId();   // unique: backfilled markers are their
+                                     // own sources, not shared with another
+                                     // answer's same-numbered chunk
         src.quote = AiSegmentHead(ch.text);
         src.location = AQL_EXACT;
         src.verified = true;
@@ -447,7 +457,8 @@ static std::vector<AiSource> AiResolveWebSources(const std::vector<AiModelSource
         if (seen.count(n)) return;
         seen.insert(n);
         AiSource src;
-        src.id = AiCanonicalSourceId(id, n - offset);
+        src.id = AiNextSourceId();   // unique across answers, same as the
+                                     // doc side's structured path
         src.reason = reason;
         src.pageIndex = -1;
         src.page = 0;
@@ -574,9 +585,11 @@ static void AiPushHistoryWindow(std::vector<std::pair<std::string, std::string>>
     std::vector<std::pair<std::string, std::string>> all;
     for (auto& m : msgs) {
         std::string c = m.content;
-        // StripCitationMarkers: drop SOURCE_n tokens and empty brackets
+        // StripCitationMarkers: drop SOURCE_n tokens, the answer-scoped chip
+        // ids [S12], and empty brackets
         c = std::regex_replace(c, std::regex(R"([\[(]\s*SOURCE\s*_\s*\d+\s*[\])])",
                                               std::regex_constants::icase), "");
+        c = std::regex_replace(c, std::regex(R"(\[\s*S\d+\s*\])"), "");
         c = std::regex_replace(c, std::regex("\\[\u005cs*(,\u005cs*)*\\]"), "");
         all.push_back({ m.role == 0 ? "user" : "assistant", c });
     }
@@ -814,16 +827,29 @@ static void AiRunReply(const std::string& key, const std::string& input) {
                                              // contains collapse to one
         std::string text = body;
         std::vector<int> ins;
+        std::vector<std::string> chipIds;   // the chip list, same order as
+                                            // `inserted`: chip k's data-src is
+                                            // chipIds[k] and its source is
+                                            // sources[k] - one mint per chip,
+                                            // never shared, never reused
         if (mode == 1) {
             webSegs = AiSplitPageSegments(webPageText);
-            text = AiInjectCitations(body, webSegs, ins);
-            for (int k : ins) sources.push_back(AiWebSourceForSeg(webSegs, (size_t)k));
+            text = AiInjectCitations(body, webSegs, ins, &chipIds);
+            for (size_t i = 0; i < ins.size(); i++) {
+                AiSource s = AiWebSourceForSeg(webSegs, (size_t)ins[i]);
+                if (i < chipIds.size()) s.id = chipIds[i];
+                sources.push_back(std::move(s));
+            }
         } else if (mode == 0 && !ev.empty()) {
             std::vector<std::string> units;
             units.reserve(ev.size());
             for (auto& r : ev) units.push_back(r.chunk->text);
-            text = AiInjectCitations(body, units, ins);
-            for (int k : ins) sources.push_back(AiDocSourceForChunk(ev, (size_t)k));
+            text = AiInjectCitations(body, units, ins, &chipIds);
+            for (size_t i = 0; i < ins.size(); i++) {
+                AiSource s = AiDocSourceForChunk(ev, (size_t)ins[i]);
+                if (i < chipIds.size()) s.id = chipIds[i];
+                sources.push_back(std::move(s));
+            }
         }
         // the injection's black-box flight recorder: a reader reporting "no
         // citations" without this line reports nothing usable - the log

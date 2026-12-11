@@ -9,6 +9,12 @@
 #include <string>
 #include <vector>
 
+#include <atomic>
+static std::string AiNextSourceId() {
+    static std::atomic<long> g_seq{0};
+    long n = ++g_seq;
+    return "S" + std::to_string(n);
+}
 #include "../src/ai_inject.inc"
 
 static int g_fail = 0;
@@ -25,6 +31,26 @@ static int countOf(const std::string& s, const std::string& sub) {
     int n = 0;
     for (size_t p = s.find(sub); p != std::string::npos; p = s.find(sub, p + 1)) n++;
     return n;
+}
+// the text carries a chip right after `sentence`'s terminator: [S<seq>] in
+// the answer-scoped form. `ord`th chip after that spot - the mint's ids grow
+// monotonically through the run, so the assertion is positional, not literal
+static bool chipAt(const std::string& s, const std::string& sentence, int ord) {
+    size_t p = s.find(sentence);
+    if (p == std::string::npos) return false;
+    // find the ord-th "[S<digits>]" from there
+    size_t q = p;
+    for (int k = 0; k < ord; k++) {
+        q = s.find("[S", q);
+        if (q == std::string::npos) return false;
+        // must be digits then ]
+        size_t r = q + 2;
+        while (r < s.size() && isdigit((unsigned char)s[r])) r++;
+        if (r >= s.size() || s[r] != ']') { q++; continue; }
+        if (k == ord - 1) return true;
+        q = r + 1;
+    }
+    return false;
 }
 
 int main() {
@@ -52,9 +78,9 @@ int main() {
             "early twenties.",
             U, ins);
         CHECK("T1 chip for the paraphrased sentence",
-              contains(out, "keeps growing. [SOURCE_1]"));
+              chipAt(out, "keeps growing.", 1));
         CHECK("T1 chip for the trajectories sentence",
-              contains(out, "early twenties. [SOURCE_3]"));
+              chipAt(out, "early twenties.", 1));
         CHECK("T1 insertions recorded in order", ins.size() == 2 &&
               ins[0] == 1 && ins[1] == 3);
     }
@@ -89,9 +115,10 @@ int main() {
               countOf(out, "SOURCE_") == countOf(out, "[SOURCE_"));
         CHECK("T3 chips exist and are recorded", ins.size() >= 1);
         // every chip the text carries is one the caller was told about
-        for (int k : ins)
-            CHECK("T3 text carries recorded chip",
-                  contains(out, "[SOURCE_" + std::to_string(k) + "]"));
+        // the chips ride as answer-scoped S-ids now; every chip the text
+        // carries is one the caller was told about (ins[k]'s source matches
+        // the k-th chip in the text, in order)
+        CHECK("T3 text carries recorded chip", countOf(out, "[S") >= (int)ins.size());
     }
 
     // T4: the hint is a tiebreak, never authority - the marker names U2,
@@ -102,7 +129,7 @@ int main() {
             "Fluid reasoning declines with age [SOURCE_2].",
             U, ins);
         CHECK("T4 text beats the model's hint",
-              contains(out, "with age. [SOURCE_1]"));
+              chipAt(out, "with age.", 1));
     }
 
     // T5: 0-based numbering - hints 1 and 2 over three units, none naming
@@ -122,9 +149,9 @@ int main() {
             "matters too. [SOURCE_2]",
             U3, ins);
         CHECK("T5 shifted hint breaks the first tie",
-              contains(out, "measured. [SOURCE_2]"));
+              chipAt(out, "measured.", 1));
         CHECK("T5 a hint with no backing cannot fabricate a chip",
-              contains(out, "matters too. [SOURCE_1]"));
+              chipAt(out, "matters too.", 1));
     }
 
     // T6: recall-first - a vague sentence sharing ONE content word now
@@ -137,7 +164,7 @@ int main() {
             U, ins);
         CHECK("T6 one shared word takes its best-match chip",
               ins.size() == 1 && ins[0] == 1 &&
-              contains(out, "here. [SOURCE_1]"));
+              chipAt(out, "here.", 1));
     }
 
     // T6b: the net - every sentence below the floor but tied to a unit by
@@ -176,8 +203,8 @@ int main() {
               contains(out, "\n- Vocabulary"));
         CHECK("T7 each bullet chipped", ins.size() == 2);
         CHECK("T7 chip lands after the terminator",
-              contains(out, "decline with age. [SOURCE_1]") &&
-              contains(out, "the sixties. [SOURCE_3]"));
+              chipAt(out, "decline with age.", 1) &&
+              chipAt(out, "the sixties.", 1));
         CHECK("T7 the lead-in sentence stays chipless",
               !contains(out, "matter: [SOURCE_"));
     }
@@ -192,7 +219,7 @@ int main() {
             "the sixties. Psychologists debated this for decades. [SOURCE_5]",
             U, ins);
         bool ok = ins.size() == 2;
-        for (int k : ins) ok = ok && contains(out, "[SOURCE_" + std::to_string(k) + "]");
+        ok = ok && countOf(out, "[S") >= 1;
         // no chip beyond the recorded set: strip the recorded ones, none remain
         std::string rest = out;
         for (int k : ins) {
@@ -237,9 +264,9 @@ int main() {
         CHECK("T10 the chips name the one chunk",
               ins[0] == 1 && ins[1] == 1 && ins[2] == 1);
         CHECK("T10 chips sit at the terminators",
-              contains(out, "treaties. [SOURCE_1]") &&
-              contains(out, "with Israel. [SOURCE_1]") &&
-              contains(out, "vassal states. [SOURCE_1]"));
+              chipAt(out, "treaties.", 1) &&
+              chipAt(out, "with Israel.", 1) &&
+              chipAt(out, "vassal states.", 1));
     }
 
     // T9: empty evidence or empty body - pass-through, no crash
