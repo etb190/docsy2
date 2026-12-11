@@ -1,4 +1,5 @@
 // ---------------- docsy AI: the panel, the chat VM and the workers ----------------
+#include <fstream>
 // The 380px overlay (Avalanche's AiChatOverlay) hosting ai_page.html, the
 // per-context chat state machine (AiChatViewModel's context handling, send
 // flow, streaming, citation resolution, history persistence) and the index /
@@ -552,7 +553,6 @@ static std::vector<AiSource> AiResolveWebSources(const std::vector<AiModelSource
 
 #include "ai_inject.inc"
 #include "ai_cite.inc"
-#include <fstream>
 #include <cstdlib>
 
 // the source each inserted chip's click lands on: the chunk's own fields,
