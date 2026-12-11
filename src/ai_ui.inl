@@ -241,31 +241,20 @@ static std::string AiSidechatSystem(const std::vector<AiRetrieved>& ev) {
         s += ev[i].chunk->text;
         s += "\n\n";
     }
-    // the count clamp: a model citing past the evidence invented SOURCE_13
-    // against eight retrieved chunks - the markers past the last source
-    // could never resolve, and the reader pressed dead numbers
-    if (!ev.empty())
-        s += "There are exactly " + std::to_string(ev.size()) + " sources: SOURCE_1 through SOURCE_" +
-             std::to_string(ev.size()) + ". NEVER cite a marker above SOURCE_" +
-             std::to_string(ev.size()) + " - no such source exists.\n\n";
     s += "INSTRUCTIONS:\n"
          "1. Answer based ONLY on the provided sources above.\n"
          "2. If sources don't contain the answer, say: 'The document does not contain information about this.'\n"
          // the sidechat rides the prose door (wantJson=false): demanding JSON
          // here while no grammar enforces it made literal-minded models
          // (nemotron) either wrap a broken JSON shell the parser must salvage
-         // or drift into prose with NO structured sources at all - and doc
-         // mode's resolver had no marker backfill then, so every inline chip
-         // rendered dead. The contract is prose-first now: markers ARE the
-         // citation record; a model that still wraps JSON parses as before
-         // (AiParseStructured keeps unwrapping it, backward compatible).
+         // or drift into prose with NO structured sources at all. The
+         // contract is prose-first: the app inserts every citation after the
+         // answer is written, so the model's job is grounded prose, not
+         // marker bookkeeping.
          "3. Write the answer as plain prose (markdown allowed). Do NOT wrap it in JSON.\n"
-         "4. Every claim needs its citation marker: right after that claim, append the supporting source's marker in the exact form [SOURCE_n] using the SOURCE_n IDs above. An answer without [SOURCE_n] markers is an incomplete answer.\n"
-         "5. Use the EXACT SOURCE_n IDs from the evidence (e.g., 'SOURCE_1', 'SOURCE_2'); never invent IDs or page numbers. Never swap the marker's shape - no circled numbers (①), no bare parentheses like (1), no footnotes: the marker is always the bracketed [SOURCE_n] form.\n"
-         "6. Distinguish the document's claims from your explanation.\n"
-         "7. CRITICAL CITATION MANDATE - IMMEDIATE INLINE PLACEMENT: every factual claim, date, name, statistic, or finding carries its [SOURCE_n] marker IMMEDIATELY after that clause or sentence; NEVER cluster citations at the end of a sentence, paragraph, or answer.\n"
-         "   If citing multiple sources for one statement, write separate markers like [SOURCE_1] [SOURCE_2]; NEVER write combined brackets like [SOURCE_1, SOURCE_2] or [ , ].\n"
-         "Example: 'The trial lasted twelve weeks. [SOURCE_2] The double-blind arm ran eight weeks. [SOURCE_1]'.";
+         "4. Do NOT write any citation markers yourself: no bracketed SOURCE markers, no bare digits in brackets, no circled numbers. The app inserts citations automatically - every sentence that draws on the evidence gets its citation added for you.\n"
+         "5. Stay close to the evidence's own wording, names and numbers, so the automatic matching can see where each sentence came from.\n"
+         "6. Distinguish the document's claims from your explanation.";
     return s;
 }
 // ---- the doc chat's two faces (the toggle above the composer) ----
@@ -293,23 +282,17 @@ static std::string AiWebSystem(const std::string& pageText, const std::string& t
         s += "[SOURCE_" + std::to_string(i + 1) + "]\n" + segs[i] + "\n\n";
     }
     s += "Return ONLY a JSON object in this exact shape:\n";
-    s += "{\"answer\": \"<your full answer with inline [SOURCE_n] markers>\", \"sources\": [{\"sourceId\": \"SOURCE_1\", \"quote\": \"<exact text copied from that segment>\", \"reason\": \"<why it supports the answer>\"}]}\n";
+    s += "{\"answer\": \"<your full answer as plain prose>\"}\n";
     if (segs.empty()) {
-        // the capture came up empty: the citation mandate below ran anyway
-        // and taught the model to answer from its own knowledge with
-        // INVENTED markers - the resolver had no segments to back any of
-        // them, every chip rendered dead, and the reader pressed numbers
-        // that could never open anything. The mandate exists only while
-        // sources exist to back it.
-        s += "The page's text could not be read, so NO sources are attached.\n";
-        s += "Answer in plain prose from your own knowledge and the conversation. Do NOT emit any [SOURCE_n] marker anywhere in the answer, and return an empty sources array: [].\n";
+        // an empty capture once flew this flight with the citation mandate
+        // below it - the model answered from its own knowledge with invented
+        // markers and every chip rendered dead. The mandate is gone; the
+        // app authors all citations, and with no page text there is nothing
+        // to cite at all.
+        s += "The page's text could not be read, so answer from your own knowledge and the conversation.\n";
     } else {
-        s += "There are exactly " + std::to_string(segs.size()) + " sources: SOURCE_1 through SOURCE_" +
-             std::to_string(segs.size()) + ". NEVER cite a marker above SOURCE_" +
-             std::to_string(segs.size()) + " - no such source exists.\n";
-        s += "The 'quote' must be a short exact excerpt (up to ~300 characters) copied verbatim from the cited segment - it is used to find the passage on the live page.\n";
-        s += "CRITICAL CITATION MANDATE - IMMEDIATE INLINE PLACEMENT: every factual claim, date, name, statistic, or finding carries its [SOURCE_n] marker IMMEDIATELY after that clause or sentence; NEVER cluster citations at the end of a sentence, paragraph, or answer.\n";
-        s += "If citing multiple sources for one statement, write separate markers like [SOURCE_1] [SOURCE_2]. NEVER write combined brackets like [SOURCE_1, SOURCE_2] or [ , ].";
+        s += "There are " + std::to_string(segs.size()) + " numbered segments above. Stay close to their own wording, names and numbers, so the automatic citation matching can see where each sentence came from.\n";
+        s += "Do NOT write any citation markers yourself: no bracketed SOURCE markers, no bare digits in brackets, no circled numbers. The app inserts citations automatically - every sentence that draws on the page text gets its citation added for you.";
     }
     return s;
 }
@@ -508,6 +491,41 @@ static std::vector<AiSource> AiResolveWebSources(const std::vector<AiModelSource
         keep(n, "SOURCE_" + digits, "", "");
     }
     return out;
+}
+
+#include "ai_inject.inc"
+
+// the source each inserted chip's click lands on: the chunk's own fields,
+// the same shape the marker backfill built (the jump and highlight
+// machinery reads them unchanged)
+static AiSource AiDocSourceForChunk(const std::vector<AiRetrieved>& ev, size_t idx1) {
+    AiSource src;
+    src.id = "SOURCE_" + std::to_string(idx1);
+    const AiChunk& ch = *ev[idx1 - 1].chunk;
+    src.quote = AiSegmentHead(ch.text);
+    src.location = AQL_EXACT;
+    src.verified = true;
+    int pageIdx = ch.pages.empty() ? -1 : ch.pages.front().page;
+    src.pageIndex = pageIdx;
+    src.page = pageIdx + 1;
+    for (auto& sp : ch.pages)
+        if (sp.page == pageIdx) {
+            src.rects.push_back({ sp.l, sp.t, sp.r - sp.l, sp.b - sp.t });
+            break;
+        }
+    for (auto& sp : ch.pages)
+        src.passages.push_back({ sp.page, AiSliceWords(ch.text, sp.wordStart, sp.wordEnd) });
+    return src;
+}
+static AiSource AiWebSourceForSeg(const std::vector<std::string>& segs, size_t idx1) {
+    AiSource src;
+    src.id = "SOURCE_" + std::to_string(idx1);
+    src.quote = AiSegmentHead(segs[idx1 - 1]);
+    src.pageIndex = -1;
+    src.page = 0;
+    src.verified = true;
+    src.location = AQL_APPROX;
+    return src;
 }
 
 // AiHealDocMsgs: the store's answers from the builds that dropped a marker
@@ -754,9 +772,9 @@ static void AiRunReply(const std::string& key, const std::string& input) {
                        " answer from this book:\n" + research +
                        "\n\nNow write the FINAL answer to the user's question. Use the research"
                        " result above as context: build on what it got right, correct what it"
-                       " missed, and go beyond it with the numbered evidence above. Keep the"
-                       " same [SOURCE_n] markers against that numbered evidence - every claim"
-                       " still cites the passage it drew from.";
+                       " missed, and go beyond it with the numbered evidence above. Write"
+                       " plain prose without any citation markers - the app inserts them"
+                       " automatically.";
         // wantJson=false: the sidechat prompt asks for prose with [SOURCE_n]
         // markers - a json grammar here fights the prompt and, on a
         // thinking-default template, chokes the reply to a reasoning stub
@@ -781,16 +799,30 @@ static void AiRunReply(const std::string& key, const std::string& input) {
     } else if (ok && !raw.empty()) {
         std::string clean = AiStripThinkSpans(raw);
         AiModelReply parsed = AiParseStructured(clean);
+        std::string body = parsed.answer.empty() ? clean : parsed.answer;
         std::vector<AiSource> sources;
+        // the host authors the citations: the model's prose is matched
+        // sentence by sentence against the very evidence the prompt fed,
+        // chips go in where the words back them, and the sources array is
+        // built from exactly those insertions - a chip without a backing
+        // source is impossible by construction, which is the whole point
+        // of the flip
+        std::string text = body;
+        std::vector<int> ins;
         if (mode == 1) {
             webSegs = AiSplitPageSegments(webPageText);
-            sources = AiResolveWebSources(parsed.sources, parsed.answer, webSegs, webPageText);
+            text = AiInjectCitations(body, webSegs, ins);
+            for (int k : ins) sources.push_back(AiWebSourceForSeg(webSegs, (size_t)k));
         } else if (mode == 0 && !ev.empty()) {
-            sources = AiResolveDocSources(parsed.sources, parsed.answer.empty() ? clean : parsed.answer, ev);
+            std::vector<std::string> units;
+            units.reserve(ev.size());
+            for (auto& r : ev) units.push_back(r.chunk->text);
+            text = AiInjectCitations(body, units, ins);
+            for (int k : ins) sources.push_back(AiDocSourceForChunk(ev, (size_t)k));
         }
         AiEv* e = AiEvMake(AIEV_DONE);
         e->key = key; e->gen = gen;
-        e->a = WxU(parsed.answer.empty() ? clean : parsed.answer);
+        e->a = WxU(text);
         // sources blob
         std::string sb = "[";
         for (size_t i = 0; i < sources.size(); i++) {
