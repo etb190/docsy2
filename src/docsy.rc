@@ -1,0 +1,11 @@
+1 ICON "docsy.ico"
+// KillerPDF's bundled faces (SIL OFL 1.1 - see fonts/KillerSans-OFL.txt),
+// subset to latin-1 + dashes/quotes and embedded as process-private fonts.
+201 RCDATA "fonts/KillerSans-sub.ttf"
+202 RCDATA "fonts/KillerSansUI-sub.ttf"
+// 301 was the Quill editor page: the editor IS Word now (etb190.github.io/word)
+// the AI surface (Avalanche's chat overlay + summary navigator + prompt deck)
+401 RCDATA "ai_page.deflate"
+402 RCDATA "sum_page.deflate"
+403 RCDATA "prompts.default.json"
+404 RCDATA "notes_page.deflate"

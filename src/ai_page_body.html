@@ -1,0 +1,760 @@
+<body>
+<div id="app">
+  <div id="edgeShadow"></div>
+  <div id="hdr">
+    <div class="row">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="#1ea54c" fill-rule="evenodd">
+        <rect x="4" y="7" width="16" height="12" rx="3.5"/>
+        <ellipse cx="12" cy="2.2" rx="1.35" ry="1.35"/>
+        <rect x="11.42" y="3.6" width="1.16" height="3.45" rx="0.58"/>
+        <rect x="2" y="10.6" width="1.95" height="4.6" rx="1"/>
+        <rect x="20.05" y="10.6" width="1.95" height="4.6" rx="1"/>
+        <ellipse cx="8.8" cy="12.3" rx="1.6" ry="1.6" fill="#1c1c1c"/>
+        <ellipse cx="15.2" cy="12.3" rx="1.6" ry="1.6" fill="#1c1c1c"/>
+        <rect x="9.2" y="15.7" width="5.6" height="1.3" rx="0.65" fill="#1c1c1c"/>
+      </svg>
+      <div class="title">AI Assistant</div>
+      <button class="ibtn" id="bSem" title="Semantic research - build a search index for this document">&#xE945;</button>
+      <button class="ibtn" id="bHist" title="Chat history">&#xE81C;</button>
+      <button class="ibtn" id="bSet" title="AI settings">&#xE713;</button>
+      <button class="ibtn" id="bNew" title="New chat">&#xE710;</button>
+      <button class="ibtn" id="bClose" title="Close AI Assistant">&#xE711;</button>
+    </div>
+    <div id="ctxTitle"></div>
+  </div>
+
+  <div id="archive"><span id="archiveText"></span>
+    <button class="ibtn" id="bReopen" style="width:auto; padding:0 8px; color:var(--primary); font-family:inherit; font-size:11px;">Reopen</button>
+  </div>
+
+  <div id="chatWrap">
+    <div id="msgsSeat">
+      <div id="msgs"></div>
+      <div id="empty">
+        <svg width="42" height="42" viewBox="0 0 24 24" fill="#a0a0a0" fill-rule="evenodd" opacity=".8">
+          <rect x="4" y="7" width="16" height="12" rx="3.5"/>
+          <ellipse cx="12" cy="2.2" rx="1.35" ry="1.35"/>
+          <rect x="11.42" y="3.6" width="1.16" height="3.45" rx="0.58"/>
+          <rect x="2" y="10.6" width="1.95" height="4.6" rx="1"/>
+          <rect x="20.05" y="10.6" width="1.95" height="4.6" rx="1"/>
+          <ellipse cx="8.8" cy="12.3" rx="1.6" ry="1.6" fill="#1c1c1c"/>
+          <ellipse cx="15.2" cy="12.3" rx="1.6" ry="1.6" fill="#1c1c1c"/>
+          <rect x="9.2" y="15.7" width="5.6" height="1.3" rx="0.65" fill="#1c1c1c"/>
+        </svg>
+        <div class="t1">Chat with your document</div>
+        <div class="t2">Ask anything about this document - summaries, explanations, translations. The AI has read every page.</div>
+      </div>
+    </div>
+    <div id="idxStrip" class="strip"></div>
+    <div id="semStrip" class="strip"></div>
+    <div id="durLine" class="strip"><span id="durModel"></span></div>
+    <!-- the doc chat's depth picker: BOTH faces run the semantic pass and
+         cite their passages with clickable numbers - the picker only arms a
+         second pass. "Answer from the book" is the normal one-pass road;
+         "Deep research answer" first works out what the question would
+         normally answer from the book, then writes the final reply with
+         that result as context. Hidden outside the doc mode. -->
+    <div id="modeRow"><button class="mseg" id="mNorm" title="The normal semantic answer: passages are found in this book and every claim carries a clickable citation number.">Answer from the book</button><button class="mseg" id="mDeep" title="Two passes: the AI first works out what this question would normally answer from the book, then writes the final answer with that result as context. Citation numbers preserved.">Deep research answer</button></div>
+    <div id="composer">
+      <textarea id="input" rows="1" placeholder="Ask about this PDF..."></textarea>
+      <button class="sbtn" id="bStop" title="Stop the current reply">&#xE71A;</button>
+      <button class="sbtn" id="bSend" title="Send (Enter)">&#xE724;</button>
+    </div>
+
+    <div class="ovl" id="setOvl">
+      <div class="ohead"><span style="flex:1; font-weight:600;">AI Settings</span>
+        <button class="ibtn" id="bSetClose" title="Close settings">&#xE711;</button></div>
+      <div class="obody">
+        <div class="flabel" style="font-weight:600; color:var(--text); margin-top:4px;">AI Model (Avalanche Model Dial)</div>
+        <select class="fbox" id="sModelDial" style="font-weight:600; font-size:12px; height:32px;">
+          <option value="nemotron" selected>NVIDIA Nemotron (NIM Cloud) — Recommended</option>
+          <option value="gemini-3.6">Google Gemini 3.6 Flash</option>
+          <option value="gemini-3.5">Google Gemini 3.5 Flash</option>
+          <option value="gemini-3.5-lite">Google Gemini 3.5 Flash Lite</option>
+          <option value="gemini-3.7">Google Gemini 3.7 Flash</option>
+          <option value="gemini">Google Gemini 3.8 Flash</option>
+          <option value="kimi">Moonshot Kimi K3 (NIM)</option>
+          <option value="kimi-k3.1">Moonshot Kimi K3.1 Pro (NIM)</option>
+          <option value="inkling">Thinking Machines Inkling 2 Mini (NIM)</option>
+          <option value="glm-flash">GLM 5.3 Flash (NIM)</option>
+          <option value="glm-5.3">GLM 5.3 (NIM)</option>
+          <option value="gemma-4">Google Gemma 4 31B (NIM)</option>
+          <option value="deepseek">DeepSeek V4.1 Flash (NIM)</option>
+        </select>
+        <div class="flabel" style="margin-top:10px;">Custom API Key <span style="font-weight:normal; font-size:10px; color:var(--muted);">(optional - built-in Google & NIM guest keys included)</span></div>
+        <input class="fbox" id="sKey" type="password" placeholder="Using built-in guest key">
+        
+        <details style="margin-top:14px; font-size:11.5px; color:var(--muted); cursor:pointer;">
+          <summary style="font-weight:600; color:var(--text); padding:4px 0; outline:none;">Advanced Settings</summary>
+          <div style="padding-top:8px;">
+            <div class="flabel">Base URL</div>
+            <input class="fbox" id="sUrl" placeholder="https://integrate.api.nvidia.com/v1">
+            <div class="flabel">Model ID</div>
+            <input class="fbox" id="sModel" placeholder="nvidia/nemotron-3-ultra-550b-a55b">
+            <div style="display:flex; gap:8px;">
+              <div style="flex:1;">
+                <div class="flabel">Temperature</div>
+                <input class="fbox" id="sTemp" type="number" step="0.1" min="0" max="2" value="0.5">
+              </div>
+              <div style="flex:1;">
+                <div class="flabel">Max Tokens</div>
+                <input class="fbox" id="sTok" type="number" min="256" value="16384">
+              </div>
+              <div style="flex:1;">
+                <div class="flabel">Top P</div>
+                <input class="fbox" id="sTopP" type="number" step="0.05" min="0" max="1" value="0.95">
+              </div>
+            </div>
+            <div class="flabel">Reasoning Effort</div>
+            <select class="fbox" id="sEffort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+            <div class="flabel">Embedding Model</div>
+            <input class="fbox" id="sEmb" placeholder="nvidia/nemotron-3.5-embed-8b">
+            <input type="hidden" id="sTopK" value="24">
+            <input type="hidden" id="sBudget" value="40000">
+            <input type="hidden" id="sHist" value="6">
+          </div>
+        </details>
+
+        <details id="promptsSec" style="margin-top:14px; font-size:11.5px; color:var(--muted); cursor:pointer;">
+          <summary style="font-weight:600; color:var(--text); padding:4px 0; outline:none;">AI Prompts
+            <span id="promptDirty" style="display:none; color:var(--primary);">&#9679;</span></summary>
+          <div style="padding-top:8px;">
+            <div id="promptList" style="display:flex; flex-direction:column; gap:6px;"></div>
+            <div id="promptNote" style="font-size:10.5px; color:var(--muted); margin-top:8px; line-height:15px;"></div>
+            <div style="display:flex; gap:8px; margin-top:8px;">
+              <button class="abtn primary" id="bPromptSave" style="min-width:90px;">Save Prompts</button>
+            </div>
+          </div>
+        </details>
+
+        <div style="display:flex; gap:8px; margin-top:14px; align-items:center;">
+          <button class="abtn primary" id="bSave" style="min-width:80px;">Save Settings</button>
+          <button class="abtn" id="bTest">Test Connection</button>
+        </div>
+        <div id="cloudNote" style="margin-top:8px; font-size:11px; color:var(--muted);"></div>
+        <div id="testOut" style="margin-top:6px; font-size:11.5px; font-weight:500;"></div>
+      </div>
+    </div>
+
+    <div class="ovl" id="histOvl">
+      <div class="ohead"><button class="ibtn" id="bHistBack" title="Back to the conversation">&#xE72B;</button>
+        <span>History</span></div>
+      <div class="obody" id="histBody"><div id="histEmpty">No conversations yet.</div></div>
+    </div>
+  </div>
+</div>
+<script>
+"use strict";
+function post(o){ try{ window.chrome.webview.postMessage(o); }catch(e){} }
+var $=function(id){ return document.getElementById(id); };
+
+var S={ mode:"doc", streaming:false, msgs:[], displayN:{}, semReady:false, semActive:false,
+        archive:false };
+
+/* ---------------- the sheet: the app's own grain ---------------- */
+/* The body must stay OPAQUE (the transparency attempt ghosted stale book
+   pixels through), but flat #1c1c1c read as a black hole beside the chrome.
+   This bakes the chrome's own tile in JS - a 1:1 port of GrainBrush's slot 1
+   (pdf_render.inl): splitmix64 seed 1337, a gaussian speckle around 128
+   (spread 150), a 10% four-neighbor soften, 1.35 contrast, the purple lean
+   on 40% of specks at 0.80 mix, all at alpha 70/255*0.24 over #1c1c1c. Same
+   seed, same order - the same pixels the frame's other panes lay down. */
+(function(){
+  var S2=256, st=1337n, M64=0xFFFFFFFFFFFFFFFFn;
+  function rnd(){ st=(st+0x9E3779B97F4A7C15n)&M64; var z=st;
+    z=((z^(z>>30n))*0xBF58476D1CE4E5B9n)&M64;
+    z=((z^(z>>27n))*0x94D049BB133111EBn)&M64;
+    return Number((z^(z>>31n))>>11n)/9007199254740992; }
+  var N=S2*S2, raw=new Float64Array(N), lean=new Uint8Array(N), SP=150.0, PI2=Math.PI*2;
+  for(var i=0;i<N;i++){ var u1=1-rnd(), u2=rnd();
+    var v=128+SP*Math.sqrt(-2*Math.log(u1))*Math.cos(PI2*u2);
+    raw[i]=v<0?0:(v>255?255:v); lean[i]=rnd()<0.40?1:0; }
+  var back=[28,28,28], leanC=[217,98,187];          // B,G,R - the C++ layout
+  var Alpha=70/255*0.24, Soften=0.10, Contrast=1.35, LeanMix=0.80;
+  var cv=document.createElement("canvas"); cv.width=S2; cv.height=S2;
+  var cx=cv.getContext("2d"), im=cx.createImageData(S2,S2), d=im.data;
+  for(var y=0;y<S2;y++) for(var x=0;x<S2;x++){
+    var idx=y*S2+x;
+    var around=(raw[((y+S2-1)%S2)*S2+x]+raw[((y+1)%S2)*S2+x]
+               +raw[y*S2+(x+S2-1)%S2]+raw[y*S2+(x+1)%S2])/4;
+    var soft=raw[idx]*(1-Soften)+around*Soften;
+    var shade=128+(soft-128)*Contrast; shade=shade<0?0:(shade>255?255:shade);
+    var speck=[shade,shade,shade];                   // B,G,R
+    if(lean[idx]){ var k=0.35+1.1*shade/255;
+      for(var c=0;c<3;c++){ var lv=leanC[c]*k; lv=lv<0?0:(lv>255?255:lv);
+        speck[c]=shade*(1-LeanMix)+lv*LeanMix; } }
+    var o=idx*4;
+    for(var c=0;c<3;c++){                            // canvas is RGBA: BGR rides reversed
+      var val=Math.round(back[c]*(1-Alpha)+speck[c]*Alpha);
+      d[o+(2-c)]=val;
+    }
+    d[o+3]=255;
+  }
+  cx.putImageData(im,0,0);
+  document.body.style.backgroundImage="url("+cv.toDataURL()+")";
+})();
+
+/* ---------------- markdown (AiMarkdown.cs's grammar) ---------------- */
+function esc(s){ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+function expandMulti(t){   // [SOURCE_1, SOURCE_2] -> [SOURCE_1] [SOURCE_2]
+  return t.replace(/\[\s*(?:SOURCE[\s_\-]*)?(\d{1,3})\s*,\s*(?:SOURCE[\s_\-]*)?(\d{1,3})\s*\]/gi,
+    "[SOURCE_$1] [SOURCE_$2]");
+}
+var CIT_RX=/[\[\uff3b\u3010(\uff08]\s*SOURCE[\s_\-]*(\d{1,3})\s*[\]\uff3d\u3011)\uff09]|\[(\d{1,3})\](?!\s*\()|SOURCE[\s_\-]*(\d{1,3})(?!\w)|[\u2460-\u2473]/gi;
+function citeNum(id){      // appearance-order display number (AiCitationNumberer)
+  if(S.displayN[id]===undefined){ var n=1; for(var k in S.displayN) n++;
+    S.displayN[id]=n; }
+  return S.displayN[id];
+}
+function inlineMd(t){
+  t=expandMulti(t);
+  var out="", last=0, m;
+  CIT_RX.lastIndex=0;
+  var parts=[];
+  while((m=CIT_RX.exec(t))){
+    parts.push({a:m.index, b:m.index+m[0].length, cite:(m[1]||m[2]||m[3])!==undefined?
+      "SOURCE_"+parseInt((m[1]||m[2]||m[3]),10) : "SOURCE_"+(t.charCodeAt(m.index)-0x2460+1)});
+  }
+  var i=0;
+  function flush(seg){
+    // inline: `code`, **bold**, *italic*, [label](url) - longest marker first
+    var s="";
+    var r=/(`[^`\n]+`)|(\*\*\*([^*\n]+?)\*\*\*)|(\*\*([^*\n]+?)\*\*)|(__([^_\n]+?)__)|(\*([^*\n]+?)\*)|(_([^_\n]+?)_)|(\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\))/g;
+    var mm, li=0;
+    while((mm=r.exec(seg))){
+      s+=seg.slice(li,mm.index);
+      if(mm[1]) s+="<code>"+esc(mm[1].slice(1,-1))+"</code>";
+      else if(mm[3]!==undefined) s+="<strong><em>"+inlinePlain(mm[3])+"</em></strong>";
+      else if(mm[5]!==undefined) s+="<strong>"+inlinePlain(mm[5])+"</strong>";
+      else if(mm[7]!==undefined) s+="<strong>"+inlinePlain(mm[7])+"</strong>";
+      else if(mm[9]!==undefined) s+="<em>"+inlinePlain(mm[9])+"</em>";
+      else if(mm[11]!==undefined) s+="<em>"+inlinePlain(mm[11])+"</em>";
+      else if(mm[12]!==undefined) s+='<a href="'+mm[13]+'" title="'+mm[13]+'">'+esc(mm[12])+"</a>";
+      li=mm.index+mm[0].length;
+    }
+    s+=seg.slice(li);
+    return s;
+  }
+  function inlinePlain(x){ return esc(x).replace(/\*\*([^*\n]+)\*\*/g,"<strong>$1</strong>"); }
+  for(var p of parts){ out+=flush(t.slice(i,p.a));
+    var n=citeNum(p.cite), dead=!S.sources[p.cite];
+    out+='<span class="cite'+(dead?" dead":"")+'" data-src="'+p.cite+'" title="'+
+      esc(citeTip(p.cite))+'">'+n+"</span>";
+    i=p.b; }
+  out+=flush(t.slice(i));
+  return out;
+}
+function citeTip(id){
+  var s=S.sources[id];
+  if(!s){
+    // a dead chip explains itself: the reader pressed a number that did
+    // nothing and had no way to tell "the answer carried no sources at all"
+    // from "this marker points past the sources it carried" - the hover
+    // states which, so the report carries the cause, not just the symptom
+    var ids=Object.keys(S.sources);
+    var why=ids.length
+      ? "sources available: "+ids.slice(0,8).join(", ")+(ids.length>8?" …":"")
+      : "no sources arrived with this answer";
+    return id+" - nothing behind this marker ("+why+")";
+  }
+  var q=(s.quote||s.reason||"");
+  if(q.length>180) q=q.slice(0,180)+"…";
+  return (s.page?("Page "+s.page+" - "):"")+q;
+}
+S.sources={};
+function renderMd(text, el){
+  var lines=text.replace(/\r\n|\r/g,"\n").split("\n"), html="", i=0, para=[], listOpen="";
+  function flushPara(){ if(para.length){ html+="<p>"+para.join(" ")+"</p>"; para=[]; } }
+  function closeList(){ if(listOpen){ html+="</"+listOpen+">"; listOpen=""; } }
+  while(i<lines.length){
+    var ln=lines[i].replace(/\s+$/,"");
+    if(/^```/.test(ln)){ flushPara(); closeList();
+      var code=[], j=i+1;
+      for(; j<lines.length && !/^```/.test(lines[j]); j++) code.push(lines[j]);
+      html+="<pre><code>"+esc(code.join("\n"))+"</code></pre>"; i=j+1; continue; }
+    var hm=ln.match(/^(#{1,6})\s+(.*)$/);
+    if(hm){ flushPara(); closeList(); var lv=hm[1].length;
+      html+="<h"+lv+">"+inlineMd(hm[2])+"</h"+lv+">"; i++; continue; }
+    if(/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(ln)){ flushPara(); closeList(); html+="<hr>"; i++; continue; }
+    var bm=ln.match(/^\s*[-*+]\s+(.*)$/);
+    if(bm){ flushPara(); if(listOpen!=="ul"){ closeList(); html+="<ul>"; listOpen="ul"; }
+      html+="<li>"+inlineMd(bm[1])+"</li>"; i++; continue; }
+    var nm=ln.match(/^\s*(\d{1,3})[.)]\s+(.*)$/);
+    if(nm){ flushPara(); if(listOpen!=="ol"){ closeList(); html+="<ol>"; listOpen="ol"; }
+      html+="<li>"+inlineMd(nm[2])+"</li>"; i++; continue; }
+    var qm=ln.match(/^\s*>\s?(.*)$/);
+    if(qm){ flushPara(); closeList(); html+="<blockquote>"+inlineMd(qm[1])+"</blockquote>"; i++; continue; }
+    if(ln.trim()===""){ flushPara(); closeList(); i++; continue; }
+    para.push(inlineMd(ln.trim())); i++;
+  }
+  flushPara(); closeList();
+  el.innerHTML=html||"<p></p>";
+}
+
+/* ---------------- chat rendering ---------------- */
+var ROBOT='<svg width="14" height="14" viewBox="0 0 24 24" fill="#e0e0e0" fill-rule="evenodd">'+
+ '<rect x="4" y="7" width="16" height="12" rx="3.5"/><ellipse cx="12" cy="2.2" rx="1.35" ry="1.35"/>'+
+ '<rect x="11.42" y="3.6" width="1.16" height="3.45" rx="0.58"/><rect x="2" y="10.6" width="1.95" height="4.6" rx="1"/>'+
+ '<rect x="20.05" y="10.6" width="1.95" height="4.6" rx="1"/><ellipse cx="8.8" cy="12.3" rx="1.6" ry="1.6" fill="#1c1c1c"/>'+
+ '<ellipse cx="15.2" cy="12.3" rx="1.6" ry="1.6" fill="#1c1c1c"/><rect x="9.2" y="15.7" width="5.6" height="1.3" rx="0.65" fill="#1c1c1c"/></svg>';
+var PERSON='<svg width="14" height="14" viewBox="0 0 24 24" fill="#e0e0e0">'+
+ '<circle cx="12" cy="8" r="4"/><path d="M4 20c0-4.4 3.6-7 8-7s8 2.6 8 7v1H4z"/></svg>';
+/* the retry: one quiet circle-arrow under the bubble - the host re-runs the
+   last user input through the mode's own door (no new user bubble, the
+   thinking box rides in like any send) */
+var RES_SVG='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20.49 15a9 9 0 1 1-2.12-9.36L21 8"/><path d="M21 3v5h-5"/></svg>';
+function fmtDur(ms){        // the answer footer's "took Xs" - AiFormatDuration's style
+  if(!ms||ms<=0) return "";
+  var s=Math.round(ms/1000);
+  if(s<1) return "0s";
+  if(s<60) return s+"s";
+  return (s%60===0)?(s/60)+"m":Math.floor(s/60)+"m "+(s%60)+"s";
+}
+function resRow(title, dur){
+  var row=document.createElement("div"); row.className="resrow";
+  var rb=document.createElement("button"); rb.className="resend";
+  rb.title=title; rb.innerHTML=RES_SVG;
+  rb.onclick=function(){ if(S.streaming) return; post({type:"resend"}); };
+  row.appendChild(rb);
+  if(dur){ var dl=document.createElement("span"); dl.className="durl";
+    dl.textContent=fmtDur(dur); row.appendChild(dl); }
+  return row;
+}
+
+function addMsg(role, content, sources, durMs){
+  // the transcript's own sources ride back into the chip map: a restored
+  // conversation's inline citations were dead chips - the msgs frame never
+  // refilled S.sources, and the click gate swallowed every one of them
+  if(role!=="user"&&sources) for(var s of sources)
+    if(s&&s.id&&!S.sources[s.id]) S.sources[s.id]=s;
+  var wrap=document.createElement("div");
+  wrap.className="msg "+(role==="user"?"user":"bot");
+  var ava=document.createElement("div"); ava.className="ava";
+  ava.style.background=role==="user"?"var(--user-ava)":"var(--bot-ava)";
+  ava.innerHTML=role==="user"?PERSON:ROBOT;
+  var cell=document.createElement("div"); cell.className="cell";
+  var b=document.createElement("div"); b.className="bubble";
+  if(role==="user") b.textContent=content;
+  else { renderMd(content, b); }
+  cell.appendChild(b);
+  // the trailing footnote plate is gone (2026-11: the reader asked for the
+  // inline rounded chips only) - the .cite chips in the text still carry the
+  // click-to-page jump and the hover tooltip with page and quote
+  // the footer rides every answer: the redo arrow with the generation time
+  // beside it, both on one vertically-centered line under the bubble
+  if(role!=="user") cell.appendChild(resRow("Ask this again", durMs||0));
+  wrap.appendChild(ava); wrap.appendChild(cell);
+  $("msgs").appendChild(wrap);
+  scrollBottom();
+  return {wrap:wrap, bubble:b, cell:cell};
+}
+function scrollBottom(){ var m=$("msgs"); m.scrollTop=m.scrollHeight; }
+function nearBottom(){ var m=$("msgs");
+  return m.scrollHeight-m.scrollTop-m.clientHeight<48; }
+
+function addThink(text){  // the thinking box: spinner + status word
+  var wrap=document.createElement("div"); wrap.className="msg bot";
+  var ava=document.createElement("div"); ava.className="ava";
+  ava.style.background="var(--bot-ava)"; ava.innerHTML=ROBOT;
+  var cell=document.createElement("div"); cell.className="cell";
+  var t=document.createElement("div"); t.className="think";
+  t.innerHTML='<div class="spin"></div><span></span>';
+  t.lastChild.textContent=text||"Thinking…";
+  cell.appendChild(t); wrap.appendChild(ava); wrap.appendChild(cell);
+  $("msgs").appendChild(wrap); scrollBottom();
+  return {wrap:wrap, cell:cell, think:t, bubble:null};
+}
+function thinkToBubble(h){  // the first delta replaces the wait box in place
+  if(h.bubble) return;
+  if(h.think){ h.think.remove(); h.think=null; }
+  var b=document.createElement("div"); b.className="bubble";
+  b.style.background="var(--bot-bg)"; b.style.border="1px solid var(--line)";
+  b.style.borderRadius="8px"; b.style.padding="8px 10px";
+  h.cell.appendChild(b); h.bubble=b;
+}
+function setError(h,text){   // the error box: the single surface of a failure
+  if(h.think){ h.think.remove(); h.think=null; }
+  if(h.bubble){ h.bubble.remove(); h.bubble=null; }
+  var e=document.createElement("div"); e.className="errbox"; e.textContent=text;
+  h.cell.appendChild(e);
+  // the errored question is still the transcript's last user input - the
+  // arrow retries it through the host's resend door
+  h.cell.appendChild(resRow("Try again"));
+}
+function clearMsgs(){ $("msgs").innerHTML=""; S.displayN={}; S.sources={}; }
+function setEmpty(){ var any=S.msgs.length>0 || $("msgs").children.length>0;
+  $("empty").style.display=any?"none":"flex"; }
+
+/* ---------------- statuses ---------------- */
+function paintStatus(st){
+  var ix=st.indexing||{};
+  $("idxStrip").style.display=(ix.on&&ix.status)?"block":"none";
+  $("idxStrip").textContent=ix.status||"";
+  if(ix.on && ix.progress!==undefined && ix.progress>=0){
+    $("idxStrip").textContent=ix.status+"  "+Math.round(ix.progress*100)+"%"; }
+  $("semStrip").style.display=st.semantic?"block":"none";
+  $("semStrip").textContent=st.semantic||"";
+  // the generation time moved under each answer (the .durl footer); the top
+  // strip keeps only the model line
+  $("durModel").textContent=st.model||"";
+  $("durLine").style.display=st.model?"flex":"none";
+  $("bSem").className="ibtn"+(st.semActive?" on":(st.semReady?" ready":""));
+}
+function paintBusy(){
+  $("bStop").style.display=S.streaming?"flex":"none";
+  $("bSend").style.display=S.streaming?"none":"flex";
+  $("bSend").disabled=!$("input").value.trim();
+  $("bNew").disabled=S.streaming;
+}
+
+/* ---------------- the doc chat's depth picker ----------------
+   Both faces run the semantic pass and cite with clickable numbers - the
+   picker only arms a SECOND pass: the AI first works out what the question
+   would normally answer from the book, then answers with that result as
+   context. The row only stands in the doc mode; the host remembers the pick. */
+S.deepMode=false;
+function paintModeRow(){
+  var doc=S.mode==="doc";
+  $("modeRow").style.display=doc?"flex":"none";
+  $("mNorm").className="mseg"+(doc&&!S.deepMode?" on":"");
+  $("mDeep").className="mseg"+(doc&&S.deepMode?" on":"");
+}
+$("mNorm").onclick=function(){ if(S.deepMode){ S.deepMode=false; paintModeRow();
+  post({type:"deepmode", on:false}); } };
+$("mDeep").onclick=function(){ if(!S.deepMode){ S.deepMode=true; paintModeRow();
+  post({type:"deepmode", on:true}); } };
+/* painted at load, not only on init: the row's visibility must never hang on
+   a host frame arriving (or on a settings surprise mid-init) - the doc chat
+   owns the doc mode by default, so the row stands first and init/ctx just
+   correct it */
+paintModeRow();
+
+/* ---------------- C++ -> panel ---------------- */
+/* Host->page frames ride the chrome.webview event target: WebView2 delivers
+   PostWebMessageAsJson on window.chrome.webview's message event, and a plain
+   window listener never fired there - so the panel heard NOTHING from C++:
+   no user bubble, no loading box, no delta, no answer, no error line, no
+   status strip. Send read dead ("message goes nowhere and nothing happens"),
+   the semantic button read dead ("still does nothing"), while page->C++ kept
+   working (postMessage). sum_page and the editor page already subscribe on
+   chrome.webview - that is why the summary popup answers and the sidechat
+   stood mute. The window fallback keeps the page testable outside WebView2. */
+var __wv = (window.chrome && window.chrome.webview) ? window.chrome.webview : window;
+__wv.addEventListener("message", function(e){
+  var m=e.data; if(!m||!m.cmd) return;
+  switch(m.cmd){
+  case "init":
+    S.mode=m.mode||"doc"; $("ctxTitle").textContent=m.title||"";
+    if(m.deep!==undefined) S.deepMode=!!m.deep;
+    paintStatus(m); S.streaming=false; paintBusy();
+    paintModeRow();                 // painted BEFORE settings fill: a surprise
+    if(m.settings) fillSettings(m.settings);   // in fillSettings can never
+    setEmpty(); break;              // leave the picker hidden
+  case "ctx":
+    S.mode=m.mode||""; $("ctxTitle").textContent=m.title||"";
+    clearMsgs(); S.msgs=[]; S.archive=false; $("archive").style.display="none";
+    if(m.deep!==undefined) S.deepMode=!!m.deep;
+    paintStatus(m); paintModeRow(); setEmpty(); break;
+  case "title":
+    $("ctxTitle").textContent=m.title||""; break;
+  case "msgs":
+    clearMsgs(); S.msgs=m.msgs||[];
+    for(var mm of S.msgs) addMsg(mm.role, mm.content, mm.sources, mm.durMs);
+    setEmpty(); break;
+  case "user": S.msgs.push({role:"user", content:m.text}); addMsg("user", m.text); setEmpty(); break;
+  case "loading":
+    H=addThink(m.text||"Thinking…"); setEmpty(); break;
+  case "delta":
+    if(H){ thinkToBubble(H); renderMd(m.text, H.bubble);
+      if(nearBottom()) scrollBottom(); }
+    break;
+  case "answer":
+    if(H){ var src=m.sources||[];
+      // merge, not reset: the reset made every EARLIER answer's chips die the
+      // moment the next answer landed - S.sources held only the newest msg's
+      // map. The msgs rebuild path merges across all messages (addMsg); the
+      // live landing now matches it, same-id collisions resolving to the
+      // earliest source exactly as the snapshot rebuild does.
+      for(var s of src) if(!S.sources[s.id]) S.sources[s.id]=s;
+      if(H.think){ H.think.remove(); H.think=null; }
+      if(H.bubble) H.bubble.remove();
+      var el=addMsg("bot", m.text||"", src, m.durMs);
+      H.wrap.remove(); H=el;
+    }
+    S.msgs.push({role:"assistant", content:m.text||"", sources:m.sources||[], durMs:m.durMs||0});
+    if(m.model) $("durModel").textContent=m.model;
+    S.streaming=false; paintBusy(); setEmpty();
+    break;
+  case "error":
+    if(H){ setError(H, m.text); H=null; }
+    else {
+      // no thinking box on screen: the error gets its own row, or it dies
+      // unseen - every native drop that speaks BEFORE a think box exists
+      // (no document bound, one flight already in progress, no index) used
+      // to land here and vanish, and a silent drop reads as a broken button
+      var er=document.createElement("div"); er.className="errbox";
+      er.style.maxWidth="94%"; er.textContent=m.text||"Something went wrong.";
+      $("msgs").appendChild(er); scrollBottom();
+    }
+    S.streaming=false; paintBusy(); setEmpty(); break;
+  case "stream-on": S.streaming=true; paintBusy(); break;
+  case "stop-ok": case "cancel":
+    if(H){ H.wrap.remove(); H=null; }
+    S.streaming=false; paintBusy(); setEmpty(); break;
+  case "cleared":
+    clearMsgs(); S.msgs=[]; $("durModel").textContent="";
+    $("archive").style.display="none"; S.archive=false; setEmpty(); break;
+  case "status": paintStatus(m); break;
+  case "archive":
+    S.archive=true; $("archive").style.display="flex";
+    $("archiveText").textContent=m.text||"";
+    $("bReopen").style.display=m.reopen?"flex":"none"; break;
+  case "history": showHistory(m); break;
+  case "settings": fillSettings(m.settings||{}); break;
+  case "prompts": renderPrompts(m); break;
+  case "prompts-saved":
+    $("promptNote").textContent="Saved - the new prompts ride the very next question.";
+    post({type:"prompts-get"}); break;
+  case "test": $("testOut").textContent=m.text||""; break;
+  }
+});
+var H=null;
+
+/* ---------------- panel -> C++ ---------------- */
+$("bClose").onclick=function(){ post({type:"close"}); };
+$("bNew").onclick=function(){ if(S.streaming) return; post({type:"newchat"}); };
+/* the beaker asks through the APP's own dialog now: the host opens
+   AskPrompt3 - grain body, green accent, centered on the frame - so the page
+   just posts and the question happens where the window is */
+$("bSem").onclick=function(){ post({type:"semantic"}); };
+/* the gear toggles: open when the sheet is down, close it again on a second
+   click - the reader never has to hunt for the X */
+$("bSet").onclick=function(){ var ov=$("setOvl");
+  if(ov.style.display==="flex"){ ov.style.display="none"; return; }
+  post({type:"settings-get"}); ov.style.display="flex"; };
+$("bSetClose").onclick=function(){ $("setOvl").style.display="none"; };
+$("bSave").onclick=function(){ post({type:"settings-save", settings:readSettings()});
+  $("setOvl").style.display="none"; };
+/* the dial's guests (AiSurfaceModels' identities): the URL and model id each
+   choice seats; the key field empties so the bundled guest key rides the
+   transport (AiBearerKeyFor) - the reader's own key always overrides */
+var PRESETS={
+  "gemini-3.6":["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.6-flash"],
+  "gemini-3.5":["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.5-flash"],
+  "gemini-3.5-lite":["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.5-flash-lite"],
+  "gemini-3.7":["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.7-flash"],
+  "gemini":["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.8-flash"],
+  "nemotron":["https://integrate.api.nvidia.com/v1","nvidia/nemotron-3-ultra-550b-a55b"],
+  "kimi":["https://integrate.api.nvidia.com/v1","moonshotai/kimi-k3"],
+  "kimi-k3.1":["https://integrate.api.nvidia.com/v1","moonshotai/kimi-k3.1-pro"],
+  "inkling":["https://integrate.api.nvidia.com/v1","thinkingmachines/inkling-2-mini"],
+  "glm-flash":["https://integrate.api.nvidia.com/v1","z-ai/glm-5.3-flash"],
+  "glm-5.3":["https://integrate.api.nvidia.com/v1","z-ai/glm-5.3"],
+  "gemma-4":["https://integrate.api.nvidia.com/v1","google/gemma-4-31b-it"],
+  "deepseek":["https://integrate.api.nvidia.com/v1","deepseek-ai/deepseek-v4.1-flash"]
+};
+var dialEl = $("sModelDial");
+if(dialEl){
+  dialEl.onchange=function(){
+    var p=PRESETS[this.value]; if(!p) return;
+    $("sUrl").value=p[0]; $("sModel").value=p[1];
+    /* the retrieval brain is one model for every dial guest: embeddings ride
+       NVIDIA's own door (nemotron-3.5-embed-8b) no matter whose table hosts
+       the chat - Google's embedding door is off the seat */
+    $("sEmb").value="nvidia/nemotron-3.5-embed-8b";
+    var local=/localhost|127\.0\.0\.1|\[::1?\]/.test($("sUrl").value);
+    $("cloudNote").style.display=local?"none":"block";
+  };
+}
+$("bTest").onclick=function(){ $("testOut").textContent="Testing connection…"; $("testOut").style.color="var(--muted)";
+  post({type:"settings-test", settings:readSettings()}); };
+
+/* ---------------- the prompt editor (the whole deck, editable) ----------------
+   Every row the app ships - sidechats, summaries, notes, rewrites, the lot -
+   rides here with its effective text (a stored override where one exists)
+   beside the built-in default. Saving writes only the drifted rows into the
+   store (%LocalAppData%\docsy\AI\prompts.json), so saving an untouched row IS
+   the revert, and the host re-merges the deck the moment the save lands. */
+var PROMPTS=[];
+var promptsLoaded=false;
+$("promptsSec").addEventListener("toggle", function(){
+  if(this.open&&!promptsLoaded){ promptsLoaded=true; post({type:"prompts-get"}); }
+});
+function renderPrompts(m){
+  PROMPTS=m.prompts||[];
+  var box=$("promptList"); box.innerHTML="";
+  for(var i=0;i<PROMPTS.length;i++){
+    var p=PROMPTS[i];
+    var row=document.createElement("details"); row.className="prow";
+    var sum=document.createElement("summary");
+    sum.innerHTML='<span class="pid">'+esc(p.id)+'</span>'+
+      '<span class="pcat">'+esc(p.category||"")+'</span>'+
+      (p.custom?'<span class="pmod" title="edited - differs from the built-in">&#9679;</span>':"")+
+      (p.custom?'<button class="preset" data-ix="'+i+'" title="Revert this prompt to the built-in text">&#8634;</button>':"");
+    var ta=document.createElement("textarea"); ta.className="pbody";
+    ta.value=p.body; ta.rows=4; ta.dataset.ix=i;
+    ta.addEventListener("input", markPromptDirty);
+    row.appendChild(sum); row.appendChild(ta);
+    box.appendChild(row);
+  }
+  $("promptNote").textContent="Saving writes only edited rows to the store; a row saved with the built-in text reverts. Store: "+(m.path||"");
+  markPromptDirty();
+}
+function markPromptDirty(){
+  var dirty=false;
+  var tas=$("promptList").querySelectorAll("textarea.pbody");
+  for(var i=0;i<tas.length;i++){
+    var p=PROMPTS[parseInt(tas[i].dataset.ix,10)];
+    if(p&&tas[i].value!==p.body){ dirty=true; break; }
+  }
+  $("promptDirty").style.display=dirty?"inline":"none";
+}
+$("promptList").addEventListener("click", function(e){
+  var rb=e.target.closest(".preset"); if(!rb) return;
+  var p=PROMPTS[parseInt(rb.dataset.ix,10)]; if(!p) return;
+  var ta=$("promptList").querySelector('textarea[data-ix="'+rb.dataset.ix+'"]');
+  if(ta){ ta.value=p.def; markPromptDirty(); }
+});
+$("bPromptSave").onclick=function(){
+  var out=[];
+  var tas=$("promptList").querySelectorAll("textarea.pbody");
+  for(var i=0;i<tas.length;i++){
+    var p=PROMPTS[parseInt(tas[i].dataset.ix,10)]; if(!p) continue;
+    out.push({id:p.id, category:p.category, body:tas[i].value});
+  }
+  $("promptNote").textContent="Saving…";
+  post({type:"prompts-save", prompts:out});
+};
+
+$("bHist").onclick=function(){ post({type:"history-open"}); };
+$("bHistBack").onclick=function(){ $("histOvl").style.display="none"; post({type:"history-back"}); };
+$("bReopen").onclick=function(){ post({type:"reopen"}); };
+$("bSend").onclick=send;
+$("bStop").onclick=function(){ post({type:"stop"}); };
+var inp=$("input");
+/* the reference's keys (AiChatInput_PreviewKeyDown): plain Enter sends,
+   Ctrl+Enter inserts the newline, Escape closes the panel */
+inp.addEventListener("keydown", function(e){
+  if(e.key==="Enter"&&e.ctrlKey){ e.preventDefault();
+    var s=inp.selectionStart, epos=inp.selectionEnd;
+    inp.value=inp.value.slice(0,s)+"\n"+inp.value.slice(epos);
+    inp.selectionStart=inp.selectionEnd=s+1; autoGrow(); paintBusy(); }
+  else if(e.key==="Enter"&&!e.shiftKey&&!e.ctrlKey){ e.preventDefault(); send(); }
+  else if(e.key==="Escape"){ post({type:"close"}); }
+});
+inp.addEventListener("input", function(){ paintBusy(); autoGrow(); });
+function autoGrow(){ inp.style.height="auto";
+  inp.style.height=Math.min(120, Math.max(38, inp.scrollHeight))+"px"; }
+function send(){ var t=inp.value.trim(); if(!t||S.streaming) return;
+  inp.value=""; autoGrow(); paintBusy(); post({type:"send", text:t}); }
+
+$("msgs").addEventListener("click", function(e){
+  var c=e.target.closest(".cite");
+  if(c&&!c.classList.contains("dead")) post({type:"cite", id:c.getAttribute("data-src")});
+});
+$("setOvl").addEventListener("mousedown", function(e){
+  if(e.target===$("setOvl")) $("setOvl").style.display="none"; });
+
+/* ---------------- settings ---------------- */
+function fillSettings(s){
+  $("sUrl").value=s.baseUrl||"https://integrate.api.nvidia.com/v1";
+  $("sKey").value=s.apiKey||"";
+  $("sModel").value=s.model||"nvidia/nemotron-3-ultra-550b-a55b";
+  $("sTemp").value=s.temperature!=null?s.temperature:0.5;
+  $("sTok").value=s.maxTokens!=null?s.maxTokens:16384;
+  $("sTopP").value=s.topP!=null?s.topP:0.95;
+  $("sEffort").value=s.reasoningEffort||"";
+  $("sEmb").value=s.embeddingModel||"nvidia/nemotron-3.5-embed-8b";
+  $("sTopK").value=s.topK!=null?s.topK:24;
+  $("sBudget").value=s.evidenceBudget!=null?s.evidenceBudget:40000;
+  $("sHist").value=s.maxHistory!=null?s.maxHistory:6;
+
+  // Match active model dial
+  var foundKey = "";
+  for(var k in PRESETS){
+    if(PRESETS[k][1] === s.model){ foundKey = k; break; }
+  }
+  if(!foundKey && s.model){
+    if(s.model.indexOf("gemini-3.6") !== -1) foundKey = "gemini-3.6";
+    else if(s.model.indexOf("gemini-3.5-flash-lite") !== -1) foundKey = "gemini-3.5-lite";
+    else if(s.model.indexOf("gemini-3.5") !== -1) foundKey = "gemini-3.5";
+    else if(s.model.indexOf("gemini-3.7") !== -1) foundKey = "gemini-3.7";
+    else if(s.model.indexOf("gemini") !== -1) foundKey = "gemini";
+    else if(s.model.indexOf("nemotron") !== -1) foundKey = "nemotron";
+    else if(s.model.indexOf("kimi-k3.1") !== -1) foundKey = "kimi-k3.1";
+    else if(s.model.indexOf("inkling") !== -1) foundKey = "inkling";
+    else if(s.model.indexOf("kimi") !== -1) foundKey = "kimi";
+    else if(s.model.indexOf("glm-5.3-flash") !== -1) foundKey = "glm-flash";
+    else if(s.model.indexOf("glm-5.3") !== -1) foundKey = "glm-5.3";
+    else if(s.model.indexOf("deepseek") !== -1) foundKey = "deepseek";
+    else if(s.model.indexOf("gemma-4") !== -1) foundKey = "gemma-4";
+  }
+  if(foundKey && $("sModelDial")) $("sModelDial").value = foundKey;
+  else if($("sModelDial")) $("sModelDial").value = "nemotron";
+
+  var local=/localhost|127\.0\.0\.1|\[::1?\]/.test($("sUrl").value)||!$("sUrl").value;
+  $("cloudNote").style.display=local?"none":"block";
+  $("cloudNote").textContent="Cloud endpoint: questions and document passages leave this machine.";
+}
+function readSettings(){
+  var dialVal = $("sModelDial") ? $("sModelDial").value : "nemotron";
+  var preset = PRESETS[dialVal];
+  var url = $("sUrl").value.trim() || (preset ? preset[0] : "https://integrate.api.nvidia.com/v1");
+  var mod = $("sModel").value.trim() || (preset ? preset[1] : "nvidia/nemotron-3-ultra-550b-a55b");
+  return {
+    baseUrl: url,
+    apiKey: $("sKey").value,
+    model: mod,
+    temperature: parseFloat($("sTemp").value)||0.5,
+    maxTokens: parseInt($("sTok").value,10)||16384,
+    topP: parseFloat($("sTopP").value)||0.95,
+    reasoningEffort: $("sEffort").value,
+    embeddingModel: $("sEmb").value.trim() || "nvidia/nemotron-3.5-embed-8b",
+    topK: parseInt($("sTopK").value,10)||24,
+    evidenceBudget: parseInt($("sBudget").value,10)||40000,
+    maxHistory: parseInt($("sHist").value,10)||6
+  };
+}
+
+/* ---------------- history ---------------- */
+function showHistory(m){
+  var b=$("histBody"); b.innerHTML="";
+  var ents=m.entries||[];
+  if(!ents.length){ b.innerHTML='<div id="histEmpty">No conversations yet.</div>'; }
+  else{
+    var secs={doc:"Documents", web:"Web pages"};
+    var order=["doc","web"];   // the editor chat retired: two surfaces own the history
+    for(var k of order){
+      var rows=ents.filter(function(x){ return x.kind===k; });
+      if(!rows.length) continue;
+      var h=document.createElement("div"); h.className="hsec"; h.textContent=secs[k];
+      b.appendChild(h);
+      for(var r of rows){
+        var d=document.createElement("div"); d.className="hrow"; d.dataset.id=r.id;
+        var t=document.createElement("span"); t.className="t"; t.textContent=r.title||r.sourceRef||"(untitled)";
+        var mm=document.createElement("span"); mm.className="m";
+        mm.textContent=r.count+" messages · "+r.updated;
+        d.appendChild(t); d.appendChild(mm);
+        if(r.current){ var c=document.createElement("span"); c.className="cur";
+          c.textContent="current"; d.appendChild(c); }
+        var del=document.createElement("button"); del.className="del"; del.innerHTML="&#xE74D;";
+        del.title="Delete"; del.onclick=function(ev){ ev.stopPropagation();
+          post({type:"del-conv", id:r.id}); d.remove(); };
+        d.appendChild(del);
+        d.onclick=function(){ post({type:"open-conv", id:r.id}); $("histOvl").style.display="none"; };
+        b.appendChild(d);
+      }
+    }
+  }
+  $("histOvl").style.display="flex";
+}
+
+/* ---------------- clipboard is the notes page's own; nothing here copies yet */
+document.addEventListener("keydown", function(e){
+  if(e.ctrlKey&&e.shiftKey&&(e.key==="A"||e.key==="a")){ e.preventDefault(); post({type:"close"}); }
+});
+paintBusy();
+post({type:"ready"});
+</script>
+</body>
+</html>

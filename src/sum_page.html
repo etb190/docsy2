@@ -1,0 +1,2270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Page Summary</title>
+<style>
+/* Avalanche's Page Summary navigator (Features/Summary/SummaryWindow), ported verbatim.
+   The DialogChrome.Frame card: 40px title bar with "docsy - Page Summary" wordmark,
+   AI test beaker, digest font chips and red close mark right.
+   Row 0: reading navigator in ONE row - Ping + Recap bookending left of stepper,
+   Discord + Buffer bookending right of stepper.
+   Row 1: Start (dark green) & Reset (dark blue) buttons.
+   Row 2: Range chips (1..100, All), Word ceiling, Language, Book genre dropdowns,
+   the bookmark star.
+   Row 3: Typeset justified digest with word hover plate (#B31B5E20 / #E60F3D14) & empty state.
+   Row 4: Hairline rule.
+   Row 5: Status bar (progress/counts, model, buffer state, pages left).
+   Palette = Themes/Dark.xaml. */
+:root {
+  color-scheme: dark;   /* the family's dark face for every NATIVE surface the
+                           engine paints: the select dropdown lists, scrollbars,
+                           form chrome - without it Chromium hands back light-mode
+                           white popups for the dropdowns this card uses */
+  --bg:#1c1c1c; --pane:#3a3a3a; --rowhover:#404040; --line:#2e2e2e;
+  --cardborder:#454545; --primary:#1ea54c; --text:#e0e0e0; --muted:#a0a0a0;
+  --dim:#6a6a6a; --danger:#ef4444; --selbg:#1c5e38; --selfg:#ffffff;
+  --startbg:#1b5e20; --startline:#0f3d14; --resetbg:#0d47a1; --resetline:#08306b;
+  --platebg:rgba(27, 94, 32, 0.70); --plateedge:rgba(15, 61, 20, 0.90);
+  --digest:13px;
+}
+/* The card carries its own backdrop: a windowed CHILD surface has no DWM
+   redirection of its own, so per-pixel transparency against the frame's
+   paint is not composable - the top-level window era could let the grain
+   show through, the overlay era cannot, and a transparent pixel would
+   expose the frame's stale paint. The plate is #141414, the family's
+   floating-surface base, one step under the card so it still floats - and
+   the script below bakes the chrome's own noise tile over both, the same
+   grain every pane of the frame lays down. */
+*{box-sizing:border-box; margin:0; padding:0;}
+html,body{height:100%; overflow:hidden;}
+body{background:#141414; color:var(--text); font-family:"Segoe UI",sans-serif;
+  font-size:13px; -webkit-user-select:none; user-select:none; cursor:default;}
+::-webkit-scrollbar{width:10px;}
+::-webkit-scrollbar-thumb{background:#3a3a3a; border-radius:5px; border:2px solid transparent;
+  background-clip:padding-box;}
+::-webkit-scrollbar-thumb:hover{background:#4a4a4a; background-clip:padding-box;}
+#app{display:flex; flex-direction:column; height:100%;}
+#body{flex:1 1 auto; display:flex; flex-direction:column; min-height:0;}
+.row{flex:0 0 auto;}
+
+/* ---- Title Bar (DialogChrome) ---- */
+#titlebar{flex:0 0 auto; height:40px; display:flex; align-items:center;
+  border-bottom:1px solid var(--line);}
+#mark{margin-left:16px; white-space:nowrap;}
+#mark b{color:var(--primary); font-size:16.5px; font-weight:700; letter-spacing:.2px;}
+#mark span{font-family:Consolas,monospace; font-size:14px; color:var(--muted);
+  margin-left:4px; vertical-align:baseline;}
+#tbtns{margin-left:auto; display:flex; align-items:center; padding-right:6px;}
+.tbtn{width:24px; height:24px; margin-left:6px; background:var(--pane);
+  border:1px solid var(--cardborder); border-radius:4px; color:var(--text);
+  font-family:"Segoe MDL2 Assets"; font-size:11px; line-height:1; cursor:pointer;
+  padding:0; display:flex; align-items:center; justify-content:center;
+  transition:background 0.1s;}
+.tbtn:hover{background:var(--rowhover);}
+.tbtn:active{background:var(--selbg); color:var(--selfg);}
+.tbtn.close{margin-left:8px; color:var(--danger);}
+.tbtn.close:hover{background:var(--danger); color:#fff;}
+.tbtn.close:active{background:var(--danger); color:#fff;}
+
+/* ---- Row 0: The Reading Navigator ---- */
+#nav{display:flex; align-items:center; justify-content:center; gap:0; margin:12px 14px 0;}
+.nav-gap{width:10px; flex-shrink:0;}
+.nbtn{width:28px; height:28px; border:1px solid var(--cardborder); background:transparent;
+  color:var(--text); font-family:"Segoe MDL2 Assets"; font-size:11px; cursor:pointer; border-radius:4px;
+  display:flex; align-items:center; justify-content:center;}
+.nbtn:hover{background:var(--rowhover);}
+.nbtn:active{background:var(--selbg); color:var(--selfg);}
+.nbtn:disabled{opacity:.35; cursor:default;}
+#startBox{width:82px; height:28px; margin:0 5px; background:var(--pane); color:var(--text);
+  border:1px solid var(--cardborder); border-radius:4px; font-size:13px; font-weight:600;
+  text-align:center; outline:none; user-select:text;}
+#startBox:focus{border-color:var(--selfg);}
+/* The C chip lights the navigator's own box: custom mode tints it so the eye
+   knows the pair inside speaks the free X-X road, not the lone start page. */
+#startBox.custom{border-color:var(--selfg); background:#242424;}
+
+/* iOS-style toggle switches (TestModeToggle in Avalanche) */
+.sw-wrap{display:flex; align-items:center; cursor:pointer; user-select:none;}
+.sw{width:40px; height:22px; border-radius:11px; background:var(--rowhover);
+  border:1px solid var(--cardborder); position:relative;
+  transition:background-color .15s ease, border-color .15s ease; flex-shrink:0;}
+.sw:hover{border-color:var(--selfg);}
+.sw.on{background:var(--selbg); border-color:var(--selbg);}
+.sw-thumb{width:16px; height:16px; border-radius:50%; background:#ffffff; position:absolute;
+  top:2px; left:3px; box-shadow:0 1px 3px rgba(0,0,0,.35); transition:transform .15s ease;}
+.sw.on .sw-thumb{transform:translateX(18px);}
+.sw-lbl{font-size:11.5px; font-weight:700; color:var(--text); line-height:22px;}
+.sw-lbl.left{margin-right:7px;}
+.sw-lbl.right{margin-left:7px;}
+
+/* ---- Row 1: Start and Reset Actions ---- */
+#actions{display:flex; gap:8px; margin:8px 14px 0;}
+#bStart{flex:1; height:28px; background:var(--startbg); border:1px solid var(--startline);
+  color:#fff; font-weight:600; font-size:12px; border-radius:4px; cursor:pointer;
+  transition:opacity .1s;}
+#bStart:hover{opacity:.88;}
+#bStart:active{opacity:.75;}
+#bReset{flex:1; height:28px; background:var(--resetbg); border:1px solid var(--resetline);
+  color:#fff; font-weight:600; font-size:12px; border-radius:4px; cursor:pointer;
+  transition:opacity .1s;}
+#bReset:hover{opacity:.88;}
+#bReset:active{opacity:.75;}
+#bStart:disabled,#bReset:disabled{opacity:.35; cursor:default;}
+
+/* ---- Row 2: Range Chips & Selects ---- */
+#rangeWrap{display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:6px;
+  margin:7px 14px 2px;}
+#rangePanel{display:flex; align-items:center; justify-content:center; gap:5px;}
+.range-divider{width:1px; height:20px; background:var(--cardborder); margin:0 4px; opacity:0.7;}
+#comboPanel{display:flex; align-items:center; justify-content:center; gap:8px;}
+#chipsWeb{display:flex; align-items:center; justify-content:center; gap:8px;
+  margin:6px 14px 2px;}
+.chip{height:28px; min-width:38px; padding:0 9px; font-size:11.5px; font-weight:600;
+  border:1px solid var(--cardborder); background:transparent; color:var(--muted);
+  border-radius:4px; cursor:pointer;}
+.chip:hover{background:var(--rowhover); color:var(--text);}
+.chip.on{background:var(--selbg); border-color:var(--selfg); color:var(--selfg);}
+select{
+  appearance:none;
+  -webkit-appearance:none;
+  height:28px;
+  background-color:#2b2b2b;
+  color:#e0e0e0 !important;
+  border:1px solid #3f3f3f;
+  border-radius:4px;
+  font-size:11.5px;
+  font-family:inherit;
+  font-weight:500;
+  outline:none;
+  cursor:pointer;
+  padding:0 24px 0 8px;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='%23a0a0a0' d='M0 0l5 5 5-5z'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;
+  background-position:right 8px center;
+  box-sizing:border-box;
+}
+select:hover{background-color:#333333; border-color:#505050;}
+select:focus{border-color:var(--selfg);}
+select option{background-color:#242424; color:#e0e0e0;}
+#words{width:90px;} #lang{width:112px;} #genre{width:150px;} #speed{width:72px;} #prompt{width:150px;}
+#wordsW{width:90px;} #langW{width:112px;}
+
+/* ---- Row 3: The Digest (Justified Typeset Page) ---- */
+#digestWrap{flex:1 1 auto; margin:6px 14px 2px; position:relative; min-height:0;}
+#digest{height:100%; overflow-y:auto; user-select:text; cursor:auto; line-height:1.55;
+  font-size:var(--digest); padding-right:4px;}
+#digest p{text-align:justify; margin:0 0 8px;}
+/* Every chrome button answers the hover with a hand - the word popup's three
+   included. And while Ctrl is down the whole digest reads as grabbable: the
+   hand replaces the I-beam, saying the popup is one press away now - Ctrl
+   alone pins it over the standing selection, Ctrl+click still pins it over a
+   bare word. */
+button{cursor:pointer;}
+body.ctrlhover #digest{cursor:pointer;}
+#digest h1,#digest h2,#digest h3{color:var(--primary); font-weight:600; margin:10px 0 4px;}
+#digest h1{font-size:1.23em;} #digest h2{font-size:1.12em;} #digest h3{font-size:1.04em;}
+#digest code{font-family:Consolas,monospace; font-size:.92em; background:var(--rowhover);
+  border-radius:3px; padding:1px 4px;}
+#digest pre{background:var(--rowhover); border:1px solid var(--line); border-radius:4px;
+  padding:8px; margin:6px 0; overflow-x:auto;}
+#digest ul,#digest ol{margin:0 0 8px; padding-left:22px;}
+#digest blockquote{border-left:2px solid var(--line); padding:2px 10px; margin:6px 0;
+  color:var(--muted); font-style:italic;}
+#digest hr{border:0; border-top:1px solid var(--line); margin:8px 0;}
+/* The digest speaks the language it was written in: an Arabic summary lays
+   itself out right-to-left - headers lean right, lists count from the right,
+   the quote bar hugs the right edge, and the stream GROWS from the right as
+   the model writes. The direction rides the .md wrapper, so the scrollbar
+   stays at the window edge and the reader's muscle memory keeps its seat. */
+#digest .md[dir="rtl"] p{text-align:justify;}
+#digest .md[dir="rtl"] h1,#digest .md[dir="rtl"] h2,#digest .md[dir="rtl"] h3{text-align:right;}
+#digest .md[dir="rtl"] ul,#digest .md[dir="rtl"] ol{padding-right:22px; padding-left:0;}
+#digest .md[dir="rtl"] blockquote{border-left:0; border-right:2px solid var(--line);}
+
+/* Floating Word Hover Plate (DigestWordHighlightAdorner in Avalanche). The
+   same green rides a pin: Ctrl pins the popup and the plate stands over the
+   pinned word or selection through everything short of the user's own plain
+   click on the card's content or a new highlight - popup folds, Esc, the
+   card closing, an app restart, even a reboot (the pin rides the host's
+   settings.json seat). Hover borrows the plate only when no pin is standing.
+   The plate sits ABOVE the gold keeper (z 12 over 11): hovering any word -
+   the bookmarked one included - shows the green, bookmarking is no
+   exception to the hover. */
+#wordPlate{position:absolute; pointer-events:none; background:var(--platebg);
+  border:1px solid var(--plateedge); border-radius:3px; display:none; z-index:12;
+  box-sizing:border-box;}
+
+/* The reader's own light: the green that walks the words while the voice
+   reads them. A fill, not the pin's outline - it sits ABOVE the pin's green
+   (the pin is where the read started, the light is where the voice is now). */
+#readPlate{position:absolute; pointer-events:none; background:rgba(60,205,80,.32);
+  outline:1px solid rgba(60,205,80,.6); border-radius:2px; display:none;
+  z-index:13; box-sizing:border-box;}
+
+/* The word plate's action popup (Avalanche's Ctrl-over-a-word popup): three
+   buttons - Define, Explain, Search - and an answer that unfolds inside the
+   card. The pinned word keeps its plate while the popup stands. */
+#wordPop{position:absolute; display:none; flex-direction:column; z-index:20;
+  background:#252525; border:1px solid #3d3d3d; border-radius:8px;
+  box-shadow:0 6px 22px rgba(0,0,0,.55); padding:6px; gap:4px;
+  min-width:252px; max-width:340px;}
+#wordPop .wpRow{display:flex; gap:4px;}
+#wordPop .wpBtn{flex:1; background:var(--rowhover); color:var(--text); border:1px solid var(--line);
+  border-radius:5px; padding:5px 10px; font-size:11.5px; cursor:pointer; font-family:inherit;}
+#wordPop .wpBtn:hover{background:#505050; border-color:#606060;}
+#wordPop .wpPlay{width:100%; margin-top:6px; display:flex; align-items:center; justify-content:center; gap:7px;
+  background:#1e8e3e; color:#fff; border:1px solid #2aa14a; border-radius:8px;
+  padding:7px 10px; font-size:12.5px; font-weight:600; cursor:pointer; letter-spacing:.2px;}
+#wordPop .wpPlay:hover{background:#23a047; border-color:#31b754;}
+#wordPop .wpPlay svg{flex:0 0 auto;}
+#wordAns{display:none; background:var(--pane); border:1px solid var(--line); border-radius:5px;
+  padding:7px 9px; font-size:12px; line-height:1.45; color:var(--text);
+  white-space:pre-wrap; word-break:break-word; max-height:220px; overflow-y:auto;
+  -webkit-user-select:text; user-select:text; cursor:auto;}
+
+/* The Bookmark Plate (the reader's gold keeper): one per summary, planted by
+   the star and a word click, riding a seat keyed by the digest's own hash -
+   the seat's home is the host's settings.json (a data: origin keeps no
+   localStorage), so the card, the app and the machine all leave it standing.
+   It sits UNDER the hover plate (z 11 under 12): the green answers the
+   pointer over the keeper's own word too. The star's second click jumps
+   back, flashes the word and arms the next keeper. */
+#bookPlate{position:absolute; pointer-events:none; background:rgba(184,134,11,0.55);
+  border:1px solid rgba(255,213,74,0.90); border-radius:3px; display:none; z-index:11;
+  box-sizing:border-box;}
+#bookPlate.flash{animation:bmFlash 1.15s ease-out 1;}
+@keyframes bmFlash{0%{background:rgba(255,213,74,0.95); box-shadow:0 0 16px rgba(255,213,74,0.85);}
+  100%{background:rgba(184,134,11,0.55); box-shadow:0 0 0 rgba(255,213,74,0);}}
+/* The star's three faces: quiet outline, armed pulse (waiting for the word),
+   set - gold fill saying a keeper stands. While armed the digest reads as a
+   target: the crosshair replaces the I-beam - and the hover green is no
+   exception: the words read green under the pointer while the placement
+   waits, the crosshair is the only sign that a click will plant. */
+#bBook.armed{color:#ffd54a; border-color:#8a6d1a; animation:bmPulse 1.6s ease-in-out infinite;}
+#bBook.set{color:#ffd54a; background:#3a3014; border-color:#8a6d1a;}
+@keyframes bmPulse{0%,100%{box-shadow:0 0 0 0 rgba(255,213,74,0);}
+  50%{box-shadow:0 0 0 4px rgba(255,213,74,0.16);}}
+body.bm-armed #digest{cursor:crosshair;}
+/* The keeper's word from the card: a small gold line at the digest's foot
+   that fades on its own - "bookmarked" - without taking the pointer off the
+   word it names. */
+#bmToast{position:absolute; left:50%; bottom:12px; transform:translate(-50%,8px); opacity:0;
+  pointer-events:none; z-index:40; background:#2f2f2f; border:1px solid #8a6d1a; color:#ffd54a;
+  font-size:12px; font-weight:600; padding:7px 14px; border-radius:6px; white-space:nowrap;
+  box-shadow:0 4px 14px rgba(0,0,0,.5); transition:opacity .22s ease, transform .22s ease;}
+#bmToast.show{opacity:1; transform:translate(-50%,0);}
+
+/* The card is an overlay of the main frame, not a window: it fills the
+   controller's bounds edge to edge, SQUARE - no radius, no shadow, no body
+   margin. The old plate rounded itself 10px and cast a 44px shadow onto the
+   body, and the body sat inside the browser's default 8px margin: with the
+   body now opaque (#141414, the trail's cure) all of that rendered as a
+   weird black rim and dark notched corners around the card. The 1px hairline
+   stays for definition against the page. The !important guards the COLOR
+   only - a shorthand here would carry background-image:none with it and
+   stomp the grain tile the script paints onto the body. */
+html,body{margin:0; background-color:#141414 !important;}
+#app{position:relative; background:var(--bg); border:1px solid #3a3a3a;
+  border-radius:0; overflow:hidden; box-shadow:none;}
+/* The rim's resize strips: the popup is resizable from every side and
+   corner, not just the grip's one corner - eight invisible strips around
+   the card's edge, above the rows, below the grip's affordance mark. */
+.rz{position:absolute; z-index:90;}
+#rz-n{top:0; left:10px; right:10px; height:6px; cursor:ns-resize;}
+#rz-s{bottom:0; left:10px; right:10px; height:6px; cursor:ns-resize;}
+#rz-e{top:10px; bottom:10px; right:0; width:6px; cursor:ew-resize;}
+#rz-w{top:10px; bottom:10px; left:0; width:6px; cursor:ew-resize;}
+#rz-ne{top:0; right:0; width:14px; height:14px; cursor:nesw-resize;}
+#rz-nw{top:0; left:0; width:14px; height:14px; cursor:nwse-resize;}
+#rz-se{bottom:0; right:0; width:14px; height:14px; cursor:nwse-resize;}
+#rz-sw{bottom:0; left:0; width:14px; height:14px; cursor:nesw-resize;}
+#grip{position:absolute; right:2px; bottom:2px; width:18px; height:18px; z-index:99;
+  cursor:nwse-resize;
+  background:linear-gradient(135deg, transparent 0 50%, rgba(160,160,160,.45) 50%);}
+
+/* Empty State */
+#emptyState{position:absolute; inset:0; display:none; flex-direction:column;
+  align-items:center; justify-content:center; text-align:center; pointer-events:none;}
+#emptyState svg{opacity:.8;}
+#emptyTitle{font-size:13px; font-weight:600; color:var(--text); margin-top:12px;}
+#emptySub{font-size:11px; color:var(--muted); margin-top:5px; max-width:270px; line-height:16px;}
+#emptyDots{display:none; gap:5px; margin-top:14px;}
+#emptyDots i{width:7px; height:7px; border-radius:50%; background:var(--muted); opacity:.25;
+  animation:blink 1.2s infinite;}
+#emptyDots i:nth-child(2){animation-delay:.2s;}
+#emptyDots i:nth-child(3){animation-delay:.4s;}
+@keyframes blink{0%,100%{opacity:.25}50%{opacity:.8}}
+
+/* Error Overlay */
+#overlay{position:absolute; inset:0; display:none; flex-direction:column; align-items:center;
+  justify-content:center; text-align:center; padding:16px 24px; color:var(--muted); font-size:12.5px;
+  line-height:1.6; max-width:480px; margin:auto;}
+#overlay.err{color:#f87171;}
+#ovText{white-space:pre-wrap; word-break:break-word; user-select:text; cursor:auto;}
+
+/* ---- Rows 4-5: Hairline & Status Bar ---- */
+#rule{flex:0 0 auto; height:1px; background:var(--cardborder); opacity:.85; margin:5px 14px 0;}
+#statusRow{flex:0 0 auto; display:flex; align-items:center; gap:12px; padding:4px 14px 12px;
+  font-size:11px; color:var(--muted);}
+#stStatus{flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+#stModel{flex:0 0 auto; max-width:220px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+#stBuffer{flex:0 0 auto; white-space:nowrap; font-weight:600; color:var(--primary);}
+#stPagesLeft{flex:0 0 auto; white-space:nowrap; color:var(--muted);}
+</style>
+</head>
+<body>
+<div id="app">
+      <div id="grip" title="Drag the corner to resize"></div>
+  <div class="rz" id="rz-n"></div><div class="rz" id="rz-s"></div>
+  <div class="rz" id="rz-e"></div><div class="rz" id="rz-w"></div>
+  <div class="rz" id="rz-ne"></div><div class="rz" id="rz-nw"></div>
+  <div class="rz" id="rz-se"></div><div class="rz" id="rz-sw"></div>
+  <div id="titlebar">
+    <div id="mark"><b>docsy</b><span> - Page Summary</span></div>
+    <div id="tbtns">
+      <button class="tbtn" id="bTest" title="Test this range in AI Test">&#xE9D9;</button>
+      <button class="tbtn" id="bFontDn" title="Smaller digest text" style="font-family:'Segoe UI',sans-serif; font-size:14px; font-weight:600;">&#x2212;</button>
+      <button class="tbtn" id="bFontUp" title="Larger digest text" style="font-family:'Segoe UI',sans-serif; font-size:14px; font-weight:600;">+</button>
+      <button class="tbtn close" id="bClose" title="Close (Esc)">&#xE8BB;</button>
+    </div>
+  </div>
+  <div id="body">
+    <!-- Row 0: Reading Navigator in one row -->
+    <div class="row" id="nav">
+      <div class="sw-wrap" id="swPingWrap" title="Play a notification sound when the summary is ready">
+        <div class="sw on" id="swPing"><div class="sw-thumb"></div></div>
+        <span class="sw-lbl right">Ping</span>
+      </div>
+      <div class="nav-gap"></div>
+      <div class="sw-wrap" id="swRecapWrap" title="Toggle automatic recap companion when turning pages">
+        <div class="sw" id="swRecap"><div class="sw-thumb"></div></div>
+        <span class="sw-lbl right">Recap</span>
+      </div>
+      <div class="nav-gap"></div>
+      <button class="nbtn" id="bPrev" title="Previous range (A / Left)">&#xE76B;</button>
+      <input id="startBox" spellcheck="false" title="Start page - type a page, Enter commits">
+      <button class="nbtn" id="bNext" title="Next range (D / Right)">&#xE76C;</button>
+      <div class="nav-gap"></div>
+      <div class="sw-wrap" id="swDiscordWrap" title="Broadcast reading activity to Discord Rich Presence">
+        <span class="sw-lbl left">Discord</span>
+        <div class="sw" id="swDiscord"><div class="sw-thumb"></div></div>
+      </div>
+      <div class="nav-gap"></div>
+      <div class="sw-wrap" id="swBufferWrap" title="Generate the next stretch's digest in the background while you read">
+        <span class="sw-lbl left">Buffer</span>
+        <div class="sw on" id="swBuffer"><div class="sw-thumb"></div></div>
+      </div>
+    </div>
+    <!-- Row 1: Action Buttons -->
+    <div class="row" id="actions">
+      <button id="bStart" title="Start summarizing the selected page range">Start</button>
+      <button id="bReset" title="Reset summary and start over">Reset</button>
+    </div>
+    <!-- Row 2: Range Chips & Dropdowns (Avalanche WrapPanel) -->
+    <div class="row" id="rangeWrap">
+      <div id="rangePanel">
+        <button class="chip" id="chipC" data-p="custom" title="Custom range - the start box above takes it as X-X (for example 12-45), Enter commits">C</button>
+        <button class="chip" data-p="1">1</button>
+        <button class="chip" data-p="5">5</button>
+        <button class="chip on" data-p="20">20</button>
+        <button class="chip" data-p="40">40</button>
+        <button class="chip" data-p="60">60</button>
+        <button class="chip" data-p="80">80</button>
+        <button class="chip" data-p="100">100</button>
+        <button class="chip" data-p="all">All</button>
+      </div>
+      <div class="range-divider"></div>
+      <div id="comboPanel">
+        <select id="words" title="Target word limit for summary">
+          <option value="500">500</option>
+          <option value="750">750</option>
+          <option value="1000" selected>1,000</option>
+          <option value="1500">1,500</option>
+          <option value="2000">2,000</option>
+          <option value="3000">3,000</option>
+          <option value="4500">4,500</option>
+        </select>
+        <select id="lang" title="Output summary language">
+          <option value="English" selected>English</option>
+          <option value="French">French</option>
+          <option value="Spanish">Spanish</option>
+          <option value="Italian">Italian</option>
+          <option value="Arabic">Arabic</option>
+          <option value="German">German</option>
+          <option value="Chinese">Chinese</option>
+          <option value="Japanese">Japanese</option>
+          <option value="Russian">Russian</option>
+          <option value="Portuguese">Portuguese</option>
+        </select>
+        <select id="genre" title="Document genre prompt persona">
+          <option value="nonfiction_classic" selected>Nonfiction</option>
+          <option value="fiction">Fiction</option>
+          <option value="philosophical_fiction">Philosophical</option>
+          <option value="research_papers">Research</option>
+          <option value="self_help">Self-help</option>
+          <option value="law">Law</option>
+          <option value="history">History</option>
+          <option value="science">Science</option>
+          <option value="biography">Biography</option>
+        </select>
+        <select id="speed" title="Reading speed - a live read wears a new pick the moment it turns">
+          <option value="0.5">0.5x</option>
+          <option value="0.75">0.75x</option>
+          <option value="1" selected>1x</option>
+          <option value="1.25">1.25x</option>
+          <option value="1.5">1.5x</option>
+          <option value="1.75">1.75x</option>
+          <option value="2">2x</option>
+          <option value="2.25">2.25x</option>
+          <option value="2.5">2.5x</option>
+        </select>
+        <button class="nbtn" id="bBook" title="Bookmark - click the star, then a word, and your place turns gold">&#xE735;</button>
+      </div>
+    </div>
+    <div class="row" id="chipsWeb" style="display:none">
+      <select id="prompt" title="Web summary prompt">
+        <option value="web_nonfiction_classic" selected>Nonfiction</option>
+      </select>
+      <select id="wordsW" title="Target word limit">
+        <option value="500">500</option>
+        <option value="750">750</option>
+        <option value="1000" selected>1,000</option>
+        <option value="1500">1,500</option>
+        <option value="2000">2,000</option>
+      </select>
+      <select id="langW" title="Summary language">
+        <option value="English" selected>English</option>
+        <option value="French">French</option>
+        <option value="Spanish">Spanish</option>
+        <option value="German">German</option>
+      </select>
+    </div>
+    <!-- Row 3: Digest Area -->
+    <div id="digestWrap">
+      <div id="digest"></div>
+      <div id="wordPlate"></div>
+      <div id="readPlate"></div>
+      <div id="bookPlate"></div>
+      <div id="wordPop">
+        <div class="wpRow">
+          <button class="wpBtn" id="wpDefine">Define</button>
+          <button class="wpBtn" id="wpExplain">Explain</button>
+          <button class="wpBtn" id="wpSearch">Search</button>
+        </div>
+        <button class="wpPlay" id="wpPlay" title="Read aloud from here">
+          <svg width="11" height="12" viewBox="0 0 11 12"><path d="M1.2 1.1 L10.2 6 L1.2 10.9 Z" fill="#fff"/></svg>
+          <span>Play</span>
+        </button>
+        <div id="wordAns"></div>
+      </div>
+      <div id="emptyState">
+        <svg width="42" height="42" viewBox="0 0 24 24" fill="#a0a0a0" fill-rule="evenodd">
+          <rect x="4" y="7" width="16" height="12" rx="3.5"/>
+          <ellipse cx="12" cy="2.2" rx="1.35" ry="1.35"/>
+          <rect x="11.42" y="3.6" width="1.16" height="3.45" rx="0.58"/>
+          <rect x="2" y="10.6" width="1.95" height="4.6" rx="1"/>
+          <rect x="20.05" y="10.6" width="1.95" height="4.6" rx="1"/>
+          <ellipse cx="8.8" cy="12.3" rx="1.6" ry="1.6" fill="#1c1c1c"/>
+          <ellipse cx="15.2" cy="12.3" rx="1.6" ry="1.6" fill="#1c1c1c"/>
+          <rect x="9.2" y="15.7" width="5.6" height="1.3" rx="0.65" fill="#1c1c1c"/>
+        </svg>
+        <div id="emptyTitle">Nothing summarized yet</div>
+        <div id="emptySub">Pick a range and press Start — the AI reads those pages and writes the digest here.</div>
+        <div id="emptyDots"><i></i><i></i><i></i></div>
+      </div>
+      <div id="overlay"><div id="ovText"></div></div>
+      <div id="bmToast"></div>
+    </div>
+    <!-- Row 4: Rule -->
+    <div id="rule"></div>
+    <!-- Row 5: Status Bar -->
+    <div id="statusRow">
+      <span id="stStatus"></span>
+      <span id="stModel"></span>
+      <span id="stBuffer"></span>
+      <span id="stPagesLeft"></span>
+    </div>
+  </div>
+</div>
+<script>
+"use strict";
+function post(o){ try{ window.chrome.webview.postMessage(o); }catch(e){} }
+var $=function(id){ return document.getElementById(id); };
+
+/* ---- the plate: the app's own grain, baked here ----
+   A child surface composites against nothing behind it, so the noise rides
+   inside the page: the 1:1 JS port of GrainBrush (pdf_render.inl) - splitmix64
+   seed 1337, a gaussian speckle around 128 (spread 150), a 10% four-neighbor
+   soften, 1.35 contrast, the purple lean on 40% of specks at 0.80 mix, all at
+   alpha 70/255*0.24 over the base. Same seed, same order - the same pixels the
+   frame's panes lay down. Two bases: #141414 (slot 2, the floating plate) and
+   #1c1c1c (slot 1, the card's chrome), exactly the doc-info dialog's pair. */
+(function(){
+  function bake(backBGR){
+    var S2=256, st=1337n, M64=0xFFFFFFFFFFFFFFFFn;
+    function rnd(){ st=(st+0x9E3779B97F4A7C15n)&M64; var z=st;
+      z=((z^(z>>30n))*0xBF58476D1CE4E5B9n)&M64;
+      z=((z^(z>>27n))*0x94D049BB133111EBn)&M64;
+      return Number((z^(z>>31n))>>11n)/9007199254740992; }
+    var N=S2*S2, raw=new Float64Array(N), lean=new Uint8Array(N), SP=150.0, PI2=Math.PI*2;
+    for(var i=0;i<N;i++){ var u1=1-rnd(), u2=rnd();
+      var v=128+SP*Math.sqrt(-2*Math.log(u1))*Math.cos(PI2*u2);
+      raw[i]=v<0?0:(v>255?255:v); lean[i]=rnd()<0.40?1:0; }
+    var leanC=[217,98,187];                        // B,G,R - the C++ layout
+    var Alpha=70/255*0.24, Soften=0.10, Contrast=1.35, LeanMix=0.80;
+    var cv=document.createElement("canvas"); cv.width=S2; cv.height=S2;
+    var cx=cv.getContext("2d"), im=cx.createImageData(S2,S2), d=im.data;
+    for(var y=0;y<S2;y++) for(var x=0;x<S2;x++){
+      var idx=y*S2+x;
+      var around=(raw[((y+S2-1)%S2)*S2+x]+raw[((y+1)%S2)*S2+x]
+                 +raw[y*S2+(x+S2-1)%S2]+raw[y*S2+(x+1)%S2])/4;
+      var soft=raw[idx]*(1-Soften)+around*Soften;
+      var shade=128+(soft-128)*Contrast; shade=shade<0?0:(shade>255?255:shade);
+      var speck=[shade,shade,shade];               // B,G,R
+      if(lean[idx]){ var k=0.35+1.1*shade/255;
+        for(var c=0;c<3;c++){ var lv=leanC[c]*k; lv=lv<0?0:(lv>255?255:lv);
+          speck[c]=shade*(1-LeanMix)+lv*LeanMix; } }
+      var o=idx*4;
+      for(var c=0;c<3;c++){                        // canvas is RGBA: BGR rides reversed
+        d[o+(2-c)]=Math.round(backBGR[c]*(1-Alpha)+speck[c]*Alpha);
+      }
+      d[o+3]=255;
+    }
+    cx.putImageData(im,0,0);
+    return "url("+cv.toDataURL()+")";
+  }
+  try{
+    document.body.style.backgroundImage=bake([20,20,20]);   // slot 2: the plate
+    var appEl=document.getElementById("app");
+    if(appEl) appEl.style.backgroundImage=bake([28,28,28]); // slot 1: the card
+  }catch(e){}
+})();
+
+var S = {
+  mode: "doc",
+  pageCount: 1,
+  start: 1,
+  rangePages: 20,
+  customMode: false,
+  generating: false,
+  gen: 0,
+  full: "",
+  shown: 0,
+  incoming: [],
+  typeTimer: null,
+  lastPaint: 0,
+  busy: false,
+  lastStart: 0,
+  pingEnabled: true,
+  bufferEnabled: true,
+  recapEnabled: false,
+  discordEnabled: false,
+  ttsPlaying: false,   // the reader voice's state, as the host last told it -
+                       // F stops and F resumes ride this flag
+  ttsRead: null,       // {text, segs, n} - the read-aloud's own map: the text the
+                       // voice was handed, the text nodes that text came from,
+                       // and the text session's epoch its light follows (a
+                       // light only ever walks its OWN read's words)
+  ttsWord: null,       // the DOM range of the word the voice sits on - the
+                       // scroll's re-anchor and the auto-scroll's own target
+  ttsUserScrollAt: 0,  // the user's last manual scroll of the digest: the
+                       // auto-scroll stands down for 2.5s after it - their
+                       // hand outranks the light
+  ttsAutoAt: 0,        // the light's last own scroll: its echo is not a
+                       // user scroll
+  genStartTime: 0,
+  model: "",
+  book: null,        // {s,e,w,range} - the gold bookmark: one per summary
+  bmArmed: false,    // the star armed placement: the next word click plants it
+  bookFlash: null,   // a just-jumped bookmark's range: the plate flashes once
+  bookSeatNet: null, // the host's own copy of the keeper's seat (the init's
+                     // bookSeat): the disk this page never had - the card is
+                     // NavigateToString'd, a data: origin keeps no storage,
+                     // so only the host's settings.json rides out a restart
+  pinSeatNet: null   // the green pin's seat on the same ride
+};
+
+var prefetch = {
+  start: 0,
+  range: 0,
+  words: 0,
+  lang: "",
+  genre: "",
+  text: "",
+  ready: false
+};
+
+/* The buffer's hand grenade, pinned: any click that changes what "the next
+   stretch" means - a range chip, a words/lang/genre dropdown, the Buffer
+   toggle going dark - drops the standing fill instead of re-asking it. No
+   generation ever rides a click here: only Start and the right arrow turn
+   the pump, and the buffer rolls only after one of THOSE runs lands. */
+function invalidatePrefetch(){
+  prefetch.text=""; prefetch.ready=false; prefetch.start=-1;
+  $("stBuffer").textContent="";
+}
+
+/* ---- Chrome: Drag handle, close chip, font up/down ---- */
+$("titlebar").addEventListener("mousedown", function(e){
+  if(e.button!==0 || e.target.closest(".tbtn")) return;
+  post({type:"drag"});
+});
+
+/* ---- The digest's reader seat ----
+   Every close path (chip, Esc, a click anywhere outside the popup) saves the
+   scroll first: the C++ side's __sumSaveScroll call before its teardown and
+   the throttled trail here land the same message, so reopening puts you back
+   on the line you left, on top of the summary that was up when you closed. */
+var scrollSaveTimer=null;
+function requestScrollSave(){
+  if(scrollSaveTimer) return;
+  scrollSaveTimer=setTimeout(function(){
+    scrollSaveTimer=null;
+    post({type:"save-scroll", top:Math.max(0,Math.round($("digest").scrollTop))});
+  },300);
+}
+window.__sumSaveScroll=function(){
+  if(scrollSaveTimer){ clearTimeout(scrollSaveTimer); scrollSaveTimer=null; }
+  post({type:"save-scroll", top:Math.max(0,Math.round($("digest").scrollTop))});
+};
+$("bClose").onclick=function(){ window.__sumSaveScroll(); post({type:"close"}); };
+
+var F=13;
+try{ F=Math.min(24,Math.max(10,parseInt(localStorage.getItem("summary.font")||"13",10)||13)); }catch(e){}
+function paintFont(){
+  document.documentElement.style.setProperty("--digest",F+"px");
+}
+/* The boot paints the last size and saves NOTHING: applyFont used to run at
+   load, and every open posted set-setting summary.font=13 - the data: origin
+   keeps no localStorage, so F was always the default, and that save rode over
+   the host's settings.json BEFORE the init could carry the real value back.
+   The size forgot itself on the very next open. The boot's seat is the host's:
+   the html arrives with the saved --digest baked in, the init confirms it,
+   and only a click of the buttons writes anything anywhere. */
+function applyFont(){
+  paintFont();
+  try{ localStorage.setItem("summary.font",String(F)); }catch(e){}
+  post({type:"set-setting", key:"summary.font", val:String(F)});
+}
+$("bFontDn").onclick=function(){ F=Math.max(10,F-1); applyFont(); };
+$("bFontUp").onclick=function(){ F=Math.min(24,F+1); applyFont(); };
+$("bTest").onclick=function(){
+  if(S.busy) return;
+  setBusy(true);   // the C++ side blocks Start while a test runs - mirror it here
+  overlay("Verifying the extraction for pages "+S.start+"-"+fmtRange()+"\u2026",false);
+  status("Testing range\u2026");
+  post({type:"test-range", first:S.start, last:fmtRange()});
+};
+paintFont();
+
+/* ---- Web Audio API: Avalanche Ping chime (two-tone D5 -> A5) ---- */
+function playPing(){
+  if(!S.pingEnabled) return;
+  try{
+    var AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if(!AudioCtx) return;
+    var ctx = new AudioCtx();
+    var now = ctx.currentTime;
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(587.33, now);        // D5
+    osc.frequency.setValueAtTime(880.00, now + 0.12); // A5
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.55);
+  }catch(e){}
+}
+
+/* ---- iOS-style Toggle Controls ---- */
+function wireToggle(wrapId, toggleId, getVal, setVal, settingKey){
+  function flip(){
+    var v = !getVal();
+    setVal(v);
+    $(toggleId).classList.toggle("on", v);
+    post({type:"set-setting", key:settingKey, val:v ? "1" : "0"});
+    if(settingKey==="summary.buffer.enabled"){
+      // flipping the toggle only ARMS or DISARMS the buffer - it never starts
+      // one. The fill rides after the next Start / right-arrow run lands, or
+      // after the right arrow displays a ready stretch; turning it off here
+      // just drops whatever was standing (an in-flight fill lands to a page
+      // that no longer listens).
+      if(!v) invalidatePrefetch();
+    }
+  }
+  $(wrapId).onclick = function(e){
+    e.preventDefault();
+    flip();
+  };
+}
+wireToggle("swPingWrap", "swPing", function(){ return S.pingEnabled; }, function(v){ S.pingEnabled=v; }, "summary.ping.enabled");
+wireToggle("swRecapWrap", "swRecap", function(){ return S.recapEnabled; }, function(v){ S.recapEnabled=v; }, "summary.recap.enabled");
+wireToggle("swDiscordWrap", "swDiscord", function(){ return S.discordEnabled; }, function(v){ S.discordEnabled=v; }, "summary.discord.enabled");
+wireToggle("swBufferWrap", "swBuffer", function(){ return S.bufferEnabled; }, function(v){ S.bufferEnabled=v; }, "summary.buffer.enabled");
+
+/* ---- Markdown Parser ---- */
+function esc(s){ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+function inline(t){
+  var r=/(`[^`\n]+`)|(\*\*([^*\n]+?)\*\*)|(\*([^*\n]+?)\*)|(\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\))/g;
+  var out="", li=0, m;
+  while((m=r.exec(t))){ out+=t.slice(li,m.index);
+    if(m[1]) out+="<code>"+esc(m[1].slice(1,-1))+"</code>";
+    else if(m[3]!==undefined) out+="<strong>"+esc(m[3])+"</strong>";
+    else if(m[5]!==undefined) out+="<em>"+esc(m[5])+"</em>";
+    else if(m[8]!==undefined) out+='<a href="'+esc(m[8])+'">'+esc(m[7])+"</a>";
+    li=m.index+m[0].length; }
+  return out+t.slice(li);
+}
+function renderMd(text, el){
+  var lines=text.replace(/\r\n|\r/g,"\n").split("\n"), html="", para=[], listOpen="";
+  function fp(){ if(para.length){ html+="<p>"+para.join(" ")+"</p>"; para=[]; } }
+  function cl(){ if(listOpen){ html+="</"+listOpen+">"; listOpen=""; } }
+  var i=0;
+  while(i<lines.length){
+    var ln=lines[i].replace(/\s+$/,"");
+    if(/^```/.test(ln)){ fp(); cl(); var code=[], j=i+1;
+      for(; j<lines.length&&!/^```/.test(lines[j]); j++) code.push(lines[j]);
+      html+="<pre><code>"+esc(code.join("\n"))+"</code></pre>"; i=j+1; continue; }
+    var hm=ln.match(/^(#{1,6})\s+(.*)$/);
+    if(hm){ fp(); cl(); var lv=Math.min(3,hm[1].length);
+      html+="<h"+lv+">"+inline(hm[2])+"</h"+lv+">"; i++; continue; }
+    var bm=ln.match(/^\s*[-*+]\s+(.*)$/);
+    if(bm){ fp(); if(listOpen!=="ul"){ cl(); html+="<ul>"; listOpen="ul"; }
+      html+="<li>"+inline(bm[1])+"</li>"; i++; continue; }
+    var nm=ln.match(/^\s*\d+\.\s+(.*)$/);
+    if(nm){ fp(); if(listOpen!=="ol"){ cl(); html+="<ol>"; listOpen="ol"; }
+      html+="<li>"+inline(nm[1])+"</li>"; i++; continue; }
+    var qm=ln.match(/^\s*>\s*(.*)$/);
+    if(qm){ fp(); cl(); html+="<blockquote>"+inline(qm[1])+"</blockquote>"; i++; continue; }
+    if(/^\s*$/.test(ln)){ fp(); cl(); i++; continue; }
+    para.push(inline(ln.trim())); i++;
+  }
+  fp(); cl(); el.innerHTML='<div class="md" dir="'+(digestIsRtl()?"rtl":"ltr")+'">'+html+'</div>';
+}
+
+/* ---- Digest Direction (Arabic reads right-to-left) ----
+   Two roads flip the digest to RTL: the language dropdown asking for Arabic
+   (the stream must run right-to-left from the FIRST character, before any
+   text lands), and the text itself - a summary that came back overwhelmingly
+   Arabic carries its own direction even when the select stayed English. */
+function digestIsRtl(){
+  try{ if((S.mode==="web"?$("langW"):$("lang")).value==="Arabic") return true; }catch(e){}
+  var s=S.full.length>8000?S.full.slice(0,8000):S.full;
+  var ar=0, la=0;
+  for(var i=0;i<s.length;i++){
+    var c=s.charCodeAt(i);
+    if((c>=0x0600&&c<=0x06FF)||(c>=0x0750&&c<=0x077F)||(c>=0x08A0&&c<=0x08FF)||
+       (c>=0xFB50&&c<=0xFDFF)||(c>=0xFE70&&c<=0xFEFF)) ar++;
+    else if((c>=0x41&&c<=0x5A)||(c>=0x61&&c<=0x7A)||(c>=0xC0&&c<=0x24F)||(c>=0x370&&c<=0x3FF)) la++;
+  }
+  return ar>0 && ar*10>=(ar+la)*3;
+}
+
+/* ---- Typewriter (20ms tick) ---- */
+function tick(){
+  if(S.incoming.length){ S.full+=S.incoming.shift(); }
+  var backlog=S.incoming.join("").length;
+  if(!S.generating && !S.incoming.length){ typeStop(); paint(); return; }
+  var step=Math.min(60, Math.max(1, Math.floor((backlog+5)/6)));
+  if(S.shown+step<=S.full.length) S.shown+=step;
+  else S.shown=S.full.length;
+  var now=Date.now(), lastChar=S.full[S.shown-1];
+  if(S.shown>=S.full.length || lastChar==="\n" || now-S.lastPaint>=110){
+    S.lastPaint=now; paint(); }
+}
+function typeStart(){ if(!S.typeTimer) S.typeTimer=setInterval(tick,20); }
+function typeStop(){ if(S.typeTimer){ clearInterval(S.typeTimer); S.typeTimer=null; } }
+function paint(){ renderMd(S.full.slice(0,S.shown), $("digest")); }
+function paintAll(){
+  while(S.incoming.length) S.full+=S.incoming.shift();
+  S.shown=S.full.length; typeStop(); paint();
+}
+
+/* ---- Digest Word Hover Plate (DigestWordHighlightAdorner) + the word popup ---- */
+var plate=$("wordPlate"), pop=$("wordPop"), popAns=$("wordAns");
+S.pin=null;            // the pinned payload {word, ctx, range, s, e}: it stands
+                       // until the user's own plain click on the card's
+                       // content or a new highlight - folds, Esc, the card
+                       // closing, restarts and reboots all leave it standing
+S.lastHover=null;      // {r, word, ctx, rng} - the word the pointer last rested on
+S.selHold=null;        // {r, word, ctx, rng} - the selection the last mousedown snapshotted
+function hideWordPlate(){   // hover owns the plate only while no pin stands:
+  if(S.pin) return;         // a standing pin keeps its green through a popup
+                            // fold, Esc, the card closing, even a restart -
+                            // it dies under a plain click on the card's
+                            // content or a new highlight, never under a
+                            // wandering pointer
+  plate.style.display="none";
+}
+function closeWordPop(){    // the popup folds; the pin and its green do not
+  pop.style.display="none"; popAns.style.display="none"; popAns.textContent="";
+}
+function dropPin(){         // the pin leaves the SCREEN - memory and plate;
+  S.pin=null;               // the saved seat stays (host's row and mirror), so
+  plate.style.display="none";   // a reopen of the same digest re-stands the green
+}
+function clearPin(){        // the user's own plain click: the pin leaves the
+  dropPin();                // screen AND the saved seat - nothing rides it out
+  pinSeatDrop();            // of the host's disk either
+}
+/* The pin's coordinates in the digest's own text: Range.toString up to each
+   boundary aggregates text nodes the same way textContent does, so a saved
+   offset reads back true no matter which nodes the markdown renderer split
+   the words across - and the read-back validates before it paints. */
+function rangeStartOffset(rng){
+  var pre=document.createRange(); pre.selectNodeContents($("digest"));
+  try{ pre.setEnd(rng.startContainer, rng.startOffset); }catch(e){ return -1; }
+  return pre.toString().length;
+}
+function rangeEndOffset(rng){
+  var pre=document.createRange(); pre.selectNodeContents($("digest"));
+  try{ pre.setEnd(rng.endContainer, rng.endOffset); }catch(e){ return -1; }
+  return pre.toString().length;
+}
+function rangeOfOffsets(s, e){   // the way back: a DOM range for [s,e) of the
+  var w=document.createTreeWalker($("digest"), NodeFilter.SHOW_TEXT, null);
+  var n, acc=0, a=null, ao=0, b=null, bo=0;
+  while((n=w.nextNode())){
+    var L=n.nodeValue.length;
+    if(!a && s<acc+L){ a=n; ao=s-acc; }
+    if(a && e<=acc+L){ b=n; bo=e-acc; break; }
+    acc+=L;
+  }
+  if(!a||!b) return null;
+  var r=document.createRange();
+  try{ r.setStart(a,ao); r.setEnd(b,bo); }catch(err){ return null; }
+  return r.collapsed?null:r;
+}
+function sentenceCtx(text, s, e){   // the sentence around [s,e): the same
+  var a=s, b=e, g=0;                // extraction the hover uses, over the full
+  while(a>0 && g++<400 && !/[.!?\u3002\uff01\uff1f]/.test(text[a-1])) a--;  // text
+  g=0;
+  while(b<text.length && g++<400 && !/[.!?\u3002\uff01\uff1f]/.test(text[b])) b++;
+  var c=text.slice(a,b).trim();
+  return c.length>300?c.slice(0,300):c;
+}
+function savePin(){   // the pin's seat on disk: it survives the card closing,
+  if(!S.pin || !S.pin.range || S.pin.s<0 || S.pin.e<=S.pin.s) return;  // the app,
+  var text=$("digest").textContent||"";                               // the machine
+  if(S.pin.e>text.length) return;
+  var seat={s:S.pin.s, e:S.pin.e, w:text.slice(S.pin.s,S.pin.e),
+            d:text.length, h:text.slice(0,80)};
+  S.pinSeatNet=seat;   // the host's settings.json is the seat that endures -
+  post({type:"pin-seat", op:"set", json:JSON.stringify(seat)});   // this page's
+                       // own localStorage is a data: origin's memory, it dies
+                       // with the navigation; it stays a mirror for hosts
+                       // that do keep storage
+  try{ localStorage.setItem("summary.pin", JSON.stringify(seat)); }catch(e){}
+}
+function pinSeatDrop(){   // a seat that no longer reads true leaves BOTH homes:
+  S.pinSeatNet=null;      // the host's row (the page asks, the host wipes) and
+  post({type:"pin-seat", op:"clear"});   // the local mirror
+  try{ localStorage.removeItem("summary.pin"); }catch(e){}
+}
+function restorePin(){   // the green comes back with the digest it pinned:
+  var raw=null;          // a fold, a restart or a reboot re-stands it here -
+  if(S.pinSeatNet){      // the seat rides the init the host sent, and only a
+    try{ raw=JSON.stringify(S.pinSeatNet); }catch(e){}   // host without one
+  }                      // falls back to the local mirror
+  if(!raw){ try{ raw=localStorage.getItem("summary.pin"); }catch(e){} }
+  if(!raw) return;
+  var o=null; try{ o=JSON.parse(raw); }catch(e){}
+  var text=$("digest").textContent||"";
+  var bad=!o || typeof o.s!=="number" || typeof o.e!=="number" || !o.w
+        || o.s<0 || o.e<=o.s || o.e>text.length
+        || text.length!==o.d || text.slice(0,(o.h||"").length)!==o.h
+        || text.slice(o.s,o.e)!==o.w;
+  if(bad){ pinSeatDrop(); return; }
+  var r=rangeOfOffsets(o.s,o.e);
+  var word=o.w.replace(/\s+/g," ").trim();
+  if(!r || !word){ pinSeatDrop(); return; }
+  S.pin={word:word.length>1500?word.slice(0,1500):word,
+         ctx:sentenceCtx(text,o.s,o.e), range:r, s:o.s, e:o.e};
+  pinPlateFromRect(r.getBoundingClientRect());   // the plate only - the popup
+}                                                // stays folded
+function pinPlateFromRect(r){   // the plate marks the pin's VISIBLE slice: a
+  var wrapR=$("digestWrap").getBoundingClientRect();   // tall selection's union
+  var dig=$("digest").getBoundingClientRect();         // box can start above the
+  var top=Math.max(r.top, dig.top), bot=Math.min(r.bottom, dig.bottom);  // viewport
+  if(bot<top) bot=top;                           // and end below it
+  plate.style.left=(r.left-wrapR.left-2)+"px";
+  plate.style.top=(top-wrapR.top-1)+"px";
+  plate.style.width=(r.width+4)+"px";
+  plate.style.height=(bot-top+2)+"px";
+  plate.style.display="block";
+}
+/* ---- The Bookmark: one gold keeper per summary ----
+   The star beside the genre dropdown arms the placement, a plain word click
+   plants the keeper, and the seat rides the HOST's settings.json keyed by
+   the digest's own hash in its payload - never a global slot - so every
+   summary keeps its own bookmark: two documents, two keepers, one per
+   summary. The page's own localStorage cannot hold it (NavigateToString
+   makes the card a data: origin - storage throws there, silently), so the
+   host carries the seat and hands it back in the init. The card closing,
+   the app, the whole machine down, none of it takes the gold away. The
+   star's second click is the round trip: scroll back to the keeper, flash
+   it, clear the seat, and arm the next placement in the same gesture. */
+var bookPlate=$("bookPlate"), bmToast=$("bmToast"), toastTimer=null;
+function toast(msg){
+  bmToast.textContent=msg||"";
+  bmToast.classList.remove("show"); void bmToast.offsetWidth;
+  bmToast.classList.add("show");
+  if(toastTimer) clearTimeout(toastTimer);
+  toastTimer=setTimeout(function(){ bmToast.classList.remove("show"); },2800);
+}
+/* The seat's address is the digest itself: djb2 over the rendered text plus
+   its length. Two summaries never share a seat, the same digest always does
+   (a reopen, a rerun landing the same words), and another summary's seat
+   waits untouched while this one stands. The hash names the LOCAL mirror's
+   key and rides inside the host's seat payload as the length and the head;
+   the host files the seat under the subject itself. */
+function digestKey(){
+  var t=$("digest").textContent||"", h=5381, i;
+  for(i=0;i<t.length;i++) h=((h<<5)+h+t.charCodeAt(i))|0;
+  return "summary.book."+(h>>>0).toString(36)+"."+t.length;
+}
+function bookPlateFromRect(r){   // the pin's plate math with one difference:
+  var wrapR=$("digestWrap").getBoundingClientRect();   // a word fully scrolled
+  var dig=$("digest").getBoundingClientRect();         // past HIDES - the scroll
+  if(r.bottom<dig.top-2 || r.top>dig.bottom+2){        // brings it back itself
+    bookPlate.style.display="none"; return;
+  }
+  var top=Math.max(r.top,dig.top), bot=Math.min(r.bottom,dig.bottom);
+  if(bot<top) bot=top;
+  bookPlate.style.left=(r.left-wrapR.left-2)+"px";
+  bookPlate.style.top=(top-wrapR.top-1)+"px";
+  bookPlate.style.width=(r.width+4)+"px";
+  bookPlate.style.height=(bot-top+2)+"px";
+  bookPlate.style.display="block";
+}
+function saveBookSeat(){   // the keeper's seat on disk: it survives the card,
+  if(!S.book || S.book.s<0 || S.book.e<=S.book.s) return;   // the app, the
+  var text=$("digest").textContent||"";                     // machine
+  if(S.book.e>text.length) return;
+  var seat={s:S.book.s, e:S.book.e, w:text.slice(S.book.s,S.book.e),
+            d:text.length, h:text.slice(0,80)};
+  S.bookSeatNet=seat;   // the seat's real home is the host's settings.json -
+  post({type:"book-seat", op:"set", json:JSON.stringify(seat)});   // keyed by
+                        // the subject the digest belongs to; the local mirror
+                        // below serves only hosts that keep storage
+  try{ localStorage.setItem(digestKey(), JSON.stringify(seat)); }catch(e){}
+}
+function bookSeatDrop(){  // a stale seat leaves both homes: the host's row and
+  S.bookSeatNet=null;     // the local mirror - nothing of the old keeper waits
+  post({type:"book-seat", op:"clear"});
+  try{ localStorage.removeItem(digestKey()); }catch(e){}
+}
+function restoreBook(){   // the gold comes home with the digest it was
+  var raw=null;           // planted in - and only with it: the init the host
+  if(S.bookSeatNet){      // sent carries the seat; a host without one falls
+    try{ raw=JSON.stringify(S.bookSeatNet); }catch(e){}   // back to the mirror
+  }
+  if(!raw){ try{ raw=localStorage.getItem(digestKey()); }catch(e){} }
+  if(!raw) return;
+  var o=null; try{ o=JSON.parse(raw); }catch(e){}
+  var text=$("digest").textContent||"";
+  var bad=!o || typeof o.s!=="number" || typeof o.e!=="number" || !o.w
+        || o.s<0 || o.e<=o.s || o.e>text.length
+        || text.length!==o.d || text.slice(0,(o.h||"").length)!==o.h
+        || text.slice(o.s,o.e)!==o.w;
+  if(bad){ bookSeatDrop(); return; }
+  var r=rangeOfOffsets(o.s,o.e);
+  if(!r){ bookSeatDrop(); return; }
+  S.book={s:o.s, e:o.e, w:o.w, range:r};
+  bookPlateFromRect(r.getBoundingClientRect());   // the plate only - nothing
+  starPaint();                                    // scrolls, the star fills
+}
+function dropBook(){    // the gold leaves the screen; the seat on disk stays
+  S.book=null;          // - the same digest's reopen re-stands it
+  bookPlate.style.display="none";
+}
+function clearBook(){   // the star's own hand: the gold AND the seat go
+  dropBook();           // - the host's row included
+  bookSeatDrop();
+}
+function starPaint(){   // the star's three faces: quiet, armed (pulsing,
+  var b=$("bBook");     // waiting for the word), set (gold fill - a keeper
+  document.body.classList.toggle("bm-armed", S.bmArmed);   // stands)
+  if(S.book){ b.classList.add("set"); b.classList.remove("armed");
+    b.textContent="\uE734";
+    b.title="Jump to your bookmark and clear it"; }
+  else if(S.bmArmed){ b.classList.remove("set"); b.classList.add("armed");
+    b.textContent="\uE735";
+    b.title="Bookmark mode - click a word to plant it, click again to cancel"; }
+  else { b.classList.remove("set","armed");
+    b.textContent="\uE735";
+    b.title="Bookmark - click the star, then a word, and your place turns gold"; }
+}
+/* The word under a point: the same resolution the hover uses, folded into
+   one payload the placement plants - a digest-global [s,e) pair, the word
+   itself, and the live range the plate and the jump ride on. */
+function wordRangeAt(x,y){
+  var range=null;
+  if(document.caretRangeFromPoint) range=document.caretRangeFromPoint(x,y);
+  else if(document.caretPositionFromPoint){
+    var pos=document.caretPositionFromPoint(x,y);
+    if(pos){ range=document.createRange(); range.setStart(pos.offsetNode,pos.offset); range.collapse(true); }
+  }
+  if(!range || !range.startContainer || range.startContainer.nodeType!==Node.TEXT_NODE) return null;
+  var tn=range.startContainer, off=range.startOffset, str=tn.nodeValue||"";
+  if(off>=str.length) off=str.length-1;
+  if(off<0) return null;
+  function isWordChar(c){ return c && /\w|[\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF]/.test(c); }
+  if(!isWordChar(str[off])){
+    if(off>0 && isWordChar(str[off-1])) off--;
+    else return null;
+  }
+  var a=off, b=off;
+  while(a>0 && isWordChar(str[a-1])) a--;
+  while(b<str.length && isWordChar(str[b])) b++;
+  if(a>=b) return null;
+  var wr=document.createRange(); wr.setStart(tn,a); wr.setEnd(tn,b);
+  var r=wr.getBoundingClientRect();
+  if(x<r.left-2 || x>r.right+2 || y<r.top-2 || y>r.bottom+2) return null;
+  var s=rangeStartOffset(wr), e=rangeEndOffset(wr);
+  if(s<0 || e<=s) return null;
+  return {rng:wr, rect:r, s:s, e:e, w:str.slice(a,b)};
+}
+function placeBookmark(w){   // the armed click found a word: the gold lands,
+  S.book={s:w.s, e:w.e, w:w.w, range:w.rng};   // the seat saves, the star
+  saveBookSeat();                              // fills, the arm is spent
+  S.bmArmed=false;
+  hideWordPlate();   // the hover green dies under the planting click - the
+                     // gold takes the stage, not a stale plate over it
+  bookPlate.classList.remove("flash");
+  bookPlateFromRect(w.rect);
+  starPaint();
+  toast("Bookmarked");
+}
+$("bBook").onclick=function(){
+  if(S.book){
+    // the round trip: scroll the keeper a third of the way down the card,
+    // flash it, clear the seat - and the star goes back to PLAIN. The armed
+    // gold used to ride the jump's tail (one click planted the next round),
+    // so the visit back to your place left the star lit yellow as if the
+    // booking never ended; the armed face now waits for the user's own
+    // second click - the plain star's "click the star, then a word" is the
+    // only road to the next keeper.
+    var dig=$("digest");
+    if(S.book.range){
+      var rr=S.book.range.getBoundingClientRect();
+      var dr=dig.getBoundingClientRect();
+      var target=Math.max(0, rr.top-dr.top+dig.scrollTop-dr.height/3);
+      try{ dig.scrollTo({top:target, behavior:"smooth"}); }catch(e){ try{ dig.scrollTop=target; }catch(e2){} }
+      S.bookFlash=S.book.range;   // the plate rides the scroll for its flash;
+      bookPlate.classList.remove("flash"); void bookPlate.offsetWidth;
+      bookPlate.classList.add("flash");
+    }
+    clearBook();
+    S.bmArmed=false;
+    starPaint();
+    toast("Bookmark cleared");
+    setTimeout(function(){
+      S.bookFlash=null;
+      if(!S.book){ bookPlate.classList.remove("flash"); bookPlate.style.display="none"; }
+    },1250);
+  }else{
+    S.bmArmed=!S.bmArmed;
+    starPaint();
+    toast(S.bmArmed ? "Bookmark mode - click a word to plant it" : "Bookmark mode off");
+  }
+};
+starPaint();
+function onDigestScrollbar(e){   // the scrollbar is a scroll control, not the
+  var d=$("digest");             // card's content: dragging it must never take
+  if(e.target!==d) return false; // the pin down
+  var rect=d.getBoundingClientRect();
+  var sx=rect.width-d.clientWidth, sy=rect.height-d.clientHeight;
+  return (sx>0 && rect.right-e.clientX<=sx+2) || (sy>0 && rect.bottom-e.clientY<=sy+2);
+}
+function showWordPop(r, word, ctx, rng){
+  var s=rng?rangeStartOffset(rng):-1, en=rng?rangeEndOffset(rng):-1;
+  S.pin={word:word, ctx:ctx,   // the pin carries its own context: the hover keeps
+         range:rng||null,      // wandering, the answer must not follow it - and
+         s:(s>=0&&en>s)?s:-1,  // its coordinates in the digest's text ride along
+         e:(s>=0&&en>s)?en:-1};
+  var wrapR=$("digestWrap").getBoundingClientRect();
+  var dig=$("digest").getBoundingClientRect();
+  // the anchor clamps to the VISIBLE slice of the word or selection: a tall
+  // selection's union box can start above the viewport and end below it, and
+  // a popup hung off its raw top or bottom lands outside the card entirely -
+  // the pin must appear where the eyes are
+  var top=Math.max(r.top, dig.top), bot=Math.min(r.bottom, dig.bottom);
+  if(bot<top) bot=top;
+  var x=r.left-wrapR.left, pw=252;
+  pop.style.left=Math.max(4, Math.min(x-30, wrapR.width-pw-6))+"px";
+  pop.style.top="0px"; pop.style.display="flex";   // shown before it leans: the
+                                                   // height is measured, then the
+                                                   // popup floats ABOVE the pin
+  var ph=pop.offsetHeight||130;
+  var above=top-wrapR.top-6-ph;
+  if(above>=0) pop.style.top=above+"px";           // room above: it hangs there
+  else pop.style.top=Math.min(bot-wrapR.top+6,    // pinned near the digest's top:
+                              Math.max(4, wrapR.height-ph-4))+"px";  // below,
+                                                                    // kept inside
+  popAns.style.display="none"; popAns.textContent="";
+  pinPlateFromRect(r);   // the plate marks the pin's visible slice, word or
+  savePin();             // selection alike - and the seat is saved
+}
+/* The whole selection is a payload too: a live digest selection stands in for
+   the hovered word, and Ctrl+click opens the popup for every word the user
+   marked. The browser's own selection highlight stands in for the plate. */
+function selPayload(sel){
+  if(!sel || sel.isCollapsed || !sel.rangeCount) return null;
+  if(!$("digest").contains(sel.anchorNode)) return null;
+  var t=(sel.toString()||"").replace(/\s+/g," ").trim();
+  if(!t) return null;
+  if(t.length>1500) t=t.slice(0,1500);
+  var rg=sel.getRangeAt(0), r=rg.getBoundingClientRect();
+  return {r:{left:r.left,top:r.top,bottom:r.bottom,right:r.right,width:r.width,height:r.height},
+          word:t, ctx:t.length>1200?t.slice(0,1200):t,
+          rng:rg.cloneRange()};   // the live range: the pin's text coordinates
+}                                 // and its scroll re-anchor ride on it
+window.addEventListener("keydown", function(e){
+  if(e.key==="Escape"){ closeWordPop(); return; }
+  if(e.key==="Control"){
+    document.body.classList.add("ctrlhover");    // the hand: Ctrl makes the digest
+                                                 // read as grabbable - and with a
+                                                 // live selection standing, Ctrl
+                                                 // alone pins the popup on it, no
+                                                 // click asked for
+    if(!e.repeat && !S.generating && !S.busy
+       && !(e.target&&e.target.tagName&&(e.target.tagName==="INPUT"
+            ||e.target.tagName==="SELECT"||e.target.tagName==="TEXTAREA"))){
+      var p=selPayload(window.getSelection());   // the LIVE selection only: a click
+                                                 // has collapsed any dead one, and
+                                                 // selHold's stale snapshot must not
+                                                 // resurrect text the user moved off
+      if(p && !(pop.style.display==="flex" && S.pin && S.pin.word===p.word))
+        showWordPop(p.r, p.word, p.ctx, p.rng);  // already standing on this pin:
+                                                 // keep it, and any answer in flight
+    }
+  }
+});
+window.addEventListener("keyup", function(e){
+  if(e.key==="Control") document.body.classList.remove("ctrlhover");
+});
+window.addEventListener("blur", function(){ document.body.classList.remove("ctrlhover"); });
+/* ---- The reader voice: F stops, F resumes ----
+   One key for the whole read: while the voice is on the air F takes it down
+   (the resume point stays behind - the sentence being spoken), and a stopped
+   read comes back to that sentence on the next F. An F with nothing behind it
+   - no text, or no started read - answers in the card's own toast. */
+window.addEventListener("keydown", function(e){
+  if((e.key==="f"||e.key==="F") && !e.ctrlKey && !e.altKey && !e.metaKey){
+    var t=e.target;
+    if(t && t.tagName && (t.tagName==="INPUT"||t.tagName==="SELECT"||t.tagName==="TEXTAREA")) return;
+    if(S.ttsPlaying) post({type:"tts-stop"});
+    else post({type:"tts-resume", speed:parseFloat($("speed").value)||1});
+  }
+});
+/* A mousedown outside the popup folds it - the popup only: the pin and its
+   green survive every fold now, and the ONLY mouse gesture that takes them
+   down is a plain left click on the card's own content. Controls, the close
+   chip (closing the card keeps the pin - it re-stands on reopen), the word
+   popup itself, the resize chrome and the scrollbar all hold their peace.
+   The same mousedown snapshots a live digest selection BEFORE the browser
+   collapses it under the click. And Ctrl+click on a live selection pins the
+   popup RIGHT HERE, refusing the default so the selection stays highlighted,
+   standing in for the plate on the whole pin - the click-time path missed it
+   under WebView2's collapse timing. */
+document.addEventListener("mousedown", function(e){
+  S.selHold=selPayload(window.getSelection());
+  if(e.ctrlKey && S.selHold && $("digest").contains(e.target)
+     && !pop.contains(e.target) && !S.generating && !S.busy){
+    e.preventDefault();
+    showWordPop(S.selHold.r, S.selHold.word, S.selHold.ctx, S.selHold.rng);
+    return;
+  }
+  if(S.bmArmed && e.button===0 && !e.ctrlKey && !S.generating && !S.busy
+     && $("digest").contains(e.target) && !pop.contains(e.target)
+     && !onDigestScrollbar(e)){
+    var bw=wordRangeAt(e.clientX,e.clientY);
+    if(bw){
+      e.preventDefault();          // the click IS the placement: no selection
+      closeWordPop();              // drag under it - and the plain-click pin
+      placeBookmark(bw);           // law below still runs: planting the gold
+    }                              // never protects a standing green
+  }
+  if(pop.style.display==="flex" && !pop.contains(e.target)) closeWordPop();
+  if(S.pin && e.button===0 && !e.ctrlKey && !onDigestScrollbar(e)
+     && !(e.target&&e.target.closest
+          && e.target.closest("button,select,input,#wordPop,.rz,#grip,"
+                            +"#titlebar,#nav,#rangeWrap,#chipsWeb,#rule,"
+                            +"#statusRow,.sw-wrap"))){
+    clearPin();   // a plain click on the card's own content: the one mouse
+  }               // gesture that takes the pin and its green down
+});
+function wordAct(act){
+  if(!S.pin) return;
+  post({type:"word-action", action:act, word:S.pin.word,
+        context:S.pin.ctx||""});   // the pin's context, not the hover's - the
+                                   // pointer has usually moved on by now
+  popAns.textContent="\u2026"; popAns.style.display="block";
+}
+$("wpDefine").addEventListener("click", function(){ wordAct("define"); });
+$("wpExplain").addEventListener("click", function(){ wordAct("explain"); });
+$("wpSearch").addEventListener("click", function(){
+  if(!S.pin) return;
+  var q=S.pin.word; if(q.length>300) q=q.slice(0,300);   // a whole selection is a
+                                                         // query, but a bounded one
+  post({type:"word-search", word:q});
+  closeWordPop();
+});
+/* ---- The reader voice's light: the green that walks the words ----
+   The host knows where the voice is (the played PCM against each sentence's
+   span in the text) and tells the page one character seat in that text; this
+   page holds the OTHER half of the map - the walk that fed the voice built
+   both the string and the text nodes each slice came from - so a seat becomes
+   a word, the word becomes a range, and the green stands on it. The light
+   freezes where F stopped the voice, walks on when F brings it back, and goes
+   out when the read finishes or a new subject takes the card. Off-screen
+   words scroll home - unless the user scrolled themselves within the last
+   2.5 seconds: their hand outranks the light. */
+var rPlate=$("readPlate");
+function readPlateClear(){ rPlate.style.display="none"; }
+function readPlateFromRect(r){
+  var wrapR=$("digestWrap").getBoundingClientRect();
+  var dig=$("digest").getBoundingClientRect();
+  var top=Math.max(r.top, dig.top), bot=Math.min(r.bottom, dig.bottom);
+  if(bot<top) bot=top;
+  rPlate.style.left=(r.left-wrapR.left-2)+"px";
+  rPlate.style.top=(top-wrapR.top-1)+"px";
+  rPlate.style.width=(r.width+4)+"px";
+  rPlate.style.height=(bot-top+2)+"px";
+  rPlate.style.display="block";
+}
+function readIsWChar(c){ return c && /\w|[\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF]/.test(c); }
+/* The read text and its map, built in ONE walk from any start: the pinned
+   word for a fresh play (its live range runs to the digest's end), the
+   digest's whole ground for a rebuild. Every text node the walk crosses
+   contributes its slice, and the joins between them reproduce Range.toString's
+   own law - a newline at a block boundary or under a <br>, nothing inside one.
+   Piper reads THIS string and the light walks THIS string, so the two can
+   never drift apart. */
+function readWalkFrom(setStart){
+  try{
+    var d=$("digest"), r=document.createRange();
+    setStart(r);
+    r.setEnd(d, d.childNodes.length);
+    var BLOCK="p,h1,h2,h3,h4,h5,h6,li,ul,ol,blockquote,pre,td,th,div,table";
+    function blk(n){ var e=n.nodeType===3?n.parentElement:n;
+      return (e&&e.closest)?(e.closest(BLOCK)||d):d; }
+    var w=document.createTreeWalker(d, NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT,
+      {acceptNode:function(n){
+        return (n.nodeType===3||n.tagName==="BR")?NodeFilter.FILTER_ACCEPT
+                                                :NodeFilter.FILTER_SKIP;
+      }});
+    var txt="", segs=[], lastBlk=null, sawBr=false, first=true;
+    while(w.nextNode()){
+      var n=w.currentNode;
+      if(n.nodeType===1){ sawBr=true; continue; }      // a <br>: the join is a newline
+      if(!r.intersectsNode(n)) continue;               // before the pin: not the read's
+      var s=0, e2=n.nodeValue.length;
+      if(n===r.startContainer) s=r.startOffset;
+      if(n===r.endContainer) e2=r.endOffset;
+      if(e2<=s) continue;
+      if(!first) txt+=(sawBr||blk(n)!==lastBlk)?"\n":"";
+      segs.push({node:n, s:s, e:e2, a:txt.length, b:txt.length+(e2-s), i:segs.length});
+      txt+=n.nodeValue.slice(s,e2);
+      lastBlk=blk(n); sawBr=false; first=false;
+    }
+    return {text:txt, segs:segs};
+  }catch(err){ return {text:"", segs:[]}; }
+}
+function buildReadText(){
+  if(!S.pin || !S.pin.range) return {text:"", segs:[]};
+  return readWalkFrom(function(r){
+    r.setStart(S.pin.range.startContainer, S.pin.range.startOffset);
+  });
+}
+/* The seat becomes the word: the nearest word at or after the seat, inside the
+   sentence's own nodes; the range built, the green stood on its rect, and the
+   word walked home when the digest's scroll left it behind. */
+function readWordAt(p){
+  var rd=S.ttsRead;
+  if(!rd || !rd.segs.length){ readPlateClear(); return; }
+  var seg=null, i;
+  for(i=0;i<rd.segs.length;i++){ if(p>=rd.segs[i].a && p<rd.segs[i].b){ seg=rd.segs[i]; break; } }
+  if(!seg){                                    // a join's newline or past the
+    for(i=0;i<rd.segs.length;i++){             // end: the nearest word forward,
+      if(rd.segs[i].a>p){ seg=rd.segs[i]; break; }
+    }
+    if(!seg) seg=rd.segs[rd.segs.length-1];    // else the last one standing
+  }
+  var node=seg.node, str=node.nodeValue||"";
+  if(!$("digest").contains(node) || !str.length){    // the digest moved under
+    readPlateClear(); S.ttsWord=null; return;        // the light's feet
+  }
+  var local=p-seg.a+seg.s;
+  if(local<seg.s) local=seg.s;
+  if(local>seg.e-1) local=seg.e-1;
+  if(local>=str.length) local=str.length-1;
+  if(!readIsWChar(str[local])){
+    var scan=local;
+    while(scan<seg.e && scan<str.length && !readIsWChar(str[scan])) scan++;
+    if(scan<seg.e && scan<str.length && readIsWChar(str[scan])) local=scan;
+    else{                                    // none ahead in this node: the
+      for(var k=seg.i+1; k<rd.segs.length && k<=seg.i+4; k++){   // next nodes carry it
+        var s2=rd.segs[k], t2=s2.node.nodeValue||"";
+        var q=s2.s;
+        while(q<s2.e && q<t2.length && !readIsWChar(t2[q])) q++;
+        if(q<s2.e && q<t2.length && readIsWChar(t2[q])){
+          node=s2.node; str=t2; local=q; seg=s2; break;
+        }
+      }
+    }
+  }
+  if(!readIsWChar(str[local])){ readPlateClear(); S.ttsWord=null; return; }
+  var wA=local, wB=local;
+  while(wA>seg.s && wA>0 && readIsWChar(str[wA-1])) wA--;
+  while(wB<seg.e && wB<str.length && readIsWChar(str[wB])) wB++;
+  if(wA>=wB){ readPlateClear(); S.ttsWord=null; return; }
+  var wr=document.createRange();
+  try{ wr.setStart(node,wA); wr.setEnd(node,wB); }
+  catch(err){ readPlateClear(); return; }
+  S.ttsWord=wr;
+  var rr=wr.getBoundingClientRect();
+  if(rr.width===0 && rr.height===0){ readPlateClear(); return; }  // hidden from
+  var dig=$("digest").getBoundingClientRect();                    // the screen
+  if(Date.now()-S.ttsUserScrollAt>2500){         // the word off-screen: the
+    if(rr.bottom<dig.top+8 || rr.top>dig.bottom-8){    // digest walks it home
+      var wh=dig.bottom-dig.top;
+      var target=(rr.bottom<dig.top+8)?40:wh*0.3;
+      $("digest").scrollTop+=(rr.top-dig.top)-target;
+      S.ttsAutoAt=Date.now();                    // our own echo: not the user's
+      rr=wr.getBoundingClientRect();             // hand - and the plate follows
+    }
+  }
+  readPlateFromRect(rr);
+}
+/* The comeback the page lost its map for: a card rebuild or a reopen wiped
+   S.ttsRead, and the host's F-resume (or speed comeback) wears the OLD read's
+   words. The digest holds the same nodes, so the words find their place again:
+   the whole digest is walked with the read's own law, the read's text is found
+   inside it, and the map is rebuilt re-based to the read's own coordinates -
+   the light stands back on the word the voice is at and walks on. No match
+   (a new subject) leaves the light down - it never guesses. */
+function rebuildReadMap(text, n){
+  if(!text || !(typeof n==="number") || !$("digest").childNodes.length) return;
+  var w=readWalkFrom(function(r){ r.setStart($("digest"), 0); });
+  if(!w.text) return;
+  var at=w.text.indexOf(text), end=-1;
+  if(at>=0){ end=at+text.length; }
+  else{
+    // a re-render may bend a join: match with the whitespace collapsed, the
+    // index map carries every seat back to the raw walk's coordinates
+    var F=w.text, idx=[], out="", psp=true, i;
+    for(i=0;i<F.length;i++){
+      var ch=F[i];
+      if(/\s/.test(ch)){ if(psp) continue; out+=" "; idx.push(i); psp=true; }
+      else { out+=ch; idx.push(i); psp=false; }
+    }
+    var nt="", qsp=true, j;
+    for(j=0;j<text.length;j++){
+      var c2=text[j];
+      if(/\s/.test(c2)){ if(qsp) continue; nt+=" "; qsp=true; }
+      else { nt+=c2; qsp=false; }
+    }
+    if(!nt.length) return;
+    var a2=out.indexOf(nt);
+    if(a2<0) return;
+    at=idx[a2];
+    end=idx[Math.min(a2+nt.length-1, idx.length-1)]+1;
+  }
+  var segs=[];
+  for(var k=0;k<w.segs.length;k++){
+    var sg=w.segs[k];
+    var a=Math.max(sg.a, at), b=Math.min(sg.b, end);
+    if(b<=a) continue;
+    segs.push({node:sg.node, s:sg.s+(a-sg.a), e:sg.s+(b-sg.a),
+               a:a-at, b:b-at, i:segs.length});
+  }
+  if(!segs.length) return;
+  S.ttsRead={text:text, segs:segs, n:n};
+  S.ttsWord=null;
+}
+/* ---- The green Play: read aloud from the pinned word or selection ----
+   The read starts at the pin and runs to the digest's end. The text the voice
+   gets is the walk's own string - the rendered words, already free of
+   markdown, exactly what the eyes see, with the node map that lights them.
+   The summary's own language rides along: Arabic reads with the Arabic voice,
+   French with the French one, everything else with the English one. */
+$("wpPlay").addEventListener("click", function(){
+  if(!S.pin) return;
+  var rd=buildReadText();
+  if(!rd.text || !rd.text.trim()){ toast("Nothing to play - there is no text after this point."); return; }
+  var c=curSel();
+  S.ttsRead={text:rd.text, segs:rd.segs, n:undefined};  // the epoch lands with the
+                                     // session's first tts-state - the light's id
+  S.ttsWord=null; readPlateClear();
+  post({type:"tts-play", text:rd.text, lang:c.lang, speed:parseFloat($("speed").value)||1});
+  closeWordPop();
+});
+/* ---- Edge and corner resize ----
+   Eight rim strips plus the grip's affordance mark: the strip names the
+   edge(s) it grabbed, the host moves only those. Pointer capture keeps the
+   resize cursor alive across the whole screen; the gesture itself rides the
+   host's low-level hook, so the drag keeps ticking even when the cursor
+   leaves the card. */
+function wireResize(id, edge){
+  var el=$(id);
+  el.addEventListener("pointerdown", function(e){
+    if(e.button!==0) return;
+    e.preventDefault();
+    try{ el.setPointerCapture(e.pointerId); }catch(err){}
+    post({type:"resize-start", edge:edge});
+  });
+}
+wireResize("rz-n","n"); wireResize("rz-s","s");
+wireResize("rz-e","e"); wireResize("rz-w","w");
+wireResize("rz-ne","ne"); wireResize("rz-nw","nw");
+wireResize("rz-se","se"); wireResize("rz-sw","sw");
+wireResize("grip","se");
+function updateWordHighlight(e){
+  if(S.generating){ closeWordPop(); hideWordPlate(); return; }
+  var pinned=!!S.pin;                      // the pin owns the plate - popup
+                                           // standing or folded, the green
+                                           // stays on the pinned word or
+                                           // selection, not on wherever the
+                                           // pointer wanders (the hover below
+                                           // keeps its ammunition fresh: the
+                                           // Ctrl re-pin reads lastHover)
+  var sel=window.getSelection();
+  if(sel && !sel.isCollapsed && sel.rangeCount && $("digest").contains(sel.anchorNode)){
+    // the selection is the payload: the plate stands down unless a pin is
+    // standing on it (the browser's own highlight shows what is marked, the
+    // pin's green rides above both) and Ctrl offers the popup for it
+    hideWordPlate();
+    var p=selPayload(sel);
+    if(p) S.lastHover=p;
+    return;
+  }
+  var x=e.clientX, y=e.clientY;
+  var range=null;
+  if(document.caretRangeFromPoint){
+    range=document.caretRangeFromPoint(x,y);
+  }else if(document.caretPositionFromPoint){
+    var pos=document.caretPositionFromPoint(x,y);
+    if(pos){
+      range=document.createRange();
+      range.setStart(pos.offsetNode, pos.offset);
+      range.collapse(true);
+    }
+  }
+  if(!range || !range.startContainer || range.startContainer.nodeType!==Node.TEXT_NODE){
+    hideWordPlate(); S.lastHover=null; return;      // no word under the pointer:
+                                                    // the click-to-pin's ammunition
+                                                    // dies with the hover
+  }
+  var textNode=range.startContainer;
+  var offset=range.startOffset;
+  var str=textNode.nodeValue||"";
+  if(offset>=str.length) offset=str.length-1;
+  if(offset<0){ hideWordPlate(); S.lastHover=null; return; }
+
+  function isWordChar(c){
+    return c && /\w|[\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF]/.test(c);
+  }
+  if(!isWordChar(str[offset])){
+    if(offset>0 && isWordChar(str[offset-1])) offset--;
+    else { hideWordPlate(); S.lastHover=null; return; }
+  }
+
+  var wStart=offset, wEnd=offset;
+  while(wStart>0 && isWordChar(str[wStart-1])) wStart--;
+  while(wEnd<str.length && isWordChar(str[wEnd])) wEnd++;
+  if(wStart>=wEnd){ hideWordPlate(); S.lastHover=null; return; }
+
+  var wordRange=document.createRange();
+  wordRange.setStart(textNode, wStart);
+  wordRange.setEnd(textNode, wEnd);
+  var r=wordRange.getBoundingClientRect();
+  var wrapR=$("digestWrap").getBoundingClientRect();
+
+  if(x<r.left-2 || x>r.right+2 || y<r.top-2 || y>r.bottom+2){
+    hideWordPlate(); S.lastHover=null; return;
+  }
+
+  if(!pinned){                               // a standing pin keeps its own
+    plate.style.left=(r.left - wrapR.left - 2)+"px";   // rect: the hover must
+    plate.style.top=(r.top - wrapR.top - 1)+"px";      // not walk the green off
+    plate.style.width=(r.width + 4)+"px";              // it - bookmarking is no
+    plate.style.height=(r.height + 2)+"px";            // exception: armed, the
+    plate.style.display="block";                       // words still read green
+  }
+
+  // the popup's own ammunition: the word and the sentence it sits in - the
+  // Explain answer grounds itself in that sentence, the way the ported
+  // popup grounds itself in the author's pages
+  var sA=wStart, sB=wEnd, guard=0;
+  while(sA>0 && guard++<400 && !/[.!?\u3002\uff01\uff1f]/.test(str[sA-1])) sA--;
+  guard=0;
+  while(sB<str.length && guard++<400 && !/[.!?\u3002\uff01\uff1f]/.test(str[sB])) sB++;
+  var ctx=str.slice(sA,sB).trim();
+  if(ctx.length>300) ctx=ctx.slice(0,300);
+  S.lastHover={r:{left:r.left,top:r.top,bottom:r.bottom,right:r.right,width:r.width,height:r.height},
+               word:str.slice(wStart,wEnd), ctx:ctx, rng:wordRange};
+}
+$("digest").addEventListener("mousemove", updateWordHighlight);
+$("digest").addEventListener("click", function(e){
+  // Ctrl+click (and ONLY that) offers the popup: over the clicked word, or
+  // over the whole selection the mousedown snapshotted before the click
+  // collapsed it - and it moves wherever Ctrl lands next. A plain click is
+  // nothing but a click now: the popup is Ctrl's, the plain click only takes
+  // a standing pin down (the mousedown below).
+  if(e.ctrlKey && !S.generating && !S.busy){
+    var p=S.selHold||S.lastHover;
+    if(p) showWordPop(p.r, p.word, p.ctx, p.rng);
+    return;
+  }
+});
+$("digest").addEventListener("mouseup", function(e){
+  // a Ctrl+drag-selection answers on its own release: the popup stands where
+  // the selection is before any second gesture is asked for. Ctrl rides the
+  // WHOLE gesture - the drag and its release both - so a plain drag never
+  // pops anything, and a plain click never did.
+  if(S.generating||S.busy||S.bmArmed||e.button!==0||!e.ctrlKey) return;
+  var sel=window.getSelection();
+  if(sel && !sel.isCollapsed && sel.rangeCount && $("digest").contains(sel.anchorNode)){
+    var p=selPayload(sel);
+    if(p && !(pop.style.display==="flex" && S.pin && S.pin.word===p.word))
+      showWordPop(p.r, p.word, p.ctx, p.rng);
+  }
+});
+$("digest").addEventListener("mouseleave", hideWordPlate);
+$("digest").addEventListener("scroll", function(){
+  if(pop.style.display==="flex") closeWordPop();   // the popup is anchored to
+                                                   // the viewport: it folds on
+                                                   // a scroll - the pin's green
+                                                   // does not, it re-anchors to
+                                                   // the text it rides
+  if(S.pin && S.pin.range) pinPlateFromRect(S.pin.range.getBoundingClientRect());
+  if(S.book && S.book.range) bookPlateFromRect(S.book.range.getBoundingClientRect());
+  else if(S.bookFlash) bookPlateFromRect(S.bookFlash.getBoundingClientRect());
+  if(Date.now()-S.ttsAutoAt>120) S.ttsUserScrollAt=Date.now();  // a scroll that
+                                                                // wasn't the light's
+  if(S.ttsWord){                                 // the light re-stands on its word:
+    try{ readPlateFromRect(S.ttsWord.getBoundingClientRect()); }catch(err){}
+  }
+  requestScrollSave();
+});
+
+/* ---- Card States & Nav ---- */
+function emptyState(idle, busy){
+  var es=$("emptyState");
+  es.style.display=idle?"flex":"none";
+  $("emptyTitle").style.display=(idle&&!busy)?"block":"none";
+  $("emptySub").style.display=(idle&&!busy)?"block":"none";
+  $("emptyDots").style.display=busy?"flex":"none";
+}
+function overlay(text, err){
+  $("ovText").textContent=text||"";
+  $("overlay").className=err?"err":"";
+  $("overlay").style.display=text?"flex":"none";
+}
+function setBusy(on){
+  S.busy=on;
+  // the controls stay alive during a run: the host treats a second Start as a
+  // redirect (it folds the old stream and turns the extraction pump to the new
+  // range), and back / forth do exactly what they say - disabling them while a
+  // range was grinding was the "nothing happens when I click" trap. The dots
+  // and the status line say busy; the buttons keep working.
+}
+function fmtRange(){
+  return Math.min(S.start + S.rangePages - 1, S.pageCount);
+}
+function updatePagesLeft(){
+  if(S.mode==="web"){ $("stPagesLeft").textContent=""; return; }
+  var end=fmtRange();
+  var left=Math.max(0, S.pageCount - end);
+  $("stPagesLeft").textContent=left>0?(left+" pages left"):"End of document";
+}
+var startBoxFocused=false;
+function refreshNav(){
+  var end=fmtRange();
+  if(!startBoxFocused){
+    $("startBox").value=S.start+"-"+end;
+  }
+  $("bPrev").disabled=S.start<=1;
+  $("bNext").disabled=end>=S.pageCount;
+  document.querySelectorAll(".chip").forEach(function(c){
+    if(c.dataset.p==="custom"){          // the C chip lights only in custom mode
+      c.className="chip"+(S.customMode?" on":"");
+      return;
+    }
+    var p=c.dataset.p==="all"?1000000:parseInt(c.dataset.p,10);
+    c.className="chip"+(!S.customMode&&p===S.rangePages?" on":"");
+  });
+  // the custom tint rides the navigator's box: the SAME input the reader
+  // always used, now speaking the free X-X road the C chip arms
+  $("startBox").classList.toggle("custom", S.customMode);
+  updatePagesLeft();
+}
+function status(t){ $("stStatus").textContent=t||""; }
+
+function formatElapsed(ms){
+  var s=(ms/1000).toFixed(1);
+  return s+"s";
+}
+function updateDoneStatus(explicitStatus){
+  if(explicitStatus){ status(explicitStatus); return; }
+  var words=0;
+  var text=S.full;
+  for(var i=0; i<text.length; i++){
+    if(!/\s/.test(text[i])){
+      words++;
+      while(i<text.length && !/\s/.test(text[i])) i++;
+    }
+  }
+  var duration=S.genStartTime>0 ? (" · " + formatElapsed(Date.now() - S.genStartTime)) : "";
+  status(words.toLocaleString() + " words · " + text.length.toLocaleString() + " chars" + duration);
+}
+
+/* ---- Prefetch Buffer Controller ---- */
+function checkPrefetchBuffer(){
+  if(!S.bufferEnabled || S.mode==="web"){
+    $("stBuffer").textContent="";
+    return;
+  }
+  var end=fmtRange();
+  if(end>=S.pageCount){
+    $("stBuffer").textContent="";
+    return;
+  }
+  var nextStart=end+1;
+  var c=curSel();
+  prefetch.start=nextStart;
+  prefetch.range=S.rangePages;
+  prefetch.words=c.words;
+  prefetch.lang=c.lang;
+  prefetch.genre=c.genre;
+  prefetch.ready=false;
+  $("stBuffer").textContent="Buffer: generating\u2026";
+  post({
+    type:"prefetch",
+    start:nextStart,
+    range:S.rangePages,
+    words:c.words,
+    lang:c.lang,
+    genre:c.genre
+  });
+}
+
+/* ---- StartBox Input Handling ---- */
+$("startBox").addEventListener("focus", function(){
+  startBoxFocused=true;
+  // custom mode keeps the pair in view - the user is here to edit BOTH ends;
+  // the plain road collapses to the lone start page as it always did
+  this.value=S.customMode?(S.start+"-"+fmtRange()):String(S.start);
+  this.select();
+});
+$("startBox").addEventListener("blur", function(){
+  if(!startBoxFocused) return;
+  startBoxFocused=false;
+  commitStartBox(this.value);
+});
+$("startBox").addEventListener("keydown", function(e){
+  if(e.key==="Enter"){
+    e.preventDefault();
+    commitStartBox(this.value);
+    this.blur();
+  }else if(e.key==="Escape"){
+    e.preventDefault();
+    e.stopPropagation();   // reverting the box is not the card's Esc: without
+                           // this the document handler folds the whole popup
+    startBoxFocused=false;
+    refreshNav();
+    this.blur();
+  }
+});
+function commitStartBox(str){
+  // NAVIGATION ONLY - typing here moves the range, it never generates. The
+  // Start button and the right arrow are the only two seats that turn the
+  // pump, and an Enter in this box is neither of them.
+  var s=(str||"").trim();
+  if(s.indexOf("-")>=0){                 // an X-X pair rides the custom road
+    commitCustomRange(s);
+    return;
+  }
+  if(S.customMode){                     // the C chip armed the box: the pair
+    status("Custom range must be X-X - for example "+S.start+"-"+Math.min(S.start+S.rangePages-1,S.pageCount));
+    refreshNav();
+    return;
+  }
+  var v=parseInt(s.replace(/[^0-9]/g,""),10);
+  if(!isNaN(v) && v>=1 && v<=S.pageCount){
+    if(v!==S.start){
+      S.start=v;
+      refreshNav();
+      post({type:"page", page:S.start});
+      status("Start page "+v+" - press Start to summarize "+S.start+"-"+fmtRange());
+      return;
+    }
+  }
+  refreshNav();
+}
+
+/* ---- C++ -> Web Panel Event Dispatcher ---- */
+function handleHostMessage(m){
+  if(!m||!m.cmd) return;
+  switch(m.cmd){
+  case "init":
+    S.mode=m.mode||"doc";
+    S.pageCount=m.pageCount||1;
+    S.start=m.start||1;
+    S.rangePages=m.rangePages||20;
+    S.model=m.model||"";
+    // the seats ride the init from the host's own settings.json: whatever the
+    // last navigation left on the page dies here first, then the digest (if
+    // any) paints and the seats re-stand over it - gold and green
+    S.bookSeatNet=(m.bookSeat&&typeof m.bookSeat==="object")?m.bookSeat:null;
+    S.pinSeatNet=(m.pinSeat&&typeof m.pinSeat==="object")?m.pinSeat:null;
+    if(m.ping!==undefined) S.pingEnabled=!!m.ping;
+    if(m.buffer!==undefined) S.bufferEnabled=!!m.buffer;
+    if(m.recap!==undefined) S.recapEnabled=!!m.recap;
+    if(m.discord!==undefined) S.discordEnabled=!!m.discord;
+    if(m.ttsPlaying!==undefined) S.ttsPlaying=!!m.ttsPlaying;   // a reopened card
+                                                                // re-learns whether
+                                                                // the voice is on
+    $("swPing").classList.toggle("on", S.pingEnabled);
+    $("swBuffer").classList.toggle("on", S.bufferEnabled);
+    $("swRecap").classList.toggle("on", S.recapEnabled);
+    $("swDiscord").classList.toggle("on", S.discordEnabled);
+
+    if(m.font){
+      F=Math.min(24, Math.max(10, parseInt(m.font,10)||13));
+      document.documentElement.style.setProperty("--digest", F+"px");
+    }
+
+    var isWeb=S.mode==="web";
+    $("nav").style.display=isWeb?"none":"flex";
+    $("rangeWrap").style.display=isWeb?"none":"flex";
+    $("chipsWeb").style.display=isWeb?"flex":"none";
+    if(isWeb) $("stBuffer").textContent="";   // the buffer is a doc-mode animal
+    fillCombos(m);
+    // the digest that is about to come up was written at its own stretch:
+    // the navigator re-seats on that start, not on the last page-turn
+    if(m.digest && m.digestFirst) S.start=Math.max(1, parseInt(m.digestFirst,10)||S.start);
+    // the custom range comes back with the session: the host's
+    // summary.custom.range (and the page's own localStorage as the fallback)
+    // re-arms the C seat when the saved page count still matches this
+    // document's stretch length. The saved digest's re-seat above wins on the
+    // start when one exists - the digest on screen was written at its own X.
+    if(S.mode==="doc" && !S.customMode){
+      var cr=m.customRange||null;
+      if(!cr){ try{ cr=localStorage.getItem("summary.custom"); }catch(e){} }
+      if(cr){ var cm=/^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(cr);
+        if(cm){ var cx=parseInt(cm[1],10), cy=parseInt(cm[2],10);
+          if(cx>=1&&cy>=cx&&cx<=S.pageCount&&cy<=S.pageCount&&S.rangePages===cy-cx+1){
+            S.customMode=true;
+            if(!(m.digest&&m.digestFirst)) S.start=cx;
+          } } }
+    }
+    refreshNav();
+    $("stModel").textContent=S.model?("Model: "+S.model):"";
+
+    // the re-init's mop: whatever the previous document or run left standing
+    // (busy dots, the empty-state card, a stale buffer chip, a dead run's
+    // gen) dies HERE, before the new state paints - the saved digest painting
+    // through the "Nothing summarized yet" card was exactly this mop missing
+    S.gen++; S.generating=false; S.incoming=[]; typeStop(); setBusy(false);
+    closeWordPop(); dropPin(); dropBook();   // a re-init's new subject takes the
+                                 // popup, the standing pin and the gold keeper
+                                 // back - the saved seats stay and re-stand
+                                 // below when the digest matches
+    S.bmArmed=false; S.bookFlash=null; starPaint();
+    overlay("",false);
+    invalidatePrefetch();   // a new subject drops the old buffer outright - it
+                            // never re-asks one behind the user's back
+
+    if(m.digest){
+      emptyState(false,false);   // the empty card folds before the digest paints
+      S.full=m.digest; S.shown=S.full.length; paint();
+      restorePin();   // the saved pin rides the reopen: fold, restart, reboot -
+                      // the green comes back over the same words, popup folded
+      restoreBook();  // the keeper rides its own digest's seat: same words,
+                      // gold again, the star filled - one keeper per summary,
+                      // every summary its own keeper
+      if(m.digestModel) $("stModel").textContent="Model: "+m.digestModel;
+      updateDoneStatus(m.status);
+      if(m.digestScroll){
+        var ds=Math.max(0, parseInt(m.digestScroll,10)||0);
+        setTimeout(function(){ try{ $("digest").scrollTop=ds; }catch(e){} },0);
+      }
+    }else{
+      S.full=""; S.shown=0; $("digest").innerHTML=""; emptyState(true,false);
+      status("");
+    }
+    break;
+
+  case "gen":
+    // the host's mint, adopted as this page's own counter. The web seat mints
+    // its gens from a base the doc seat can never reach (so a completion
+    // finds its window by the gen alone), and the events that come back ride
+    // that mint - the local counter would disagree with every one of them and
+    // the gate below would drop the run's own words
+    S.gen=m.gen||S.gen;
+    break;
+
+  case "progress":
+    if(S.gen!==m.gen) return;   // a superseded run's last words die here - the
+                                // status line belongs to the run the page asked for
+    status(m.text||"");
+    break;
+
+  case "test-progress":
+    overlay(m.text||"Testing\u2026",false);
+    status(m.text||"");
+    break;
+
+  case "test-out":
+    // the beaker's probe: what the model actually saw of this range
+    setBusy(false); emptyState(false,false);
+    var shown=m.text||"";
+    try{ var probe=JSON.parse(shown);
+      if(probe&&typeof probe==="object"){
+        shown="first_page_marker: "+(probe.first_page_marker||"-")+"\n"+
+              "first_sentence_seen: "+(probe.first_sentence_seen||"-")+"\n\n"+
+              "last_page_marker: "+(probe.last_page_marker||"-")+"\n"+
+              "last_sentence_seen: "+(probe.last_sentence_seen||"-");
+      }
+    }catch(err){}
+    overlay(shown, !m.ok);
+    status(m.ok?("Test complete \u00b7 pages "+S.start+"-"+fmtRange()+" carry readable text"):"Test failed");
+    break;
+
+  case "delta":
+    if(S.gen!==m.gen) return;
+    S.incoming.push(m.text);
+    typeStart();
+    emptyState(false,false);
+    break;
+
+  case "done":
+    if(S.gen!==m.gen) return;
+    S.generating=false;
+    S.incoming=[];
+    S.full=m.text||"";
+    S.shown=S.full.length;
+    typeStop();
+    paint();
+    restorePin();   // a rerun that lands the same words re-stands the saved pin
+    restoreBook();  // and the same words re-stand the gold keeper with it
+    setBusy(false);
+    emptyState(false,false);
+    overlay("",false);
+    updateDoneStatus(m.status);
+    $("stModel").textContent=m.model?("Model: "+m.model):"";
+    // the chime is a handoff: the host rings its native ear when the popup is
+    // folded (a hidden page's AudioContext is not a clock you can trust) and
+    // tells us through "ping":false - play here only when the room is ours
+    if(m.ping!==false) playPing();
+    saveCurrentDigest();
+    checkPrefetchBuffer();
+    break;
+
+  case "prefetch-ready":
+    if(prefetch.start===m.start && m.text){
+      prefetch.text=m.text;
+      prefetch.ready=true;
+      // the gate that hid "ready" while a run streamed is gone: the buffer's
+      // state is its own line, true however busy the digest above is, and the
+      // user asked to HEAR the fill land - the chime rides unless the host's
+      // native ear already rang it ("ping":false means folded window)
+      if(S.bufferEnabled) $("stBuffer").textContent="Buffer: ready";
+      if(m.ping!==false && S.bufferEnabled) playPing();   // a buffer the user
+                                    // turned off mid-fill lands silent - the
+                                    // chime belongs to a buffer they kept
+    }
+    break;
+
+  case "prefetch-fail":
+    // the fill died or found nothing readable: the chip must move, or it
+    // would hang on "generating" over a buffer that will never come
+    if(prefetch.start===m.start){
+      prefetch.ready=false;
+      if(S.bufferEnabled) $("stBuffer").textContent="Buffer: failed";
+    }
+    break;
+
+  case "notext":
+    if(S.gen!==m.gen) return;
+    S.generating=false;
+    setBusy(false); typeStop(); emptyState(false,false);
+    overlay("The selected pages have no readable text to summarize.",false);
+    status("");    // a dead run spawns nothing: no buffer re-ask behind the
+                   // user's back - only Start and the right arrow generate
+    break;
+
+  case "word-answer":    // the word plate's Define/Explain: the answer unfolds
+                         // inside the standing popup, its own card, no gen
+    popAns.textContent=(m.ok?"":"\u26a0 ")+(m.text||"");
+    popAns.style.display="block";
+    break;
+
+  case "tts-ack":        // the host's receipt of OUR play: the session's epoch
+                         // is bound to the map HERE, before any state or
+                         // position tick can race it - the first play's light
+                         // can no longer miss its own read, and a replacing
+                         // play rebinds instead of killing the map
+    if(S.ttsRead && typeof m.n==="number") S.ttsRead.n=m.n;
+    break;
+  case "tts-state":      // the reader voice's state, straight from the engine.
+                         // n is the text session's epoch: a light only walks
+                         // its OWN read's words - this page's Play adopts the
+                         // epoch here (the ack usually bound it first), another
+                         // seat's read takes the old light down, a comeback
+                         // that arrives with its words rebuilds a lost map,
+                         // and a done read takes it out entirely
+    S.ttsPlaying=!!m.playing;
+    if(m.playing){
+      if(S.ttsRead && S.ttsRead.n===undefined) S.ttsRead.n=m.n;
+      else if(S.ttsRead && S.ttsRead.n!==m.n){
+        S.ttsRead=null; S.ttsWord=null; readPlateClear();
+      } else if(!S.ttsRead && typeof m.n==="number" && m.text){
+        rebuildReadMap(m.text, m.n);   // a rebuild or a reopen wiped the map:
+                                       // the voice's own words re-ground it
+      }
+    } else if(m.done && S.ttsRead && S.ttsRead.n===m.n){
+      S.ttsRead=null; S.ttsWord=null; readPlateClear();   // finished to the end:
+    }                                          // the light goes out with the voice
+    break;
+  case "tts-pos":        // where the voice is: one character seat in the text
+    if(S.ttsRead && S.ttsRead.n===m.n && typeof m.p==="number")  // it reads - the
+      readWordAt(m.p);           // nearest word stands its green and walks on
+    break;
+  case "tts-toast":      // nothing to play, no resume point, an engine that
+    if(m.msg) toast(m.msg);   // could not be prepared - the card says it
+    break;
+  case "error":
+    if(S.gen!==m.gen) return;
+    S.generating=false;
+    setBusy(false); typeStop(); emptyState(false,false);
+    $("digest").innerHTML=""; closeWordPop(); dropPin(); dropBook();
+    overlay(m.text||"Summary failed.",true);
+    status(m.text ? ("Error: " + m.text) : "Failed");
+    break;
+
+  case "stopped":
+    if(S.gen!==m.gen) return;
+    S.generating=false;
+    paintAll(); restorePin(); restoreBook(); setBusy(false); emptyState(false,false);
+    overlay("",false); status("Stopped");
+    break;
+
+  case "nav":
+    S.start=m.start;
+    refreshNav();
+    break;
+  }
+}
+
+function onMsgEvent(e){
+  var m = e.data;
+  if(!m) return;
+  if(typeof m === "string"){
+    try { m = JSON.parse(m); } catch(err){ return; }
+  }
+  handleHostMessage(m);
+}
+window.addEventListener("message", onMsgEvent);
+if(window.chrome && window.chrome.webview){
+  window.chrome.webview.addEventListener("message", onMsgEvent);
+}
+
+/* ---- Dropdowns Setup ---- */
+function fillCombos(m){
+  var words=[500,750,1000,1500,2000,3000,4500],
+      langs=["English","French","Spanish","Italian","Arabic","German","Chinese","Japanese","Russian","Portuguese"],
+      genres=[["nonfiction_classic","Nonfiction"],["fiction","Fiction"],
+              ["philosophical_fiction","Philosophical"],["research_papers","Research"],
+              ["self_help","Self-help"],["law","Law"],["history","History"],["science","Science"],["biography","Biography"]];
+
+  function fill(el, arr, sel){
+    el.innerHTML="";
+    for(var o of arr){
+      var op=document.createElement("option");
+      op.value=Array.isArray(o)?o[0]:o;
+      op.textContent=Array.isArray(o)?o[1]:(typeof o==="number"?o.toLocaleString():o);
+      if(op.value===String(sel)) op.selected=true;
+      el.appendChild(op);
+    }
+  }
+  fill($("words"), words, m.words||1000); fill($("wordsW"), words, m.words||1000);
+  fill($("lang"), langs, m.lang||"English"); fill($("langW"), langs, m.lang||"English");
+  fill($("genre"), genres, m.genre||"nonfiction_classic");
+  // the reading speed's own picker: storage keeps the last one picked, the
+  // init brings it back, and every play and F-resume wears what stands here
+  var speeds=[["0.5","0.5x"],["0.75","0.75x"],["1","1x"],["1.25","1.25x"],
+              ["1.5","1.5x"],["1.75","1.75x"],["2","2x"],["2.25","2.25x"],
+              ["2.5","2.5x"]];
+  fill($("speed"), speeds, m.ttsSpeed||"1");
+
+  // a dropdown changes what the next stretch would LOOK like - the standing
+  // buffer no longer matches it, so the fill is dropped (never re-asked: a
+  // click here is not consent to generate; the next Start / right arrow run
+  // rolls a fresh buffer with the new settings when the buffer is on)
+  $("words").onchange=function(){ post({type:"set-setting", key:"summary.words", val:this.value}); invalidatePrefetch(); };
+  $("lang").onchange=function(){ post({type:"set-setting", key:"summary.lang", val:this.value}); invalidatePrefetch(); paint(); };
+  $("genre").onchange=function(){ post({type:"set-setting", key:"summary.default_genre", val:this.value}); invalidatePrefetch(); };
+  $("speed").onchange=function(){
+    post({type:"set-setting", key:"summary.tts.speed", val:this.value});
+    post({type:"tts-speed", speed:parseFloat(this.value)||1});   // a read on the
+                          // air re-arms itself at the new pace the moment the
+                          // wheel turns - the ear's word is kept, no F asked
+  };
+  $("langW").onchange=function(){ post({type:"set-setting", key:"summary.lang", val:this.value}); invalidatePrefetch(); paint(); };
+
+  $("prompt").innerHTML="";
+  var ps=m.prompts||[];
+  for(var p of ps){
+    var op=document.createElement("option");
+    op.value=p.id; op.textContent=p.title;
+    if(p.id===m.promptId) op.selected=true;
+    $("prompt").appendChild(op);
+  }
+  if(!ps.length){
+    var op=document.createElement("option"); op.value="nonfiction_classic";
+    op.textContent="Nonfiction"; $("prompt").appendChild(op);
+  }
+}
+
+function curSel(){
+  if(S.mode==="web"){
+    return {
+      words: parseInt($("wordsW").value,10)||1000,
+      lang: $("langW").value,
+      genre: $("prompt").value||"nonfiction_classic"
+    };
+  }
+  return {
+    words: parseInt($("words").value,10)||1000,
+    lang: $("lang").value,
+    genre: $("genre").value||"nonfiction_classic"
+  };
+}
+
+/* ---- Panel -> C++ ---- */
+// `startOverride` moves S.start only when the start is actually sent: a click
+// inside the 300ms debounce leaves the view exactly where it was, instead of
+// moving the range and silently generating nothing (the old "nothing happens"
+// trap). Every start is SENT now - the host redirects a running generation,
+// it never drops one.
+function startGen(bypass, startOverride){
+  var now=Date.now();
+  if(S.lastStart && now-S.lastStart<300) return false;   // a double-click is one intent
+  S.lastStart=now;
+  if(startOverride!==undefined) S.start=startOverride;
+  var c=curSel();
+  S.gen++; S.generating=true; S.full=""; S.shown=0; S.incoming=[];
+  post({type:"tts-stop"});                        // a new run is a new subject: the
+                                                  // reader voice stands down
+  S.genStartTime=Date.now();
+  $("digest").innerHTML=""; closeWordPop(); dropPin(); dropBook();  // a new run
+                 // is a new subject: its plate, popup and gold keeper are
+                 // taken back (the saved seats stay - the read-back against
+                 // the new text decides)
+  S.ttsRead=null; S.ttsWord=null; readPlateClear();   // the read's light goes with
+                 // it: a new subject is a new digest and the old map's nodes
+                 // are gone (the voice itself is told above)
+  S.bmArmed=false; S.bookFlash=null; starPaint();
+  overlay("",false); emptyState(true,true);
+  // the model keeps its name while it works - the blank "Model: ..." felt
+  // like the window forgot what it was doing
+  $("stModel").textContent=S.model?("Model: "+S.model):"";
+  $("stBuffer").textContent="";
+  setBusy(true);
+  post({
+    type:"start", gen:S.gen, start:S.start, range:S.rangePages,
+    words:c.words, lang:c.lang, genre:c.genre, bypass:!!bypass
+  });
+  return true;
+}
+
+function saveCurrentDigest(){
+  if(S.mode!=="doc" || !S.full) return;
+  post({
+    type:"save-digest",
+    text:S.full,
+    first:S.start,
+    last:fmtRange(),
+    model:$("stModel").textContent.replace(/^Model:\s*/,"")
+  });
+}
+
+$("bStart").onclick=function(){ startGen(false); };
+$("bReset").onclick=function(){
+  S.gen++; S.generating=false; S.full=""; S.shown=0; S.incoming=[]; typeStop();
+  post({type:"tts-stop"});                        // the Reset's whole board goes:
+                                                 // the voice goes with it
+  $("digest").innerHTML=""; closeWordPop(); dropPin(); dropBook();
+  S.ttsRead=null; S.ttsWord=null; readPlateClear();   // the read's light dies with
+                                                     // the whole board
+  S.pinSeatNet=null; S.bookSeatNet=null;      // Reset is the whole board going:
+  post({type:"pin-seat", op:"clear"});        // the pin's and the keeper's seats
+  post({type:"book-seat", op:"clear"});       // die with the digest they rode
+  S.bmArmed=false; S.bookFlash=null; starPaint();
+  overlay("",false); emptyState(true,false);
+  try{ $("digest").scrollTop=0; }catch(e){}
+  window.__sumSaveScroll();   // the wiped board also clears the saved seat (C++
+                              // wipes the digest row and its cache entry)
+  status("Range cleared - press Start for a fresh summary");
+  $("stModel").textContent=S.model?("Model: "+S.model):"";
+  invalidatePrefetch();
+  setBusy(false); post({type:"reset"});
+};
+
+/* ---- the range step's scroll seat ----
+   Forward begins a new stretch: the digest scrolls to the TOP so the new
+   range's summary reads from its first line. Back is the return trip: the
+   reader was mid-scroll where they left it, so the step restores the exact
+   scrollTop the move saved. The seat lives only for the step's round trip -
+   the next user scroll or a new digest paints over it. */
+var navScrollSeat=null;
+function navStepSeatSave(){
+  try{ navScrollSeat=$("digest").scrollTop; }catch(e){ navScrollSeat=0; }
+}
+function navStepSeatTop(){
+  try{ $("digest").scrollTop=0; }catch(e){}
+}
+function navStepSeatRestore(){
+  var t=(navScrollSeat===null||typeof navScrollSeat!=="number")?0:Math.max(0,Math.round(navScrollSeat));
+  try{ $("digest").scrollTop=t; }catch(e){}
+}
+
+$("bPrev").onclick=function(){
+  // NAVIGATION ONLY - back steps the stretch and jumps the reader with it;
+  // it never generates. The two generating seats are Start and the right
+  // arrow, and this is neither.
+  if(S.start<=1) return;
+  navStepSeatSave();                    // where the reader sits rides the seat
+  S.start=Math.max(1, S.start-S.rangePages);
+  refreshNav();
+  post({type:"page", page:S.start});
+  navStepSeatRestore();                 // the return trip lands the reader back
+                                       // where they were on the digest
+  status("Pages "+S.start+"-"+fmtRange()+" - press Start to summarize");
+};
+
+$("bNext").onclick=function(){
+  var end=fmtRange();
+  if(end>=S.pageCount) return;
+  var nextStart=end+1;
+  // Check if buffer is ready for this exact stretch: display it instantly and
+  // fold whatever is still running behind it (a cancel is a courtesy here -
+  // the old run's posts are gen-gated away either way)
+  if(prefetch.ready && prefetch.start===nextStart && prefetch.text){
+    post({type:"cancel"});
+    S.gen++; S.generating=false; S.incoming=[];
+    S.start=nextStart;
+    S.full=prefetch.text;
+    S.shown=S.full.length;
+    typeStop();
+    paint();
+    setBusy(false);
+    emptyState(false,false);
+    overlay("",false);
+    refreshNav();
+    post({type:"page", page:S.start});   // the buffer shortcut navigates like every
+                                         // range commit: the reader and the thumbnail
+                                         // rail follow the range's first page
+    navStepSeatTop();                    // the new stretch reads from its first line
+    updateDoneStatus();
+    saveCurrentDigest();
+    checkPrefetchBuffer();
+    return;
+  }
+  if(!startGen(false, nextStart)) return;   // stay put when the debounce ate it
+  refreshNav();
+  post({type:"page", page:S.start});
+  navStepSeatTop();                        // forward always opens at the top, the
+                                           // generation's stream writes downward
+};
+
+document.querySelectorAll(".chip").forEach(function(c){
+  c.onclick=function(){
+    if(c.dataset.p==="custom"){        // C flips the range logic to free input:
+      if(S.mode==="web") return;      // the navigator's start box speaks X-X
+      enterCustomMode();
+      return;
+    }
+    exitCustomMode();
+    S.rangePages=c.dataset.p==="all"?1000000:parseInt(c.dataset.p,10);
+    invalidatePrefetch();   // the stretch changed shape - the standing fill is
+                            // stale; a click here never generates, so nothing
+                            // is re-asked behind the user's back
+    refreshNav();
+    post({type:"range-changed", pages:S.rangePages});
+    post({type:"set-setting", key:"summary.range", val:String(S.rangePages)});
+  };
+});
+
+/* ---- Custom Range (the C chip) ----
+   C is short for custom: the chip flips the range logic from the fixed chips
+   to free manual input, carried by the navigator's OWN start box - no second
+   input. The typed pair (it HAS to be X-X, two numbers and the dash) becomes
+   the stretch. Committing a range is navigation, not generation: it moves
+   S.start and S.rangePages, saves the pair, and waits - Start and the right
+   arrow stay the only two buttons that ever turn the pump. */
+function enterCustomMode(){
+  S.customMode=true;
+  refreshNav();
+  var box=$("startBox");   // the existing input takes the custom seat: the
+                           // focus handler keeps the X-Y pair, selected
+  box.focus();
+}
+function exitCustomMode(){
+  if(!S.customMode) return;
+  S.customMode=false;
+  try{ localStorage.removeItem("summary.custom"); }catch(e){}
+  post({type:"set-setting", key:"summary.custom.range", val:""});
+  refreshNav();
+}
+function commitCustomRange(str){
+  var mm=/^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(str||"");
+  if(!mm){
+    status("Custom range must be X-X - for example 12-45");
+    return false;
+  }
+  var X=parseInt(mm[1],10), Y=parseInt(mm[2],10);
+  if(X<1||Y<X||X>S.pageCount||Y>S.pageCount){
+    status("Pages out of range - the document runs 1-"+S.pageCount);
+    return false;
+  }
+  S.customMode=true;
+  S.start=X; S.rangePages=Y-X+1;
+  try{ localStorage.setItem("summary.custom", X+"-"+Y); }catch(e){}
+  refreshNav();
+  post({type:"page", page:S.start});   // the committed range's first number is navigation
+                                       // too: X leads, the reader shows X and the rail
+                                       // walks to it, like any other range step
+  post({type:"range-changed", pages:S.rangePages});
+  post({type:"set-setting", key:"summary.range", val:String(S.rangePages)});
+  post({type:"set-setting", key:"summary.custom.range", val:X+"-"+Y});
+  status("Custom range "+X+"-"+Y+" - press Start to summarize");
+  return true;
+}
+document.addEventListener("keydown", function(e){
+  if(e.key==="Escape"){ window.__sumSaveScroll(); post({type:"close"}); return; }
+  if(e.ctrlKey||e.altKey||e.shiftKey||e.target.tagName==="INPUT"||e.target.tagName==="SELECT") return;
+  if(e.key==="w"||e.key==="ArrowUp"){ scrollBySmooth(-1); }
+  else if(e.key==="s"||e.key==="ArrowDown"){ scrollBySmooth(1); }
+  else if(e.key==="a"||e.key==="ArrowLeft"){ $("bPrev").click(); }
+  else if(e.key==="d"||e.key==="ArrowRight"){ $("bNext").click(); }
+});
+
+function scrollBySmooth(dir){
+  var d=$("digest"), step=Math.max(d.clientHeight*0.25,60)*dir;
+  d.scrollBy({top:step, behavior:"smooth"});
+}
+
+fillCombos({});
+post({type:"ready"});
+</script>
+</body>
+</html>
