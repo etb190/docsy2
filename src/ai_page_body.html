@@ -485,6 +485,15 @@ __wv.addEventListener("message", function(e){
     break;
   case "answer":
     if(H){ var src=m.sources||[];
+      // the delivery receipt: tell the host exactly what arrived - chips,
+      // live count, ids - so a field report of "dead citations" carries the
+      // page's own observation, not just the host's intent. Rides the same
+      // post road as every user action; the host logs it beside author=.
+      try{ __wv.postMessage({type:"cite-echo",
+        textChips:(m.text||"").split(/\[S\d+\]/).length-1,
+        sources:src.length,
+        live:src.filter(function(x){return x&&x.id;}).length,
+        ids:src.slice(0,12).map(function(x){return x&&x.id;}).join(",")}); }catch(e){}
       // the answer's chips read only the answer's own sources: the
       // conversation-wide merge kept the OLDEST owner of a colliding flat
       // id, so this answer's chip quoted the FIRST answer's chunk - the

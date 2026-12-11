@@ -381,6 +381,26 @@ static void AiPanelMessage(const wchar_t* json) {
         }
     } else if (t == "reopen") {
         // docsy has no external reopen path: the archive banner explains itself
+    } else if (t == "cite-echo") {
+        // the page's delivery receipt, logged the moment it answers: how
+        // many chip markers the text carried, how many sources the frame
+        // actually delivered, and their ids. When the reader reports dead
+        // citations, this line beside author= separates "the host never
+        // built them" (sources=0 there) from "the host built them but the
+        // frame lost them" (author says chips>0, echo says sources=0).
+        const crxk::J* tc = m.get("textChips"), * sc = m.get("sources"),
+                     * lv = m.get("live"), * ids = m.get("ids");
+        {
+            const char* tmp = std::getenv("TEMP");
+            std::string dir = (tmp && *tmp) ? tmp : ".";
+            std::ofstream db(dir + "\\docsy_inject.log", std::ios::app);
+            if (db)
+                db << "echo textChips=" << (tc && tc->t == 'd' ? (long)tc->d : -1)
+                   << " sources=" << (sc && sc->t == 'd' ? (long)sc->d : -1)
+                   << " live=" << (lv && lv->t == 'd' ? (long)lv->d : -1)
+                   << " ids=" << (ids && ids->t == 's' ? ids->s : std::string("?"))
+                   << "\n";
+        }
     } else if (t == "cite") {
         const crxk::J* id = m.get("id");
         if (id && id->t == 's') {
@@ -952,4 +972,5 @@ static void AiHandleEvent(AiEv* e) {
 static void AiModeChanged() {
     if (!g_aiOn) return;
     AiBindContext();
-}
+}#include <fstream>
+

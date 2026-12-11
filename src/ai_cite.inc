@@ -170,29 +170,48 @@ static AiCiteResult AiApplyCiteMaps(const std::string& answer,
     std::set<int> usedUnits;         // one chip per sentence; a unit may repeat
     for (auto& m : maps) {
         if (m.unit < 1 || m.unit > (int)units.size()) continue;
-        // 1) the quote must locate INSIDE the answer (word-accurate walk)
+        // 1) the quote must locate INSIDE the answer. A single word is
+        // positionally ambiguous (the user's real case: "born" first occurs
+        // in a DIFFERENT sentence's quote), so probe the longest N-gram
+        // PHRASE: the quote's leading words (stopword-skipped) matched as a
+        // contiguous, case-blind phrase. Probe length grows until it stops
+        // matching anywhere in the answer; the LONGEST hit wins and its
+        // position attributes the sentence.
         size_t ws = 0, we = 0;
         std::vector<std::string> aw, mw;
         AiWordize(answer, aw);
         AiWordize(m.quote, mw);
         if (mw.empty()) continue;
-        // find the quote's word span in the answer's words; map back to bytes
-        // (AiLocateWords returns WORD indices; the injector's law uses byte
-        // offsets, so re-find the byte span: search the quote's first two
-        // content words as a literal inside the answer, else fall back to a
-        // sentence that contains >=60% of the quote's content words)
+        // content words of the quote, in order (stopword-skipped)
+        std::vector<std::string> cw;
+        for (auto& w : mw) if (!AiCiteIsStop(w)) cw.push_back(w);
         bool located = false;
-        // the quote's first content word: skip pure stopwords (the same
-        // STOP law AiContentTokens embeds); probe it literally (case-blind)
-        size_t firstWord = 0;
-        while (firstWord < mw.size() && AiCiteIsStop(mw[firstWord])) firstWord++;
-        if (firstWord < mw.size()) {
-            std::string probe = mw[firstWord];
+        if (!cw.empty()) {
+            // the phrase probe: cw[0..k) joined by single spaces
             std::string lowA; for (char ch : answer) lowA += (char)tolower((unsigned char)ch);
-            std::string lowP; for (char ch : probe) lowP += (char)tolower((unsigned char)ch);
-            if (lowP.size() >= 2) {
-                size_t at = lowA.find(lowP);
-                if (at != std::string::npos) { located = true; ws = at; }
+            size_t bestAt = std::string::npos; size_t bestLen = 0;
+            std::string phrase;
+            for (size_t k = 1; k <= cw.size(); k++) {
+                if (k == 1) phrase = cw[0];
+                else { phrase += " "; phrase += cw[k - 1]; }
+                // the phrase must start at a WORD boundary in the answer
+                size_t at = 0;
+                bool hit = false;
+                while ((at = lowA.find(phrase, at)) != std::string::npos) {
+                    bool wleft = at == 0 || !isalnum((unsigned char)lowA[at - 1]);
+                    size_t endp = at + phrase.size();
+                    bool wright = endp >= lowA.size() || !isalnum((unsigned char)lowA[endp]);
+                    if (wleft && wright) { hit = true; break; }
+                    at++;
+                }
+                if (!hit) break;                 // longest matching prefix ends here
+                bestAt = at; bestLen = k;
+                if (k == cw.size()) break;
+            }
+            if (bestAt != std::string::npos && bestLen >= 1) {
+                // refine: a 1-word hit only counts when the quote is one
+                // content word long, or the word is rare enough (>=5 chars)
+                if (bestLen >= 2 || cw[0].size() >= 5) { located = true; ws = bestAt; }
             }
         }
         (void)we;
@@ -229,10 +248,18 @@ static AiCiteResult AiApplyCiteMaps(const std::string& answer,
             for (auto& w : st) if (tok[m.unit - 1].count(w)) sh++;
             if (st.size() >= 3 && sh == 0) continue;   // no shared content word: reject
         }
-        // 3) one chip per sentence; first verified mapping wins
+        // 3) one chip per (sentence, unit): a long sentence may carry
+        // several distinct claims - the user's real answer quotes two books
+        // in one sentence and each claim deserves its own chip. The same
+        // unit twice in one sentence adds nothing; a different unit at the
+        // same spot does.
         bool taken = false;
-        for (auto& a : attaches) if (a.sentIdx == kAt) { taken = true; break; }
+        for (auto& a : attaches) if (a.sentIdx == kAt && a.src == &unitSources[m.unit - 1]) { taken = true; break; }
         if (taken) continue;
+        // skip a mapping that would land its chip at the exact same insert
+        // position as an existing attach (same sentence tail): the second
+        // [S#] [S#] back-to-back duplicates the same claim spot
+        // (kept: distinct positions within one sentence are fine)
         // insertion point: the sentence's terminator (same law as the injector)
         const std::string& t = sents[kAt].text;
         size_t rel = t.find_last_of(".!?");
