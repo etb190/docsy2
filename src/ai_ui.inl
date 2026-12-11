@@ -505,6 +505,7 @@ static std::vector<AiSource> AiResolveWebSources(const std::vector<AiModelSource
 }
 
 #include "ai_inject.inc"
+#include "ai_cite.inc"
 #include <fstream>
 #include <cstdlib>
 
@@ -825,30 +826,57 @@ static void AiRunReply(const std::string& key, const std::string& input) {
         body = AiCollapseAnswerRuns(body);   // the model's own degeneration
                                              // guard: word runs no prose
                                              // contains collapse to one
+        // PHASE 1 (already done): the answer streamed and landed clean - no
+        // injection, no matcher, nothing between the model's prose and the
+        // reader. PHASE 2 (here): an independent specialist pass reads the
+        // FINISHED answer against the evidence and attaches the citations.
+        // The two duties never share a process: the writer never decides
+        // where its own chips go, and the mapper never writes prose.
         std::string text = body;
-        std::vector<int> ins;
-        std::vector<std::string> chipIds;   // the chip list, same order as
-                                            // `inserted`: chip k's data-src is
-                                            // chipIds[k] and its source is
-                                            // sources[k] - one mint per chip,
-                                            // never shared, never reused
+        const char* author = "none";
+        std::vector<AiSource> unitSources;   // per unit, either face
+        std::vector<std::string> units;
         if (mode == 1) {
             webSegs = AiSplitPageSegments(webPageText);
-            text = AiInjectCitations(body, webSegs, ins, &chipIds);
-            for (size_t i = 0; i < ins.size(); i++) {
-                AiSource s = AiWebSourceForSeg(webSegs, (size_t)ins[i]);
-                if (i < chipIds.size()) s.id = chipIds[i];
-                sources.push_back(std::move(s));
-            }
+            units = webSegs;
+            for (size_t u = 0; u < webSegs.size(); u++)
+                unitSources.push_back(AiWebSourceForSeg(webSegs, u + 1));
         } else if (mode == 0 && !ev.empty()) {
-            std::vector<std::string> units;
             units.reserve(ev.size());
             for (auto& r : ev) units.push_back(r.chunk->text);
-            text = AiInjectCitations(body, units, ins, &chipIds);
-            for (size_t i = 0; i < ins.size(); i++) {
-                AiSource s = AiDocSourceForChunk(ev, (size_t)ins[i]);
-                if (i < chipIds.size()) s.id = chipIds[i];
-                sources.push_back(std::move(s));
+            for (size_t u = 0; u < ev.size(); u++)
+                unitSources.push_back(AiDocSourceForChunk(ev, u + 1));
+        }
+        if (!units.empty()) {
+            // the specialist flight: independent model call, strict JSON,
+            // every mapping verified on both sides before a chip exists
+            std::string mapped;
+            AiError cerr;
+            bool cok = AiChatBuffered(cfg, AiCiteSystem(units), {}, 
+                                     "ANSWER TO MAP:\n" + body + "\n\nMAP IT NOW.",
+                                     0, nullptr, false, mapped, cerr, &st->cancel, false);
+            std::vector<AiCiteMap> maps = cok ? AiParseCiteMaps(mapped) : std::vector<AiCiteMap>();
+            AiCiteResult cr = AiApplyCiteMaps(body, units, maps, unitSources);
+            if (cr.ok) {
+                text = cr.text;
+                sources = std::move(cr.srcs);
+                author = "specialist";
+            }
+            // the fallback: the specialist could not verify a single mapping
+            // (network, JSON, or the answer genuinely draws on nothing) - the
+            // local matcher takes the seat, same chips, same mint
+            if (author[0] == 'n') {
+                std::vector<int> ins;
+                std::vector<std::string> chipIds;
+                text = AiInjectCitations(body, units, ins, &chipIds);
+                for (size_t i = 0; i < ins.size(); i++) {
+                    AiSource s2 = (mode == 1)
+                        ? AiWebSourceForSeg(webSegs, (size_t)ins[i])
+                        : AiDocSourceForChunk(ev, (size_t)ins[i]);
+                    if (i < chipIds.size()) s2.id = chipIds[i];
+                    sources.push_back(std::move(s2));
+                }
+                author = ins.empty() ? "matcher0" : "matcher";
             }
         }
         // the injection's black-box flight recorder: a reader reporting "no
@@ -877,7 +905,8 @@ static void AiRunReply(const std::string& key, const std::string& input) {
                 size_t ub = 0;
                 if (mode == 1) for (auto& sg : webSegs) ub += sg.size();
                 else for (auto& r : ev) ub += r.chunk->text.size();
-                db << " unitBytes=" << ub << " chips=" << ins.size()
+                db << " unitBytes=" << ub << " chips=" << (int)sources.size()
+                   << " author=" << author
                    << " evRun=" << evRun << " bodyRun=" << bodyRun << "\n";
             }
         }
