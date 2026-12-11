@@ -156,6 +156,73 @@ static void AiContentTokens(const std::string& s, std::set<std::string>& out) {
     flush();
 }
 struct AiSent { size_t start; std::string text; int hint; };   // hint: 0 none, else the model's raw marker number
+
+// ---- the model's own degeneration guard ----
+// The evidence-side stutter guard (the index's AiCollapseWordRuns) cleans
+// what the model READS; a weak model that copied stuttered evidence - or
+// that loops on its own - can still WRITE word runs no prose contains
+// ("with with with with men"). A run of four or more identical words
+// collapses to one before the matcher sees the answer. Four, not two: a
+// quoted "holy, holy, holy" is prose; "very very very very" is a loop.
+static size_t AiMaxWordRun(const std::string& s) {
+    size_t best = 0, run = 0;
+    std::string cur, norm, last;
+    auto flush = [&]() {
+        if (cur.empty()) return;
+        norm.clear();
+        for (char c : cur)
+            if (isalnum((unsigned char)c) || (unsigned char)c >= 0x80)
+                norm += (char)tolower((unsigned char)c);
+        if (!norm.empty() && norm == last) run++;
+        else { run = 1; last = norm; }
+        if (run > best) best = run;
+        cur.clear();
+    };
+    for (char c : s) {
+        if (isspace((unsigned char)c)) flush();
+        else cur += c;
+    }
+    flush();
+    return best;
+}
+static std::string AiCollapseAnswerRuns(const std::string& body) {
+    struct Tok { std::string gap, raw, norm; };
+    std::vector<Tok> toks;
+    std::string gap, cur;
+    auto flush = [&]() {
+        if (cur.empty()) return;
+        std::string n;
+        for (char c : cur)
+            if (isalnum((unsigned char)c) || (unsigned char)c >= 0x80)
+                n += (char)tolower((unsigned char)c);
+        toks.push_back({gap, cur, n});
+        gap.clear();
+        cur.clear();
+    };
+    for (char c : body) {
+        if (isspace((unsigned char)c)) { flush(); gap += c; }
+        else cur += c;
+    }
+    flush();
+    std::string out;
+    for (size_t i = 0; i < toks.size(); ) {
+        if (toks[i].norm.empty()) {
+            // a punctuation-only token belongs to no run - emit it and
+            // move on (the loop that reads runs assumes a real word)
+            out += toks[i].gap + toks[i].raw;
+            i++;
+            continue;
+        }
+        size_t j = i;
+        while (j < toks.size() && toks[j].norm == toks[i].norm) j++;
+        size_t keep = (j - i >= 4) ? 1 : j - i;
+        for (size_t k = 0; k < keep; k++)
+            out += toks[i + k].gap + toks[i + k].raw;
+        i = j;
+    }
+    return out + gap;                     // the body's trailing whitespace
+}
+
 static void AiSplitSentences(const std::string& s, std::vector<AiSent>& out) {
     size_t n = s.size(), start = 0;
     for (size_t i = 0; i < n; i++) {

@@ -10,6 +10,7 @@
 
 #include <vector>
 #include <string>
+#include <cwctype>
 
 // ---- flowing text selection (port of KillerPDF's TextRunService + #127) ----
 // A page's selectable units - the PDF text layer's own letters, read by the
@@ -54,5 +55,36 @@ struct TxtPage {
     std::vector<TxtLine> lines;
 };
 struct FRect { float x, y, w, h; };   // selection quad in page DIPs
+
+// ---- the stutter guard: word runs the extraction doubles ----
+// Some sources yield the same word several times in a row: an OCR fallback
+// that re-recognizes overlapping strips of a scan, a merge that fills voids
+// with the recognizer's copy of a word the text layer already carries. The
+// reader's sidechat answers by copying the evidence, so a doubled word list
+// does not stay an extraction detail - it becomes the answer itself
+// ("creatures, creatures, creatures..."). The index's word stream collapses
+// those runs before anything downstream sees them: a run of two or more
+// identical words (letters only, case folded) becomes one. Legitimate
+// doubles exist ("very very") and cost little in evidence text; an
+// eight-run garbage loop costs the whole answer's credibility.
+template <class W>   // W carries a std::wstring `text`
+static void AiCollapseWordRuns(std::vector<W>& words) {
+    auto norm = [](const std::wstring& t) {
+        std::wstring n;
+        for (wchar_t c : t)
+            if (iswalnum(c)) n += (wchar_t)towlower(c);
+        return n;
+    };
+    std::vector<W> kept;
+    kept.reserve(words.size());
+    std::wstring last;
+    for (auto& w : words) {
+        std::wstring n = norm(w.text);
+        if (!n.empty() && n == last) continue;   // a doubled word drops
+        last = n;
+        kept.push_back(std::move(w));
+    }
+    words.swap(kept);
+}
 
 #endif // DOCSY_TXT_TYPES_H

@@ -253,7 +253,7 @@ static std::string AiSidechatSystem(const std::vector<AiRetrieved>& ev) {
          // marker bookkeeping.
          "3. Write the answer as plain prose (markdown allowed). Do NOT wrap it in JSON.\n"
          "4. Do NOT write any citation markers yourself: no bracketed SOURCE markers, no bare digits in brackets, no circled numbers. The app inserts citations automatically - every sentence that draws on the evidence gets its citation added for you.\n"
-         "5. Stay close to the evidence's own wording, names and numbers, so the automatic matching can see where each sentence came from.\n"
+         "5. Use the evidence's facts, names and numbers exactly (they are what the automatic matching anchors to), but write the sentences in your own natural prose - never copy long stretches of the evidence's text word for word.\n"
          "6. Distinguish the document's claims from your explanation.";
     return s;
 }
@@ -291,7 +291,7 @@ static std::string AiWebSystem(const std::string& pageText, const std::string& t
         // to cite at all.
         s += "The page's text could not be read, so answer from your own knowledge and the conversation.\n";
     } else {
-        s += "There are " + std::to_string(segs.size()) + " numbered segments above. Stay close to their own wording, names and numbers, so the automatic citation matching can see where each sentence came from.\n";
+        s += "There are " + std::to_string(segs.size()) + " numbered segments above. Use their facts, names and numbers exactly (they are what the automatic citation matching anchors to), but write the sentences in your own natural prose - never copy long stretches of the page's text word for word.\n";
         s += "Do NOT write any citation markers yourself: no bracketed SOURCE markers, no bare digits in brackets, no circled numbers. The app inserts citations automatically - every sentence that draws on the page text gets its citation added for you.";
     }
     return s;
@@ -809,6 +809,9 @@ static void AiRunReply(const std::string& key, const std::string& input) {
         // built from exactly those insertions - a chip without a backing
         // source is impossible by construction, which is the whole point
         // of the flip
+        body = AiCollapseAnswerRuns(body);   // the model's own degeneration
+                                             // guard: word runs no prose
+                                             // contains collapse to one
         std::string text = body;
         std::vector<int> ins;
         if (mode == 1) {
@@ -826,8 +829,17 @@ static void AiRunReply(const std::string& key, const std::string& input) {
         // citations" without this line reports nothing usable - the log
         // states the evidence side (how many units, how much text), the
         // answer side (how many sentences) and what the matcher did with
-        // the two, per answer, in one append-only line
+        // the two, per answer, in one append-only line. evRun/bodyRun name
+        // the longest identical-word run on each side: evRun high means the
+        // evidence itself stuttered (the index guard and the extract stamp
+        // answer that); bodyRun high with evRun low means the model loops
+        // on its own and the answer guard is what stood between it and the
+        // reader
         {
+            size_t evRun = 0;
+            if (mode == 1) for (auto& sg : webSegs) evRun = max(evRun, AiMaxWordRun(sg));
+            else for (auto& r : ev) evRun = max(evRun, AiMaxWordRun(r.chunk->text));
+            size_t bodyRun = AiMaxWordRun(body);
             std::string tmp;
             const char* t = std::getenv("TEMP");
             if (t && *t) tmp = t;
@@ -839,7 +851,8 @@ static void AiRunReply(const std::string& key, const std::string& input) {
                 size_t ub = 0;
                 if (mode == 1) for (auto& sg : webSegs) ub += sg.size();
                 else for (auto& r : ev) ub += r.chunk->text.size();
-                db << " unitBytes=" << ub << " chips=" << ins.size() << "\n";
+                db << " unitBytes=" << ub << " chips=" << ins.size()
+                   << " evRun=" << evRun << " bodyRun=" << bodyRun << "\n";
             }
         }
         AiEv* e = AiEvMake(AIEV_DONE);

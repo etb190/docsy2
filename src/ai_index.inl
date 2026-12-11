@@ -587,6 +587,11 @@ static void AiPageWords(const TxtPage& pt, int page, std::vector<AiWordIn>& out)
             idx++;
         }
     }
+    // the stutter guard: whatever doubled a word (an OCR fallback's
+    // overlapping strips, a merge that fills voids with the recognizer's
+    // copy), the evidence the sidechat quotes must not carry the run -
+    // the model copies the evidence's words, runs and all
+    AiCollapseWordRuns(out);
 }
 
 // ---- the document index (per document, persisted) ----
@@ -597,8 +602,12 @@ static void AiPageWords(const TxtPage& pt, int page, std::vector<AiWordIn>& out)
 // hash check passed, and the sidechat answered from junk while the
 // summarizer read the same pages fine. v1 is the native-first pump/arrival
 // era (the commit that stopped the pumps parking empty pages and the OCR
-// landing overwriting the engine text layer).
-static const int AI_EXTRACT_VERSION = 1;
+// landing overwriting the engine text layer). v2 adds the stutter guard:
+// word runs the OCR fallback's overlapping strips (or any doubling merge)
+// put in a page's stream now collapse before the chunker sees them - and
+// every index built before this stamp carries those runs in its cached
+// chunks, which is exactly where the reader's stuttered answers came from.
+static const int AI_EXTRACT_VERSION = 2;
 struct AiDocIndex {
     std::string docId;
     std::wstring path;

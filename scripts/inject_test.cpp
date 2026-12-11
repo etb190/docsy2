@@ -251,6 +251,31 @@ int main() {
               a == "Nothing to match." && b.empty() && ins.empty());
     }
 
+    // T11: the model's own degeneration - word runs no prose contains
+    // collapse before the matcher sees the answer; legitimate triples and
+    // markdown structure ride through
+    {
+        std::string out = AiCollapseAnswerRuns(
+            "with \"with with with with men\" . The nature nature nature "
+            "nature nature of the law governs.");
+        CHECK("T11 four-run collapses to one",
+              contains(out, "with men\"") &&
+              !contains(out, "with with"));
+        CHECK("T11 four-run of another word collapses",
+              contains(out, "The nature of the law") &&
+              !contains(out, "nature nature"));
+        CHECK("T11 the collapse counts a triple honestly",
+              AiMaxWordRun("a holy holy holy day") == 3 &&
+              AiMaxWordRun("plain prose here") == 1);
+        std::string md = AiCollapseAnswerRuns(
+            "- **one** one one one\n\n- two two two two\n");
+        CHECK("T11 markdown and newlines survive the collapse",
+              contains(md, "- **one**\n\n- two\n"));
+        std::string keep3 = AiCollapseAnswerRuns("a holy holy holy day.");
+        CHECK("T11 a triple stays (prose, not a loop)",
+              contains(keep3, "holy holy holy day."));
+    }
+
     printf(g_fail ? "\nFAILURES: %d\n" : "\nALL OK\n", g_fail);
     return g_fail ? 1 : 0;
 }
