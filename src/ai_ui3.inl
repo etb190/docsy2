@@ -609,7 +609,8 @@ static void AiHandleEvent(AiEv* e) {
             if (db)
                 db << "done keyMatch=" << (e->key == g_aiCurKey ? 1 : 0)
                    << " answerSent=" << ((e->key == g_aiCurKey) ? 1 : 0)
-                   << " chips=" << (int)e->b.size()
+                   << " blobBytes=" << (int)e->b.size()
+                   << " textBytes=" << (int)e->a.size()
                    << " dur=" << (long)e->d
                    << "\n";
         }
