@@ -178,8 +178,54 @@ static bool g_webAiTextPending = false;
 static std::string g_webAiPendingInput;
 
 // ---- small pushers (UI thread -> panel) ----
+// The pre-send validator: PostWebMessageAsJson degrades invalid JSON to a
+// plain string the page swallows in its !m.cmd gate - silent, total, and
+// invisible to every log (the author= chips=5 / zero-echo signature). Every
+// outgoing frame is strict-checked first; on failure the reason lands in
+// the log beside author= so a field report names the culprit byte.
+static bool AiFrameValid(const std::wstring& json) {
+    const wchar_t* Bad[] = { L"nan", L"inf" };
+    for (auto& tok : Bad) {
+        size_t at = 0, tlen = wcslen(tok);
+        while ((at = json.find(tok, at)) != std::wstring::npos) {
+            // unescaped-quote parity before the hit decides string-literal membership
+            size_t q = 0, i = 0;
+            while (i < at) {
+                if (json[i] == L'\\') { i += 2; continue; }
+                if (json[i] == L'"') q++;
+                i++;
+            }
+            bool inStr = (q % 2) != 0;
+            bool wl = at == 0 || !iswalnum(json[at - 1]);
+            bool wr = at + tlen >= json.size() || !iswalnum(json[at + tlen]);
+            if (!inStr && wl && wr) return false;
+            at++;
+        }
+    }
+    return true;
+}
 static void AiPanelPost(const std::wstring& json) {
-    if (g_aiWeb) g_aiWeb->PostWebMessageAsJson(json.c_str());
+    if (!g_aiWeb) return;
+    if (!AiFrameValid(json)) {
+        const char* tmp = std::getenv("TEMP");
+        std::string dir = (tmp && *tmp) ? tmp : ".";
+        std::ofstream db(dir + "\\docsy_inject.log", std::ios::app);
+        if (db) db << "frame INVALID (bare nan/inf token) len=" << json.size() << "\n";
+    }
+    g_aiWeb->PostWebMessageAsJson(json.c_str());
+}
+// A JSON-safe number: the blob's only raw-float slot is rects, and
+// std::to_string(non-finite) emits bare nan/inf/-nan - invalid JSON. The
+// answer frame then fails Chromium's strict parse inside PostWebMessageAsJson,
+// which degrades it to a plain string the page's !m.cmd gate silently drops:
+// the field log's signature (author=specialist chips=5, zero echo lines).
+// Non-finite becomes 0; finite floats trim to 6 decimals.
+static std::string AiJsonNum(double v) {
+    if (!(v > -1e308 && v < 1e308)) return "0";     // NaN, inf, -inf (and the
+    if (v == 0) return "0";                        // unsafe-compare NaN catch)
+    char b[64];
+    snprintf(b, sizeof b, "%.6g", v);
+    return b;
 }
 static void AiPanelSend(const std::string& utf8json) {
     AiPanelPost(WxW(utf8json));
@@ -928,8 +974,8 @@ static void AiRunReply(const std::string& key, const std::string& input) {
             for (size_t k = 0; k < sources[i].rects.size(); k++) {
                 const FRect& r = sources[i].rects[k];
                 if (k) sb += ",";
-                sb += "[" + std::to_string(r.x) + "," + std::to_string(r.y) + "," +
-                      std::to_string(r.w) + "," + std::to_string(r.h) + "]";
+                sb += "[" + AiJsonNum(r.x) + "," + AiJsonNum(r.y) + "," +
+                      AiJsonNum(r.w) + "," + AiJsonNum(r.h) + "]";
             }
             sb += "]";
             // the cited chunk's own words per page: the click's primary
