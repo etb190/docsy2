@@ -192,18 +192,24 @@ function renderNotes(){
     host.innerHTML='<div id="notesEmpty">Select a page range and click Generate Notes to create review cards.</div>';
     $("bNotesSaveAll").disabled=true; $("bNotesCopyAll").disabled=true;
     return; }
-  for(var c of S.cards){
+  // `let`: per-iteration bindings. The old `var` gave every onclick ONE
+  // shared binding - after the loop all of them acted on the LAST card
+  // (click one note's copy, it pasted another; the flash lit the wrong
+  // card's button). Each button closes over its own card and its own
+  // element here.
+  for(let c of S.cards){
     var d=document.createElement("div"); d.className="ncard";
     var hd=document.createElement("div"); hd.className="nhead";
     var t=document.createElement("div"); t.className="ntitle";
     t.textContent="Pages "+c.first+" \u2013 "+c.last;
-    var cp=document.createElement("button"); cp.className="chip"; cp.innerHTML="&#xE8C8;";
+    let card=c;           // the identity this card's buttons act on
+    let cp=document.createElement("button"); cp.className="chip"; cp.innerHTML="&#xE8C8;";
     cp.title="Copy card";
-    cp.onclick=function(){ copyText("**Pages "+c.first+" \u2013 "+c.last+"**\n\n"+c.content);
+    cp.onclick=function(){ copyText("**Pages "+card.first+" \u2013 "+card.last+"**\n\n"+card.content);
       cp.innerHTML="&#x2713;"; setTimeout(function(){ cp.innerHTML="&#xE8C8;"; },1200); };
-    var sv=document.createElement("button"); sv.className="chip"; sv.innerHTML="&#xE70B;";
+    let sv=document.createElement("button"); sv.className="chip"; sv.innerHTML="&#xE70B;";
     sv.title="Save to Axo Notes";
-    sv.onclick=function(){ post({type:"notes-axo", first:c.first, last:c.last, content:c.content});
+    sv.onclick=function(){ post({type:"notes-axo", first:card.first, last:card.last, content:card.content});
       sv.innerHTML="&#xE73E;"; setTimeout(function(){ sv.innerHTML="&#xE70B;"; },1200); };
     var bd=document.createElement("div"); bd.className="nbody"; renderMd(c.content, bd);
     hd.appendChild(t); hd.appendChild(sv); hd.appendChild(cp);
