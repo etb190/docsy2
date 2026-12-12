@@ -1,0 +1,33 @@
+﻿Docsy extension self-test  2026-12-12 15:48:46
+target: ddkjiahejlhfcafbddmgiahcphecmpfh
+runtime: 158.0.4370.61
+user data folder: C:\Users\runneradmin\AppData\Local\Docsy\WebView2
+extensions flag: on, mv2 keep-alive + ANGLE d3d11-warp arguments set
+controller: created
+profile: ICoreWebView2Profile7 ok
+profile carries 2 extension(s) already
+  installed: dgiklkfkllikcanfonkcabmbdfmgleag
+  installed: mhjfbmdgcfjbbpaeojofohoefgiehjai
+download/unpack: ok -> C:\Users\runneradmin\AppData\Local\Docsy\Extensions\ddkjiahejlhfcafbddmgiahcphecmpfh
+AddBrowserExtension: 0x00000000 S_OK
+VERDICT: PASS - ddkjiahejlhfcafbddmgiahcphecmpfh is installed and listed
+exit code: 0
+
+---- webext.log (tail) ----
+[12-12 15:48:46.718] test: Docsy extension self-test  2026-12-12 15:48:46
+[12-12 15:48:46.720] test: target: ddkjiahejlhfcafbddmgiahcphecmpfh
+[12-12 15:48:46.722] test: runtime: 158.0.4370.61
+[12-12 15:48:46.722] test: user data folder: C:\Users\runneradmin\AppData\Local\Docsy\WebView2
+[12-12 15:48:46.724] test: extensions flag: on, mv2 keep-alive + ANGLE d3d11-warp arguments set
+[12-12 15:48:49.334] test: controller: created
+[12-12 15:48:49.335] test: profile: ICoreWebView2Profile7 ok
+[12-12 15:48:49.384] test: profile carries 2 extension(s) already
+[12-12 15:48:49.384] test:   installed: dgiklkfkllikcanfonkcabmbdfmgleag
+[12-12 15:48:49.384] test:   installed: mhjfbmdgcfjbbpaeojofohoefgiehjai
+[12-12 15:48:49.401] fetch: id ddkjiahejlhfcafbddmgiahcphecmpfh, prodver 158.0.4370.61
+[12-12 15:48:49.546] dl: HTTP 200
+[12-12 15:48:51.359] fetch: unpacked 1039 entries -> C:\Users\runneradmin\AppData\Local\Docsy\Extensions\ddkjiahejlhfcafbddmgiahcphecmpfh
+[12-12 15:48:51.359] test: download/unpack: ok -> C:\Users\runneradmin\AppData\Local\Docsy\Extensions\ddkjiahejlhfcafbddmgiahcphecmpfh
+[12-12 15:48:51.377] add: no stale registration under ddkjiahejlhfcafbddmgiahcphecmpfh
+[12-12 15:48:52.270] test: AddBrowserExtension: 0x00000000 S_OK
+[12-12 15:48:52.272] test: VERDICT: PASS - ddkjiahejlhfcafbddmgiahcphecmpfh is installed and listed

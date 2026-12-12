@@ -1,0 +1,34 @@
+﻿home: C:\Users\runneradmin\AppData\Local\Docsy\AI
+build: 108
+PASS app.winx
+PASS app.winy
+PASS app.winw
+PASS app.winh
+PASS app.winmax
+PASS summary.win.w
+PASS summary.win.h
+PASS summary.win.relx
+PASS summary.win.rely
+PASS summary.win.web.w
+PASS summary.win.web.h
+PASS summary.win.web.relx
+PASS summary.win.web.rely
+PASS summary.lang
+PASS summary.words
+PASS app.actA
+PASS web.session.cur
+PASS word.deck
+PASS word.act
+PASS word.nextid
+PASS app.view
+PASS app.edside
+PASS app.tabsA
+PASS web.session.urls
+PASS digest
+PASS chat history
+PASS bookmarks
+PASS icon-only bookmark
+PASS tts sentence spans
+cross-process readback: 29 ok, 0 failed
+read phase PASSED
+reader exit code: 0
