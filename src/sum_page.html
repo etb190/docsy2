@@ -223,20 +223,21 @@ body.ctrlhover #digest{cursor:pointer;}
   white-space:pre-wrap; word-break:break-word; max-height:220px; overflow-y:auto;
   -webkit-user-select:text; user-select:text; cursor:auto;}
 
-/* The recap companion: a small buttonless window over the digest, the word
-   popup's own chrome idiom (the same #252525 plate, hairline, radius and
-   shadow) without its action row - nothing to press, nothing to run. It
+/* The recap companion: a small buttonless window over the digest, the
+   summarizer card's OWN chrome idiom - the titlebar's face, the pane's
+   body, the plate's grain - only smaller and without a single button. It
    opens on g and on a Next step, and an outside mousedown or Esc folds it. */
 #recapPop{position:absolute; display:none; flex-direction:column; z-index:30;
-  left:50%; top:64px; transform:translateX(-50%);
-  background:#252525; border:1px solid #3d3d3d; border-radius:8px;
-  box-shadow:0 6px 22px rgba(0,0,0,.55); padding:6px; gap:4px;
-  min-width:300px; max-width:420px;}
-#recapTitle{font-size:11px; font-weight:600; color:var(--primary);
-  padding:3px 6px 1px; letter-spacing:.3px;}
-#recapBody{background:var(--pane); border:1px solid var(--line); border-radius:5px;
-  padding:8px 10px; font-size:12px; line-height:1.5; color:var(--text);
-  white-space:pre-wrap; word-break:break-word; max-height:300px; overflow-y:auto;
+  left:50%; top:10%; transform:translateX(-50%);
+  width:min(64%, 460px); max-width:460px;
+  background:#141414; border:1px solid var(--cardborder);
+  border-radius:8px; box-shadow:0 6px 22px rgba(0,0,0,.55); overflow:hidden;}
+#recapTitle{flex:0 0 auto; display:flex; align-items:center; height:30px;
+  padding:0 12px; border-bottom:1px solid var(--line);
+  font-size:12.5px; font-weight:700; color:var(--primary); letter-spacing:.2px;}
+#recapBody{background:var(--pane); padding:10px 12px; font-size:12.5px;
+  line-height:1.55; color:var(--text); white-space:pre-wrap; word-break:break-word;
+  max-height:46vh; overflow-y:auto;
   -webkit-user-select:text; user-select:text; cursor:auto;}
 
 /* The Bookmark Plate (the reader's gold keeper): one per summary, planted by
@@ -467,7 +468,7 @@ html,body{margin:0; background-color:#141414 !important;}
           <button class="wpBtn" id="wpDefine">Define</button>
           <button class="wpBtn" id="wpExplain">Explain</button>
           <button class="wpBtn" id="wpSearch">Search</button>
-        </button>
+        </div>
         <button class="wpPlay" id="wpPlay" title="Read aloud from here">
           <svg width="11" height="12" viewBox="0 0 11 12"><path d="M1.2 1.1 L10.2 6 L1.2 10.9 Z" fill="#fff"/></svg>
           <span>Play</span>
@@ -558,6 +559,12 @@ var $=function(id){ return document.getElementById(id); };
     document.body.style.backgroundImage=bake([20,20,20]);   // slot 2: the plate
     var appEl=document.getElementById("app");
     if(appEl) appEl.style.backgroundImage=bake([28,28,28]); // slot 1: the card
+    var rEl=document.getElementById("recapPop");
+    if(rEl) rEl.style.backgroundImage=bake([20,20,20]);     // the recap rides
+                                                            // the plate's own
+                                                            // grain, slot 2 -
+                                                            // a floating plate
+                                                            // over the card
   }catch(e){}
 })();
 
@@ -1967,8 +1974,6 @@ function handleHostMessage(m){
     if(m.ping!==false) playPing();
     saveCurrentDigest();
     checkPrefetchBuffer();
-    maybeRecap();      // a landed digest can hand the reader its recap - the
-                       // companion opens when the toggle keeps it on
     break;
 
   case "prefetch-loading":
@@ -1979,7 +1984,7 @@ function handleHostMessage(m){
       prefetch.live=true;
       prefetch.ready=false;
       prefetch.text="";
-      if(S.bufferEnabled) $("stBuffer").textContent="Buffer: streaming\u2026";
+      if(S.bufferEnabled) $("stBuffer").textContent="Buffer: generating\u2026";
     }
     break;
 
@@ -1989,7 +1994,7 @@ function handleHostMessage(m){
     if(prefetch.start===m.start && m.text){
       if(!prefetch.text) prefetch.text=m.text; else prefetch.text+=m.text;
       if(prefetch.live && S.bufferEnabled && prefetch.start!==S.start)
-        $("stBuffer").textContent="Buffer: streaming\u2026";
+        $("stBuffer").textContent="Buffer: generating\u2026";
       // an ADOPTED run writes into the digest's own seat: its progress is
       // the digest's progress - the typewriter carries it like the main
       // run's stream
@@ -2032,8 +2037,7 @@ function handleHostMessage(m){
         saveCurrentDigest();
         prefetch.adopted=false;
         checkPrefetchBuffer();   // the adopted fill landing rolls the next
-        maybeRecap();            // stretch, same as a done
-      }
+      }                          // stretch, same as a done
     }
     break;
 
