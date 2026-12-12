@@ -620,8 +620,15 @@ static void AiAnswerWatchTick() {
         AiAnswerLog("script");
         g_aiAnsByScript = true;
         if (!g_aiWeb) { AiAnswerLog("no-web"); g_aiAnsPending.clear(); return; }
+        // the parse failure this catch used to swallow was 106's last blind
+        // spot: the fallback fired, JSON.parse threw on the same invalid
+        // frame the post had rejected, and the log said nothing. Now the page
+        // reports it - though with the 107 fix the frame parses, this is the
+        // tripwire for whatever comes next.
         std::string js = "try{window.__deliver&&window.__deliver(JSON.parse(" +
-                          WxJsonStr(g_aiAnsPending) + "));}catch(e){}";
+                          WxJsonStr(g_aiAnsPending) + "));}"
+                          "catch(e){window.__wv.postMessage({type:\"page-gate\","
+                          "reason:\"script-parse\",msg:String(e).slice(0,160)});}";
         // a real completed handler, the pattern every ExecuteScript call in
         // this app rides (ai_ui2.inl) - a null one is not guaranteed legal
         auto done = Microsoft::WRL::Callback<
@@ -638,6 +645,42 @@ static void AiAnswerArm(const std::string& frameUtf8) {
     g_aiAnsPending = frameUtf8;
     g_aiAnsTries = 1;                          // the DONE post itself is try 1
     g_aiAnsByScript = false;
+    // defense in depth: the frame's structure is checked HERE, before the
+    // post can reject it namelessly. The orphan-] bug rode five builds
+    // because nothing between the builder and the post ever verified
+    // bracket parity; AiFrameValid only hunted bare nan/inf. If a future
+    // edit reopens that seam, the field log names the byte and context -
+    // a diagnosis that once cost five builds becomes one line.
+    {
+        int depthArr = 0, depthObj = 0;
+        bool inStr = false, escNext = false;
+        size_t badAt = std::string::npos;
+        for (size_t i = 0; i < frameUtf8.size(); i++) {
+            char c = frameUtf8[i];
+            if (escNext) { escNext = false; continue; }
+            if (inStr) {
+                if (c == '\\') { escNext = true; continue; }
+                if (c == '"') inStr = false;
+                continue;
+            }
+            if (c == '"') { inStr = true; continue; }
+            if (c == '[') depthArr++;
+            else if (c == ']') { if (depthArr-- == 0) { badAt = i; break; } }
+            else if (c == '{') depthObj++;
+            else if (c == '}') { if (depthObj-- == 0) { badAt = i; break; } }
+        }
+        if (badAt != std::string::npos || depthArr != 0 || depthObj != 0 || inStr) {
+            const char* tmp = std::getenv("TEMP");
+            std::string dir = (tmp && *tmp) ? tmp : ".";
+            std::ofstream db(dir + "\\docsy_inject.log", std::ios::app);
+            size_t at = (badAt == std::string::npos) ? frameUtf8.size() : badAt;
+            if (db)
+                db << "frame STRUCTURAL at=" << (int)at << " arr=" << depthArr
+                   << " obj=" << depthObj << " inStr=" << (inStr ? 1 : 0) << " ctx="
+                   << frameUtf8.substr(at > 24 ? at - 24 : 0, 48)
+                   << "\n";
+        }
+    }
     if (g.main) SetTimer(g.main, 4725, 700, nullptr);
 }
 static void AiAnswerReceipt() {                       // the page's cite-echo landed
@@ -1083,7 +1126,15 @@ static void AiRunReply(const std::string& key, const std::string& input) {
                       WxJsonStr(WxU(sources[i].passages[k].second)) + "]";
             }
             sb += "]";
-            sb += "]}";
+            // the object closes here. The old line was "]}": one bracket too
+            // many - passages (above) and rects (line ~1075) are already
+            // closed, so that ] closed nothing, and with >=1 source the whole
+            // blob was invalid JSON. PostWebMessageAsJson validates host-side
+            // and rejected the answer frame with E_INVALIDARG (0x80070057) -
+            // the field log's answerSent=1 with no echo and no page-gate, on
+            // every build since passages rode the blob. With 0 sources the
+            // blob was "[]" and valid: only cited answers ever died.
+            sb += "}";
         }
         sb += "]";
         e->b = sb;
