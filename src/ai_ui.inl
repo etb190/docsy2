@@ -213,7 +213,19 @@ static void AiPanelPost(const std::wstring& json) {
         std::ofstream db(dir + "\\docsy_inject.log", std::ios::app);
         if (db) db << "frame INVALID (bare nan/inf token) len=" << json.size() << "\n";
     }
-    g_aiWeb->PostWebMessageAsJson(json.c_str());
+    // the last mile finally reports: the field's answer frame left the host
+    // (answerSent=1, validator green) and the page never dispatched it (no
+    // echo, no page-gate, deltas landed in the same run) - a drop inside
+    // PostWebMessageAsJson was invisible to everything. The HRESULT is on
+    // the record now; a failure the log can name is a failure we can fix.
+    HRESULT phr = g_aiWeb->PostWebMessageAsJson(json.c_str());
+    if (FAILED(phr)) {
+        const char* tmp = std::getenv("TEMP");
+        std::string dir = (tmp && *tmp) ? tmp : ".";
+        std::ofstream db(dir + "\\docsy_inject.log", std::ios::app);
+        if (db) db << "post hr=0x" << std::hex << (unsigned)phr << std::dec
+                   << " len=" << json.size() << "\n";
+    }
 }
 // A JSON-safe number: the blob's only raw-float slot is rects, and
 // std::to_string(non-finite) emits bare nan/inf/-nan - invalid JSON. The
@@ -231,6 +243,29 @@ static std::string AiJsonNum(double v) {
 static void AiPanelSend(const std::string& utf8json) {
     AiPanelPost(WxW(utf8json));
 }
+// ---- the answer frame's delivery watchdog -------------------------------
+// The 105 field log: the host sent the answer (answerSent=1, validator
+// green), the page never dispatched it (no cite-echo, no page-gate - the
+// degraded-string trap stayed silent), while the deltas of the same flight
+// landed. The frame died inside the message pipe itself, where nothing we
+// shipped could see it. The watchdog makes delivery provable and heals it:
+// 1. DONE's send arms a 700ms one-shot (timer 4725) holding the frame.
+// 2. The page's cite-echo (already logged in 105) clears it on arrival.
+// 3. The tick re-sends once through the pipe; if the echo still hasn't
+//    come, the frame is delivered by ExecuteScript straight into the page's
+//    dispatcher - bypassing the pipe entirely. The answer lands either way,
+//    and the log names the hop that lost it.
+static std::string g_aiAnsPending;          // the frame awaiting its receipt
+static int g_aiAnsTries = 0;               // 0 idle; 1 first post; 2 the retry; 3 script fallback
+static bool g_aiAnsByScript = false;       // true once the fallback delivered it
+static void AiAnswerLog(const char* what) {
+    const char* tmp = std::getenv("TEMP");
+    std::string dir = (tmp && *tmp) ? tmp : ".";
+    std::ofstream db(dir + "\\docsy_inject.log", std::ios::app);
+    if (db) db << "ansdone " << what << " tries=" << g_aiAnsTries
+               << " len=" << g_aiAnsPending.size() << "\n";
+}
+static void AiAnswerWatchTick();           // the 4725 body, below the includes it needs
 static void AiPanelSend(const std::wstring& json) {          // the already-wide frames
     AiPanelPost(json);
 }
@@ -554,6 +589,66 @@ static std::vector<AiSource> AiResolveWebSources(const std::vector<AiModelSource
 #include "ai_inject.inc"
 #include "ai_cite.inc"
 #include <cstdlib>
+
+// ---- the answer watchdog's tick (needs AiPanelSend above and the panel) --
+static void AiAnswerWatchTick() {
+    if (g_aiAnsPending.empty()) return;         // cleared by the echo: landed
+    if (g_aiAnsTries >= 3) {                    // the fallback already ran
+        return;
+    }
+    const char* tmp = std::getenv("TEMP");
+    std::string dir = (tmp && *tmp) ? tmp : ".";
+    if (g_aiAnsTries == 1) {
+        // the first post got no echo in 700ms - the pipe dropped it (or the
+        // page never came up; the retry distinguishes nothing yet, but a
+        // second silent loss is the evidence that condemns the pipe)
+        g_aiAnsTries = 2;
+        AiAnswerLog("resend");
+        AiPanelSend(g_aiAnsPending);
+        if (g.main) SetTimer(g.main, 4725, 700, nullptr);
+        return;
+    }
+    if (g_aiAnsTries == 2) {
+        // two posts, no echo: the pipe is convicted. Deliver past it through
+        // the page's own __deliver hook (the page names its message handler
+        // and exposes it; a healthy run never calls it). The page's REAL
+        // answer-case echo then returns on the normal channel - so "ok"
+        // after "script" is proof, from the page itself, that the drop
+        // lived in the message pipe all along. No synthetic echo: a receipt
+        // the page never sent would poison the very record we're keeping.
+        g_aiAnsTries = 3;
+        AiAnswerLog("script");
+        g_aiAnsByScript = true;
+        if (!g_aiWeb) { AiAnswerLog("no-web"); g_aiAnsPending.clear(); return; }
+        std::string js = "try{window.__deliver&&window.__deliver(JSON.parse(" +
+                          WxJsonStr(g_aiAnsPending) + "));}catch(e){}";
+        // a real completed handler, the pattern every ExecuteScript call in
+        // this app rides (ai_ui2.inl) - a null one is not guaranteed legal
+        auto done = Microsoft::WRL::Callback<
+            ICoreWebView2ExecuteScriptCompletedHandler>(
+                [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; });
+        g_aiWeb->ExecuteScript(WxW(js).c_str(), done.Get());
+        // the frame's business is done either way; a late real echo still
+        // logs "ok-script" through AiAnswerReceipt, closing the record
+        g_aiAnsPending.clear();
+        return;
+    }
+}
+static void AiAnswerArm(const std::string& frameUtf8) {
+    g_aiAnsPending = frameUtf8;
+    g_aiAnsTries = 1;                          // the DONE post itself is try 1
+    g_aiAnsByScript = false;
+    if (g.main) SetTimer(g.main, 4725, 700, nullptr);
+}
+static void AiAnswerReceipt() {                       // the page's cite-echo landed
+    if (!g_aiAnsPending.empty() || g_aiAnsTries > 0) {
+        AiAnswerLog(g_aiAnsByScript ? "ok-script" : "ok");
+    }
+    g_aiAnsPending.clear();
+    g_aiAnsTries = 0;
+    g_aiAnsByScript = false;
+    if (g.main) KillTimer(g.main, 4725);
+}
 
 // the source each inserted chip's click lands on: the chunk's own fields,
 // the same shape the marker backfill built (the jump and highlight

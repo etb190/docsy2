@@ -423,6 +423,9 @@ static void AiPanelMessage(const wchar_t* json) {
                    << " ids=" << (ids && ids->t == 's' ? ids->s : std::string("?"))
                    << "\n";
         }
+        // the watchdog's receipt: the frame landed, the clock stops. Called
+        // after the log line so "echo" and "ansdone ok" read in order.
+        AiAnswerReceipt();
     } else if (t == "cite") {
         const crxk::J* id = m.get("id");
         if (id && id->t == 's') {
@@ -621,6 +624,11 @@ static void AiHandleEvent(AiEv* e) {
                             ",\"duration\":\"" + AiFormatDuration((DWORD)e->d) + "\"" +
                             ",\"model\":" + WxJsonStr(g_aiCfg.model) + "}";
             AiPanelSend(j);
+            // the watchdog: the 105 field log showed this exact post leaving
+            // the host and never arriving (no echo, no page-gate) - the arm
+            // starts the 700ms clock whose tick re-sends and, failing that,
+            // delivers past the pipe. A healthy run sees only "ok".
+            AiAnswerArm(j);
         }
         break;
     }

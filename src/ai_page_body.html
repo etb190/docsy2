@@ -195,7 +195,7 @@ var S={ mode:"doc", streaming:false, msgs:[], msgN:{}, semReady:false, semActive
 })();
 
 /* ---------------- markdown (AiMarkdown.cs's grammar) ---------------- */
-function esc(s){ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+function esc(s){ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"); }
 function expandMulti(t){   // [SOURCE_1, SOURCE_2] -> [SOURCE_1] [SOURCE_2]
   return t.replace(/\[\s*(?:SOURCE[\s_\-]*)?(\d{1,3})\s*,\s*(?:SOURCE[\s_\-]*)?(\d{1,3})\s*\]/gi,
     "[SOURCE_$1] [SOURCE_$2]");
@@ -476,7 +476,25 @@ __wv.addEventListener("message", function(e){
   }
   var m=e.data;
   if (!m_safe(m)) return;   // non-objects get logged the same way
-  switch(m.cmd){
+  __wvDispatch(m);
+});
+// the pipe-bypass hook: the host's 106 watchdog calls this through
+// ExecuteScript when the message pipe has eaten the answer frame twice
+// (the field's answerSent=1 with no echo and no page-gate is the case it
+// exists for). The frame enters THIS page's real dispatcher, and the
+// answer case's own cite-echo returns on the normal channel - the receipt
+// that names the pipe as the culprit. Healthy runs never call it.
+window.__deliver=function(frame){
+  try{
+    if(frame && typeof frame==="object" && frame.cmd==="answer"){
+      __wvDispatch(frame);
+    } else if(typeof frame==="string"){
+      try{ frame=JSON.parse(frame); }catch(_){ return; }
+      __wvDispatch(frame);
+    }
+  }catch(_){}
+};
+function __wvDispatch(m){ switch(m.cmd){
   case "init":
     S.mode=m.mode||"doc"; $("ctxTitle").textContent=m.title||"";
     if(m.deep!==undefined) S.deepMode=!!m.deep;
@@ -567,7 +585,7 @@ __wv.addEventListener("message", function(e){
     post({type:"prompts-get"}); break;
   case "test": $("testOut").textContent=m.text||""; break;
   }
-});
+}
 var H=null;
 
 /* ---------------- panel -> C++ ---------------- */

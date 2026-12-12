@@ -6,6 +6,7 @@ static void AiIndexTick();                  // the AI workers' pumps ride the ma
 static void AiRangeTick();
 static void AiHandleEvent(AiEv* e);
 static void AiOcrArrive(AiOcrPayload* pl);  // the OCR flight's landing (async page text)
+static void AiAnswerWatchTick();            // the answer watchdog's tick (timer 4725, ai_ui.inl)
 
 // The AI panel's docked column: Avalanche's AiChatOverlay Width=380, squeezed
 // before it would crowd the page out (the old overlay's 80px floor, kept).
@@ -847,6 +848,12 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == 4713) { AiIndexTick(); return 0; }   // the AI index's OCR pump: one
                                                        // page per tick, like the find scan
         if (wp == 4714) { AiRangeTick(); return 0; }   // the AI range extraction's pump
+        if (wp == 4725) {                              // the answer frame's delivery
+            KillTimer(h, 4725);                        // watchdog: the cite-echo that
+            AiAnswerWatchTick();                       // should have landed within
+            return 0;                                 // 700ms re-sends once, then
+                                                       // rides ExecuteScript past
+        }                                              // a pipe that ate the frame
         if (wp == 4721) {                              // the summary seat's idle prewarm:
             KillTimer(h, 4721);                        // one shot, two and a half seconds
             SumPrewarm();                              // in - the navigator is built and
