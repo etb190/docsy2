@@ -970,6 +970,23 @@ static void AiHandleEvent(AiEv* e) {
                                 // webview hears it. Empty = the fill failed
                                 // or found nothing - the page must hear that
                                 // too, or its chip hangs on "generating".
+                                // A key of "N:loading"/"N:delta" is the
+                                // streaming fill's own progress: the fill
+                                // generates the same way as the main
+                                // summary, a loading box then deltas.
+        std::string key = e->key;
+        size_t colon = key.find(':');
+        if (colon != std::string::npos) {
+            int pf = atoi(key.c_str());
+            std::string what = key.substr(colon + 1);
+            if (what == "loading") {
+                SumPost("{\"cmd\":\"prefetch-loading\",\"start\":" + std::to_string(pf) + "}");
+            } else if (what == "delta" && !e->a.empty()) {
+                SumPost("{\"cmd\":\"prefetch-delta\",\"start\":" + std::to_string(pf) +
+                        ",\"text\":" + WxJsonStr(e->a) + "}");
+            }
+            break;
+        }
         int first = atoi(e->key.c_str());
         if (!e->a.empty()) {
             if (AiGetSetting("summary.ping.enabled", "1") != "0" &&

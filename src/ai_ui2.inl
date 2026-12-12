@@ -544,14 +544,34 @@ static void AiRangeTick() {
                         int budget = max(cfg.maxTokens, max(10000, 3000 + 4 * words));
                         if (!AiIsLocalHost(WxU(cfg.baseUrl)) && budget > 16384) budget = 16384;
                         std::string user = WxU(rangeText);
-                        std::string content;
+                        // the fill generates the SAME WAY as the main summary:
+                        // a streaming call with live deltas - the page sees a
+                        // loading box, then pieces landing, then done. The old
+                        // one-shot buffered call kept the fill invisible until
+                        // it landed whole, and Next found it done or nothing.
+                        // The stream rides the event pump (AIEV_SUM_PREFETCH
+                        // with a non-empty DELTA marker is a delta; the old
+                        // single-shot post - whole text in one event - is
+                        // gone the same road the main run went).
+                        AiEv* le = AiEvMake(AIEV_SUM_PREFETCH);
+                        le->key = std::to_string(first) + ":loading";
+                        AiPost(le);
+                        std::string full;
                         AiError err;
                         std::atomic<bool> cancel{ false };
                         std::string answer;
-                        if (AiChatBuffered(cfg, sys, {}, user, budget, nullptr, true, content, err, &cancel) && !content.empty()) {
-                            answer = AiExtractStreamingAnswer(content);
-                            if (answer.empty()) answer = AiParseStructured(AiStripThinkSpans(content)).answer;
-                            if (answer.empty()) answer = content;
+                        bool streamed = AiChatStream(cfg, sys, {}, user, budget, nullptr, true,
+                            [&](const std::string& piece) {
+                                if (piece.empty()) return;
+                                AiEv* de = AiEvMake(AIEV_SUM_PREFETCH);
+                                de->key = std::to_string(first) + ":delta";
+                                de->a = piece;
+                                AiPost(de);
+                            }, full, err, &cancel);
+                        if (streamed && !full.empty()) {
+                            answer = AiExtractStreamingAnswer(full);
+                            if (answer.empty()) answer = AiParseStructured(AiStripThinkSpans(full)).answer;
+                            if (answer.empty()) answer = full;
                             std::string mdl = WxU(cfg.model);
                             std::string var = lang + ":" + std::to_string(words) + ":" + genre;
                             AiCachePut(docId, first, last, mdl, var, hash, answer);
@@ -562,6 +582,8 @@ static void AiRangeTick() {
                         // cache filled, the page never heard a word of it, and
                         // "Buffer: generating" hung forever. Empty = failed; the
                         // handler turns that into prefetch-fail on the UI thread.
+                        // The key stays the bare first page: the page's ready
+                        // gate matches on it alone, the same contract as before.
                         AiEv* pe = AiEvMake(AIEV_SUM_PREFETCH);
                         pe->key = std::to_string(first);
                         pe->a = answer;

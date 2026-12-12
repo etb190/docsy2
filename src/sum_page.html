@@ -223,6 +223,22 @@ body.ctrlhover #digest{cursor:pointer;}
   white-space:pre-wrap; word-break:break-word; max-height:220px; overflow-y:auto;
   -webkit-user-select:text; user-select:text; cursor:auto;}
 
+/* The recap companion: a small buttonless window over the digest, the word
+   popup's own chrome idiom (the same #252525 plate, hairline, radius and
+   shadow) without its action row - nothing to press, nothing to run. It
+   opens on g and on a Next step, and an outside mousedown or Esc folds it. */
+#recapPop{position:absolute; display:none; flex-direction:column; z-index:30;
+  left:50%; top:64px; transform:translateX(-50%);
+  background:#252525; border:1px solid #3d3d3d; border-radius:8px;
+  box-shadow:0 6px 22px rgba(0,0,0,.55); padding:6px; gap:4px;
+  min-width:300px; max-width:420px;}
+#recapTitle{font-size:11px; font-weight:600; color:var(--primary);
+  padding:3px 6px 1px; letter-spacing:.3px;}
+#recapBody{background:var(--pane); border:1px solid var(--line); border-radius:5px;
+  padding:8px 10px; font-size:12px; line-height:1.5; color:var(--text);
+  white-space:pre-wrap; word-break:break-word; max-height:300px; overflow-y:auto;
+  -webkit-user-select:text; user-select:text; cursor:auto;}
+
 /* The Bookmark Plate (the reader's gold keeper): one per summary, planted by
    the star and a word click, riding a seat keyed by the digest's own hash -
    the seat's home is the host's settings.json (a data: origin keeps no
@@ -451,12 +467,16 @@ html,body{margin:0; background-color:#141414 !important;}
           <button class="wpBtn" id="wpDefine">Define</button>
           <button class="wpBtn" id="wpExplain">Explain</button>
           <button class="wpBtn" id="wpSearch">Search</button>
-        </div>
+        </button>
         <button class="wpPlay" id="wpPlay" title="Read aloud from here">
           <svg width="11" height="12" viewBox="0 0 11 12"><path d="M1.2 1.1 L10.2 6 L1.2 10.9 Z" fill="#fff"/></svg>
           <span>Play</span>
         </button>
         <div id="wordAns"></div>
+      </div>
+      <div id="recapPop">
+        <div id="recapTitle">Recap</div>
+        <div id="recapBody"></div>
       </div>
       <div id="emptyState">
         <svg width="42" height="42" viewBox="0 0 24 24" fill="#a0a0a0" fill-rule="evenodd">
@@ -592,7 +612,9 @@ var prefetch = {
   lang: "",
   genre: "",
   text: "",
-  ready: false
+  ready: false,
+  live: false,     // a fill is streaming for this start right now
+  adopted: false   // the digest adopted that live run: its ready paints
 };
 
 /* The buffer's hand grenade, pinned: any click that changes what "the next
@@ -602,6 +624,9 @@ var prefetch = {
    the pump, and the buffer rolls only after one of THOSE runs lands. */
 function invalidatePrefetch(){
   prefetch.text=""; prefetch.ready=false; prefetch.start=-1;
+  prefetch.live=false; prefetch.adopted=false;   // a streaming fill dies with
+                                                 // its subject: its late deltas
+                                                 // find no seat to land in
   $("stBuffer").textContent="";
 }
 
@@ -1162,6 +1187,75 @@ window.addEventListener("keydown", function(e){
     else post({type:"tts-resume", speed:parseFloat($("speed").value)||1});
   }
 });
+
+/* ---- The recap companion (g) ----
+   A small buttonless window over the digest: press g (or step Next) and it
+   carries a <=250-word recap of what was summarized. The condensation is
+   deterministic and made ONLY of the digest's own words - sentences in
+   order, the head of the digest first - so the recap can never state
+   anything the summary did not. No buttons: reading it is the whole job;
+   an outside mousedown or Esc folds it, the word popup's own law. */
+function recapCondense(text, cap){
+  cap=cap||250;
+  var t=(text||"").replace(/\s+/g," ").trim();
+  if(!t) return "";
+  // sentences on . ? ! followed by a space; a headless tail is a sentence too
+  var parts=[], buf="", i=0;
+  while(i<t.length){
+    var c=t[i]; buf+=c;
+    if((c==="."||c==="?"||c==="!") && (i+1>=t.length||/\s/.test(t[i+1]))){
+      parts.push(buf.trim()); buf="";
+    }
+    i++;
+  }
+  if(buf.trim()) parts.push(buf.trim());
+  if(!parts.length) return "";
+  // take sentences in order until the cap: the digest reads front-loaded -
+  // its opening carries the stretch's arc, and later sentences carry detail
+  var out=[], n=0;
+  for(var k=0;k<parts.length;k++){
+    var w=(parts[k].match(/\S+/g)||[]).length;
+    if(n+w>cap && out.length) break;
+    if(n+w>cap){                    // a single sentence over the whole cap:
+                                    // the head stands alone, clipped at a word
+      out.push(parts[k].split(/\s+/).slice(0,cap).join(" ")); n=cap; break; }
+    out.push(parts[k]); n+=w;
+    if(n>=cap) break;
+  }
+  var s=out.join(" ");
+  var sw=(s.match(/\S+/g)||[]).length;
+  if(sw>cap) s=s.split(/\s+/).slice(0,cap).join(" ");
+  return s;
+}
+function openRecap(){
+  var body=recapCondense(S.full, 250);
+  if(!body) return;                 // nothing summarized: no recap to read
+  $("recapBody").textContent=body;
+  $("recapBody").scrollTop=0;
+  $("recapPop").style.display="flex";
+}
+function closeRecap(){
+  $("recapPop").style.display="none";
+}
+function maybeRecap(){
+  // the recap is the Recap toggle's own animal: the companion opens on a
+  // Next step only when the reader keeps it on
+  if(!S.recapEnabled) return;
+  if(!S.full) return;               // no digest stands: nothing to recap
+  openRecap();
+}
+window.addEventListener("keydown", function(e){
+  if((e.key==="g"||e.key==="G") && !e.ctrlKey && !e.altKey && !e.metaKey){
+    var t=e.target;
+    if(t && t.tagName && (t.tagName==="INPUT"||t.tagName==="SELECT"||t.tagName==="TEXTAREA")) return;
+    if($("recapPop").style.display==="flex"){ closeRecap(); return; }
+    if(S.full) openRecap();
+  }else if(e.key==="Escape" && $("recapPop").style.display==="flex"){
+    closeRecap();                    // the recap's Esc is the recap's own: the
+    e.stopPropagation();            // card under it keeps standing
+    return;
+  }
+});
 /* A mousedown outside the popup folds it - the popup only: the pin and its
    green survive every fold now, and the ONLY mouse gesture that takes them
    down is a plain left click on the card's own content. Controls, the close
@@ -1191,6 +1285,10 @@ document.addEventListener("mousedown", function(e){
     }                              // never protects a standing green
   }
   if(pop.style.display==="flex" && !pop.contains(e.target)) closeWordPop();
+  // the recap's own law, the same as the word popup's: an outside mousedown
+  // folds it. It holds no pin and no plate, so nothing else rides the fold.
+  if($("recapPop").style.display==="flex" && !$("recapPop").contains(e.target)
+     && !e.target.closest("#titlebar,#nav,#rangeWrap,#chipsWeb,.sw-wrap")) closeRecap();
   if(S.pin && e.button===0 && !e.ctrlKey && !onDigestScrollbar(e)
      && !(e.target&&e.target.closest
           && e.target.closest("button,select,input,#wordPop,.rz,#grip,"
@@ -1644,6 +1742,9 @@ function checkPrefetchBuffer(){
   prefetch.lang=c.lang;
   prefetch.genre=c.genre;
   prefetch.ready=false;
+  prefetch.live=false;       // a fresh ask: any live state from the last fill
+  prefetch.adopted=false;    // dies with the request that replaced it
+  prefetch.text="";
   $("stBuffer").textContent="Buffer: generating\u2026";
   post({
     type:"prefetch",
@@ -1866,20 +1967,73 @@ function handleHostMessage(m){
     if(m.ping!==false) playPing();
     saveCurrentDigest();
     checkPrefetchBuffer();
+    maybeRecap();      // a landed digest can hand the reader its recap - the
+                       // companion opens when the toggle keeps it on
+    break;
+
+  case "prefetch-loading":
+    // the fill's flight has opened: same road as the main run, a loading box
+    // and then deltas - never a silent one-shot. The chip tells the reader
+    // the next stretch is already on the wing.
+    if(prefetch.start===m.start){
+      prefetch.live=true;
+      prefetch.ready=false;
+      prefetch.text="";
+      if(S.bufferEnabled) $("stBuffer").textContent="Buffer: streaming\u2026";
+    }
+    break;
+
+  case "prefetch-delta":
+    // a piece of the fill landed. Same gen law as the main run's deltas: a
+    // stale fill's late words find no seat (the start must match the ask).
+    if(prefetch.start===m.start && m.text){
+      if(!prefetch.text) prefetch.text=m.text; else prefetch.text+=m.text;
+      if(prefetch.live && S.bufferEnabled && prefetch.start!==S.start)
+        $("stBuffer").textContent="Buffer: streaming\u2026";
+      // an ADOPTED run writes into the digest's own seat: its progress is
+      // the digest's progress - the typewriter carries it like the main
+      // run's stream
+      if(prefetch.adopted && prefetch.start===S.start){
+        S.incoming.push(m.text);
+        S.generating=true;
+        typeStart();
+        emptyState(false,false);
+      }
+    }
     break;
 
   case "prefetch-ready":
     if(prefetch.start===m.start && m.text){
       prefetch.text=m.text;
       prefetch.ready=true;
+      prefetch.live=false;
       // the gate that hid "ready" while a run streamed is gone: the buffer's
       // state is its own line, true however busy the digest above is, and the
       // user asked to HEAR the fill land - the chime rides unless the host's
       // native ear already rang it ("ping":false means folded window)
-      if(S.bufferEnabled) $("stBuffer").textContent="Buffer: ready";
-      if(m.ping!==false && S.bufferEnabled) playPing();   // a buffer the user
-                                    // turned off mid-fill lands silent - the
-                                    // chime belongs to a buffer they kept
+      if(S.bufferEnabled && !prefetch.adopted) $("stBuffer").textContent="Buffer: ready";
+      if(m.ping!==false && S.bufferEnabled && !prefetch.adopted) playPing();
+        // a buffer the user turned off mid-fill lands silent - the chime
+        // belongs to a buffer they kept; an adopted run already reads as
+        // the digest's own - its landing is "done", not a side-channel
+      // an ADOPTED run completes the digest right here: the fill the user
+      // is reading finishes in front of them, no further click asked
+      if(prefetch.adopted && prefetch.start===S.start){
+        S.generating=false;
+        S.incoming=[];
+        S.full=prefetch.text;
+        S.shown=S.full.length;
+        typeStop(); paint();
+        setBusy(false);
+        emptyState(false,false);
+        overlay("",false);
+        updateDoneStatus();
+        $("stModel").textContent=S.model?("Model: "+S.model):"";
+        saveCurrentDigest();
+        prefetch.adopted=false;
+        checkPrefetchBuffer();   // the adopted fill landing rolls the next
+        maybeRecap();            // stretch, same as a done
+      }
     }
     break;
 
@@ -1888,7 +2042,16 @@ function handleHostMessage(m){
     // would hang on "generating" over a buffer that will never come
     if(prefetch.start===m.start){
       prefetch.ready=false;
+      prefetch.live=false;
       if(S.bufferEnabled) $("stBuffer").textContent="Buffer: failed";
+      // an adopted run dies in the digest's own seat too: the reader sees
+      // the run end, not a busy state that never resolves
+      if(prefetch.adopted && prefetch.start===S.start){
+        prefetch.adopted=false;
+        setBusy(false); typeStop(); S.generating=false; S.incoming=[];
+        emptyState(false,false);
+        overlay("The buffered fill failed to generate.",true);
+      }
     }
     break;
 
@@ -2152,15 +2315,18 @@ $("bPrev").onclick=function(){
 };
 
 $("bNext").onclick=function(){
+  // NAVIGATION ONLY - the same law as every other range step. The pump has
+  // exactly ONE owner, the Start button: a Next click never generates. What
+  // Next CAN do is adopt work the buffer already did or is doing for this
+  // exact stretch - a ready fill paints as the digest, an in-flight fill is
+  // adopted (its progress shows as the digest's own and paints when it
+  // lands), and with the buffer off or empty-handed the range simply moves
+  // and the status line says the word: press Start.
   var end=fmtRange();
   if(end>=S.pageCount) return;
   var nextStart=end+1;
-  // Check if buffer is ready for this exact stretch: display it instantly and
-  // fold whatever is still running behind it (a cancel is a courtesy here -
-  // the old run's posts are gen-gated away either way)
+  // adopt a READY fill: painting standing work, not generating
   if(prefetch.ready && prefetch.start===nextStart && prefetch.text){
-    post({type:"cancel"});
-    S.gen++; S.generating=false; S.incoming=[];
     S.start=nextStart;
     S.full=prefetch.text;
     S.shown=S.full.length;
@@ -2170,20 +2336,45 @@ $("bNext").onclick=function(){
     emptyState(false,false);
     overlay("",false);
     refreshNav();
-    post({type:"page", page:S.start});   // the buffer shortcut navigates like every
-                                         // range commit: the reader and the thumbnail
-                                         // rail follow the range's first page
-    navStepSeatTop();                    // the new stretch reads from its first line
+    post({type:"page", page:S.start});   // the adopted fill navigates like every
+                                         // range commit: the reader and the rail
+                                         // walk to the range's first page
+    navStepSeatTop();
     updateDoneStatus();
     saveCurrentDigest();
-    checkPrefetchBuffer();
+    checkPrefetchBuffer();               // the buffer rolls the next stretch
+    maybeRecap();
     return;
   }
-  if(!startGen(false, nextStart)) return;   // stay put when the debounce ate it
+  // adopt an IN-FLIGHT fill: the buffer is streaming this exact stretch
+  // behind the user's back. The page takes the live run as its own: the
+  // status line tracks it, the digest paints when it lands. No generation
+  // is asked for - the model call is already on the wing.
+  if(prefetch.live && prefetch.start===nextStart){
+    S.start=nextStart;
+    S.full=""; S.shown=0; S.incoming=[];
+    S.generating=true;                    // the adopted stream runs in the
+    S.genStartTime=Date.now();            // digest's own seat: empty-dots down,
+                                          // the fill's progress reads as ours
+    typeStop(); paint();
+    setBusy(true);
+    emptyState(true,true);
+    overlay("",false);
+    prefetch.adopted=true;                // the ready landing paints without a
+                                          // further click - see prefetch-ready
+    refreshNav();
+    post({type:"page", page:S.start});
+    navStepSeatTop();
+    status("Buffering "+S.start+"-"+fmtRange()+"\u2026");
+    return;
+  }
+  // buffer off or empty-handed: the range moves, the word is Start's
+  S.start=nextStart;
   refreshNav();
   post({type:"page", page:S.start});
-  navStepSeatTop();                        // forward always opens at the top, the
-                                           // generation's stream writes downward
+  navStepSeatTop();
+  status("Pages "+S.start+"-"+fmtRange()+" - press Start to summarize");
+  maybeRecap();
 };
 
 document.querySelectorAll(".chip").forEach(function(c){
