@@ -35,7 +35,10 @@ static void SumPingNative(bool isError = false) {
     if (!wav) {
         const DWORD rate = 22050;
         const double dur = isError ? 0.60 : 0.62;
-        const double peak = 0.95;
+        // the completion chime rings 25% quieter than it once did - the
+        // reader asked for a softer landing; the error tone keeps its full
+        // voice (a warning must not whisper)
+        const double peak = isError ? 0.95 : 0.95 * 0.75;
         const DWORD samples = (DWORD)(rate * dur);
         const DWORD dataLen = samples * 2;
         const DWORD fileLen = 36 + dataLen;
@@ -2262,6 +2265,20 @@ static void SumSendInitSeat(int seat) {
         j += ",\"buffer\":" + std::string(buffer ? "true" : "false");
         j += ",\"recap\":" + std::string(recap ? "true" : "false");
         j += ",\"discord\":" + std::string(discord ? "true" : "false");
+        // the recap window's own seat: font, place and size ride the init
+        // the way every other preference does (settings.json is the only
+        // store a data: origin keeps) - the page paints them and saves
+        // nothing at boot
+        {
+            int rf = max(10, min(24, atoi(AiGetSetting("summary.recap.font", "13").c_str())));
+            j += ",\"recapFont\":" + std::to_string(rf);
+            std::string rx = AiGetSetting("summary.recap.x"),
+                        ry = AiGetSetting("summary.recap.y"),
+                        rw = AiGetSetting("summary.recap.w"),
+                        rh = AiGetSetting("summary.recap.h");
+            if (!rx.empty() && !ry.empty() && !rw.empty() && !rh.empty())
+                j += ",\"recapSeat\":{" + rx + "," + ry + "," + rw + "," + rh + "}";
+        }
         // the custom range rides its own key ("X-Y" as the page wrote it): the
         // page re-arms its C seat from it when the stretch length still matches
         // summary.range, so a free-typed 12-45 survives a close and a reopen
@@ -2307,6 +2324,10 @@ static void SumSendInitSeat(int seat) {
         j += ",\"prompts\":[{\"id\":\"web_nonfiction_classic\",\"title\":\"Nonfiction\"}]";
         j += ",\"font\":" + std::to_string(font);
         j += ",\"ping\":" + std::string(ping ? "true" : "false");
+        {
+            int rf = max(10, min(24, atoi(AiGetSetting("summary.recap.font", "13").c_str())));
+            j += ",\"recapFont\":" + std::to_string(rf);
+        }
         g_sumWebDocId = SumWebDocKey();
         std::string savedDigest = AiGetSetting("summary.digest." + g_sumWebDocId);
         if (!savedDigest.empty()) {

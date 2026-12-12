@@ -1083,12 +1083,28 @@ static void AiHistLoad() {
                         if (e.t != 'o') continue;
                         AiSource src;
                         if ((p = e.get("id")) && p->t == 's') src.id = p->s;
-                        // the chips key sources by the canonical SOURCE_n
-                        // form - a store answer saved with the model's own
-                        // id spelling (numeric, lowercase) relit dead chips
-                        // on every reopen
-                        { int v = AiParseSourceId(src.id);
-                          if (v >= 0) src.id = "SOURCE_" + std::to_string(v); }
+                        // the chips key sources by the id the transcript's
+                        // own markers spell. A saved S<n> (this app's mint,
+                        // AiNextSourceId) or an already-canonical SOURCE_<n>
+                        // passes through UNTOUCHED: rewriting S12 to
+                        // SOURCE_12 divorced every restored chip from its
+                        // source - the page's map keyed S12 found nothing,
+                        // every chip rendered dead and the click gate
+                        // swallowed it. That was the whole "citations die on
+                        // reopen" saga. Only a foreign spelling that names
+                        // "source" with digits (source 3 / SOURCE_3 /
+                        // lowercase variants - the model's own spellings the
+                        // numeric id era could not trust) canonicalizes, and
+                        // it canonicalizes to SOURCE_<n>, never onto a mint
+                        // id's prefix. A bare digit id stays as saved: the
+                        // click handler's numeric fallback still finds it,
+                        // and the page's [3] marker family renders it.
+                        if (src.id.find("ource") != std::string::npos &&
+                            AiParseSourceId(src.id) >= 0) {
+                            int v = AiParseSourceId(src.id);
+                            if (src.id != "SOURCE_" + std::to_string(v))
+                                src.id = "SOURCE_" + std::to_string(v);
+                        }
                         if ((p = e.get("page")) && p->t == 'd') src.page = (int)p->d;
                         if ((p = e.get("pageIndex")) && p->t == 'd') src.pageIndex = (int)p->d;
                         if ((p = e.get("quote")) && p->t == 's') src.quote = p->s;

@@ -27,6 +27,7 @@
   --startbg:#1b5e20; --startline:#0f3d14; --resetbg:#0d47a1; --resetline:#08306b;
   --platebg:rgba(27, 94, 32, 0.70); --plateedge:rgba(15, 61, 20, 0.90);
   --digest:13px;
+  --recap:13px;
 }
 /* The card carries its own backdrop: a windowed CHILD surface has no DWM
    redirection of its own, so per-pixel transparency against the frame's
@@ -223,22 +224,45 @@ body.ctrlhover #digest{cursor:pointer;}
   white-space:pre-wrap; word-break:break-word; max-height:220px; overflow-y:auto;
   -webkit-user-select:text; user-select:text; cursor:auto;}
 
-/* The recap companion: a small buttonless window over the digest, the
-   summarizer card's OWN chrome idiom - the titlebar's face, the pane's
-   body, the plate's grain - only smaller and without a single button. It
-   opens on g and on a Next step, and an outside mousedown or Esc folds it. */
+/* The recap companion: a small window over the digest wearing the
+   summarizer card's OWN idiom end to end - the titlebar's face, the
+   plate's grain, the digest's own justified typeset page (renderMd, not
+   a flat textContent), and the window furniture the card itself wears:
+   a drag titlebar, a resize grip, font buttons, a saved seat. It opens
+   on g and on a Next step, and an outside mousedown or Esc folds it. */
 #recapPop{position:absolute; display:none; flex-direction:column; z-index:30;
-  left:50%; top:10%; transform:translateX(-50%);
-  width:min(64%, 460px); max-width:460px;
+  left:50%; top:10%; width:460px; height:300px; margin-left:-230px;
   background:#141414; border:1px solid var(--cardborder);
   border-radius:8px; box-shadow:0 6px 22px rgba(0,0,0,.55); overflow:hidden;}
-#recapTitle{flex:0 0 auto; display:flex; align-items:center; height:30px;
-  padding:0 12px; border-bottom:1px solid var(--line);
-  font-size:12.5px; font-weight:700; color:var(--primary); letter-spacing:.2px;}
-#recapBody{background:var(--pane); padding:10px 12px; font-size:12.5px;
-  line-height:1.55; color:var(--text); white-space:pre-wrap; word-break:break-word;
-  max-height:46vh; overflow-y:auto;
+#recapTitle{flex:0 0 auto; display:flex; align-items:center; gap:8px; height:30px;
+  padding:0 8px 0 12px; border-bottom:1px solid var(--line);
+  font-size:12.5px; font-weight:700; color:var(--primary); letter-spacing:.2px;
+  cursor:move; user-select:none;}
+#recapRange{color:var(--muted); font-weight:600;}
+#recapTBtns{margin-left:auto; display:flex; align-items:center;}
+#recapTBtns .tbtn{width:22px; height:22px; margin-left:4px;}
+#recapBody{flex:1 1 auto; min-height:0; overflow-y:auto;
+  padding:10px 12px; line-height:1.55; color:var(--text);
+  font-size:var(--recap); text-align:left;
   -webkit-user-select:text; user-select:text; cursor:auto;}
+/* the recap body rides the digest's own typeset law once rendered: the
+   same justified paragraphs, the same heading and code faces */
+#recapBody .md{height:100%;}
+#recapBody .md p{text-align:justify; margin:0 0 8px;}
+#recapBody .md h1,#recapBody .md h2,#recapBody .md h3{color:var(--primary); font-weight:600; margin:10px 0 4px;}
+#recapBody .md h1{font-size:1.23em;} #recapBody .md h2{font-size:1.12em;} #recapBody .md h3{font-size:1.04em;}
+#recapBody .md code{font-family:Consolas,monospace; font-size:.92em; background:var(--rowhover);
+  border-radius:3px; padding:1px 4px;}
+#recapBody .md pre{background:var(--rowhover); border:1px solid var(--line); border-radius:4px;
+  padding:8px; margin:6px 0; overflow-x:auto;}
+#recapBody .md ul,#recapBody .md ol{padding-left:22px; margin:0 0 8px;}
+#recapBody .md blockquote{border-left:3px solid var(--cardborder); padding:2px 10px;
+  color:var(--muted); margin:0 0 8px;}
+#recapBody .md dir="rtl" p{text-align:justify;}
+#recapGrip{position:absolute; right:2px; bottom:2px; width:18px; height:18px; z-index:99;
+  cursor:nwse-resize;
+  background:linear-gradient(135deg, transparent 0 50%, rgba(160,160,160,.45) 50%);}
+#recapPop .rz{position:absolute; z-index:95;}
 
 /* The Bookmark Plate (the reader's gold keeper): one per summary, planted by
    the star and a word click, riding a seat keyed by the digest's own hash -
@@ -476,8 +500,16 @@ html,body{margin:0; background-color:#141414 !important;}
         <div id="wordAns"></div>
       </div>
       <div id="recapPop">
-        <div id="recapTitle">Recap</div>
+        <div id="recapTitle" title="Drag to move - the seat is saved">
+          <span>Recap</span><span id="recapRange"></span>
+          <div id="recapTBtns">
+            <button class="tbtn" id="recapFontDn" title="Smaller recap text" style="font-family:'Segoe UI',sans-serif; font-size:14px; font-weight:600;">&#x2212;</button>
+            <button class="tbtn" id="recapFontUp" title="Larger recap text" style="font-family:'Segoe UI',sans-serif; font-size:14px; font-weight:600;">+</button>
+            <button class="tbtn close" id="recapClose" title="Close (Esc)">&#xE8BB;</button>
+          </div>
+        </div>
         <div id="recapBody"></div>
+        <div id="recapGrip" title="Drag the corner to resize"></div>
       </div>
       <div id="emptyState">
         <svg width="42" height="42" viewBox="0 0 24 24" fill="#a0a0a0" fill-rule="evenodd">
@@ -703,7 +735,9 @@ function playPing(){
     osc.type = "sine";
     osc.frequency.setValueAtTime(587.33, now);        // D5
     osc.frequency.setValueAtTime(880.00, now + 0.12); // A5
-    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.setValueAtTime(0.09, now);   // 25% under the old 0.12 - the
+                                            // fallback keeps step with the
+                                            // native ear's softer landing
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
     osc.connect(gain);
     gain.connect(ctx.destination);
@@ -1204,46 +1238,173 @@ window.addEventListener("keydown", function(e){
    an outside mousedown or Esc folds it, the word popup's own law. */
 function recapCondense(text, cap){
   cap=cap||250;
-  var t=(text||"").replace(/\s+/g," ").trim();
-  if(!t) return "";
-  // sentences on . ? ! followed by a space; a headless tail is a sentence too
-  var parts=[], buf="", i=0;
-  while(i<t.length){
-    var c=t[i]; buf+=c;
-    if((c==="."||c==="?"||c==="!") && (i+1>=t.length||/\s/.test(t[i+1]))){
-      parts.push(buf.trim()); buf="";
-    }
-    i++;
-  }
-  if(buf.trim()) parts.push(buf.trim());
-  if(!parts.length) return "";
-  // take sentences in order until the cap: the digest reads front-loaded -
-  // its opening carries the stretch's arc, and later sentences carry detail
+  // block-aware: the digest's own markdown structure survives - headings
+  // stay headings, list items stay list items, prose blocks condense
+  // sentence-wise under the shared cap. Flattening the whole digest to one
+  // line made the recap render as a single giant heading: no paragraphs,
+  // no justify, nothing of the digest's face.
+  var blocks=String(text||"").replace(/\r\n?/g,"\n").split(/\n{2,}/);
   var out=[], n=0;
-  for(var k=0;k<parts.length;k++){
-    var w=(parts[k].match(/\S+/g)||[]).length;
-    if(n+w>cap && out.length) break;
-    if(n+w>cap){                    // a single sentence over the whole cap:
-                                    // the head stands alone, clipped at a word
-      out.push(parts[k].split(/\s+/).slice(0,cap).join(" ")); n=cap; break; }
-    out.push(parts[k]); n+=w;
-    if(n>=cap) break;
+  function words(x){ return (x.match(/\S+/g)||[]).length; }
+  for(var b=0;b<blocks.length;b++){
+    var blk=blocks[b].replace(/^\s+|\s+$/g,"");
+    if(!blk) continue;
+    var isHead=/^#{1,6}\s/.test(blk);
+    var isList=/^[-*]\s+|\d+\.\s+/.test(blk.split("\n")[0]);
+    var isCode=/^```/.test(blk);
+    if(isHead||isCode){          // structure rides whole or not at all
+      var hw=words(blk);
+      if(n+hw>cap && out.length) break;
+      out.push({t:'blk', v:blk}); n+=hw; continue;
+    }
+    if(isList){                  // a list condenses item by item, in order
+      var items=blk.split("\n");
+      var keep=[];
+      for(var it=0; it<items.length; it++){
+        var iw=words(items[it]);
+        if(n+iw>cap) break;
+        keep.push(items[it]); n+=iw;
+      }
+      if(keep.length) out.push({t:'blk', v:keep.join("\n")});
+      continue;
+    }
+    // prose: sentences in order until the cap (the digest's own law -
+    // front-loaded, the opening carries the arc)
+    var flat=blk.replace(/\s+/g," ").trim();
+    var parts=[], buf="", q=0;
+    while(q<flat.length){
+      var c=flat[q]; buf+=c;
+      if((c==="."||c==="?"||c==="!") && (q+1>=flat.length||/\s/.test(flat[q+1]))){
+        parts.push(buf.trim()); buf="";
+      }
+      q++;
+    }
+    if(buf.trim()) parts.push(buf.trim());
+    for(var z=0;z<parts.length;z++){
+      var zw=words(parts[z]);
+      if(n+zw>cap && out.length) break;
+      if(n+zw>cap){ out.push({t:'sen', v:parts[z].split(/\s+/).slice(0,cap-n).join(" ")}); n=cap; break; }
+      out.push({t:'sen', v:parts[z].replace(/\s+/g," ")}); n+=zw;
+    }
   }
-  var s=out.join(" ");
-  var sw=(s.match(/\S+/g)||[]).length;
-  if(sw>cap) s=s.split(/\s+/).slice(0,cap).join(" ");
-  return s;
+  // reassemble as markdown: prose sentences rejoin into paragraphs (2-3
+  // sentences per para, the digest's own rhythm), structure blocks stand
+  // alone between them
+  var md=[], para=[];
+  for(var o=0;o<out.length;o++){
+    if(out[o].t==='blk'){
+      if(para.length){ md.push(para.join(" ")); para=[]; }
+      md.push(out[o].v);
+    } else para.push(out[o].v);
+  }
+  if(para.length) md.push(para.join(" "));
+  var joined=md.join("\n\n");
+  var sw=(joined.match(/\S+/g)||[]).length;
+  if(sw>cap) joined=joined.split(/\s+/).slice(0,cap).join(" ");
+  return joined;
+}
+
+/* The recap window's own seat: font, place and size ride the host's
+   settings.json through the same set-setting road every other preference
+   takes (a data: origin keeps no localStorage - summary.font's own
+   lesson). The boot paints what the init carried and saves NOTHING; only
+   a click of the buttons, a drag's end or a resize's end writes. */
+var RF=13;                       // the recap's own font size
+function paintRecapFont(){
+  document.documentElement.style.setProperty("--recap",RF+"px");
+}
+function applyRecapFont(){
+  paintRecapFont();
+  post({type:"set-setting", key:"summary.recap.font", val:String(RF)});
+}
+function recapClampSeat(){
+  var wrap=$("digestWrap").getBoundingClientRect();
+  var el=$("recapPop").getBoundingClientRect();
+  var w=Math.min(Math.max(el.width,240), Math.max(240,wrap.width-16));
+  var h=Math.min(Math.max(el.height,140), Math.max(140,wrap.height-16));
+  var x=Math.min(Math.max(8, el.left-wrap.left), Math.max(8, wrap.width-w-8));
+  var y=Math.min(Math.max(8, el.top-wrap.top), Math.max(8, wrap.height-h-8));
+  return {x:Math.round(x), y:Math.round(y), w:Math.round(w), h:Math.round(h)};
+}
+function recapSaveSeat(){
+  var c=recapClampSeat();
+  post({type:"set-setting", key:"summary.recap.x", val:String(c.x)});
+  post({type:"set-setting", key:"summary.recap.y", val:String(c.y)});
+  post({type:"set-setting", key:"summary.recap.w", val:String(c.w)});
+  post({type:"set-setting", key:"summary.recap.h", val:String(c.h)});
 }
 function openRecap(){
   var body=recapCondense(S.full, 250);
   if(!body) return;                 // nothing summarized: no recap to read
-  $("recapBody").textContent=body;
-  $("recapBody").scrollTop=0;
+  var el=$("recapBody");
+  el.innerHTML="";                  // a fresh md container per open - the
+                                    // digest's own law, so renderMd's dir and
+                                    // node maps never carry over
+  renderMd(body, el);
+  el.scrollTop=0;
+  // the range the recap recaps: the digest's own stretch, spoken once in
+  // the recap's titlebar - the reader always knows what they are reading
+  var end=fmtRange();
+  $("recapRange").textContent=S.mode==="doc" ? ("Pages "+S.start+"-"+end) : "";
   $("recapPop").style.display="flex";
+  recapClampSeat();                 // clamp inside the column after paint
 }
 function closeRecap(){
   $("recapPop").style.display="none";
 }
+/* the furniture: a drag by the titlebar (the move cursor the card's own
+   HTML titlebar wears), a grip at the corner, font buttons, a close.
+   All of it lives INSIDE the page - the recap is a plate over the digest
+   column, not an OS window - so the drag and the resize clamp to the
+   column's own bounds and save their end state through set-setting. */
+(function(){
+  var drag=null, rz=null;
+  var wrap=$("digestWrap");
+  $("recapTitle").addEventListener("mousedown", function(e){
+    if(e.button!==0 || e.target.closest(".tbtn")) return;
+    e.preventDefault();
+    var wb=wrap.getBoundingClientRect(), rb=$("recapPop").getBoundingClientRect();
+    drag={dx:e.clientX-rb.left, dy:e.clientY-rb.top,
+          ox:rb.left-wb.left, oy:rb.top-wb.top};
+    try{ $("recapTitle").setPointerCapture(e.pointerId); }catch(err){}
+  });
+  $("recapTitle").addEventListener("pointermove", function(e){
+    if(!drag) return;
+    var wb=wrap.getBoundingClientRect();
+    var rw=$("recapPop").getBoundingClientRect().width;
+    var rh=$("recapPop").getBoundingClientRect().height;
+    var x=e.clientX-wb.left-drag.dx;
+    var y=e.clientY-wb.top-drag.dy;
+    x=Math.max(8, Math.min(x, wb.width-rw-8));
+    y=Math.max(8, Math.min(y, wb.height-rh-8));
+    $("recapPop").style.left=Math.round(x)+"px";
+    $("recapPop").style.top=Math.round(y)+"px";
+  });
+  $("recapTitle").addEventListener("pointerup", function(){
+    if(drag){ drag=null; recapSaveSeat(); }
+  });
+  $("recapGrip").addEventListener("pointerdown", function(e){
+    if(e.button!==0) return;
+    e.preventDefault();
+    var wb=wrap.getBoundingClientRect(), rb=$("recapPop").getBoundingClientRect();
+    rz={ox:rb.left-wb.left, oy:rb.top-wb.top, sx:e.clientX, sy:e.clientY,
+        sw:rb.width, sh:rb.height};
+    try{ $("recapGrip").setPointerCapture(e.pointerId); }catch(err){}
+  });
+  $("recapGrip").addEventListener("pointermove", function(e){
+    if(!rz) return;
+    var w=Math.max(240, rz.sw+(e.clientX-rz.sx));
+    var h=Math.max(140, rz.sh+(e.clientY-rz.sy));
+    $("recapPop").style.width=Math.round(w)+"px";
+    $("recapPop").style.height=Math.round(h)+"px";
+  });
+  $("recapGrip").addEventListener("pointerup", function(){
+    if(rz){ rz=null; recapSaveSeat(); }
+  });
+  $("recapFontDn").onclick=function(){ RF=Math.max(10,RF-1); applyRecapFont(); };
+  $("recapFontUp").onclick=function(){ RF=Math.min(24,RF+1); applyRecapFont(); };
+  $("recapClose").onclick=function(){ closeRecap(); };
+})();
 function maybeRecap(){
   // the recap is the Recap toggle's own animal: the companion opens on a
   // Next step only when the reader keeps it on
@@ -1295,12 +1456,12 @@ document.addEventListener("mousedown", function(e){
   // the recap's own law, the same as the word popup's: an outside mousedown
   // folds it. It holds no pin and no plate, so nothing else rides the fold.
   if($("recapPop").style.display==="flex" && !$("recapPop").contains(e.target)
-     && !e.target.closest("#titlebar,#nav,#rangeWrap,#chipsWeb,.sw-wrap")) closeRecap();
+     && !e.target.closest("#titlebar,#nav,#rangeWrap,#chipsWeb,.sw-wrap,#recapPop")) closeRecap();
   if(S.pin && e.button===0 && !e.ctrlKey && !onDigestScrollbar(e)
      && !(e.target&&e.target.closest
           && e.target.closest("button,select,input,#wordPop,.rz,#grip,"
                             +"#titlebar,#nav,#rangeWrap,#chipsWeb,#rule,"
-                            +"#statusRow,.sw-wrap"))){
+                            +"#statusRow,.sw-wrap,#recapPop"))){
     clearPin();   // a plain click on the card's own content: the one mouse
   }               // gesture that takes the pin and its green down
 });
@@ -1847,6 +2008,23 @@ function handleHostMessage(m){
     if(m.font){
       F=Math.min(24, Math.max(10, parseInt(m.font,10)||13));
       document.documentElement.style.setProperty("--digest", F+"px");
+    }
+    // the recap's own seat: the font paints now; the place and size are
+    // honored at the first openRecap, clamped to the column as it stands
+    if(m.recapFont!==undefined){
+      RF=Math.min(24, Math.max(10, parseInt(m.recapFont,10)||13));
+    }
+    paintRecapFont();
+    if(m.recapSeat){
+      var rs=m.recapSeat;
+      if(isFinite(rs.w)&&isFinite(rs.h)&&isFinite(rs.x)&&isFinite(rs.y)){
+        var el=$("recapPop");
+        el.style.width=Math.max(240,rs.w)+"px";
+        el.style.height=Math.max(140,rs.h)+"px";
+        el.style.left=Math.max(8,rs.x)+"px";
+        el.style.top=Math.max(8,rs.y)+"px";
+        el.style.marginLeft="0";   // a saved seat replaces the centered default
+      }
     }
 
     var isWeb=S.mode==="web";
