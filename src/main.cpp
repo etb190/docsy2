@@ -40,6 +40,7 @@ void StartWordBridge();
 #include "ai_ui2.inl"
 #include "ai_ui3.inl"
 #include "ext_selftest.inl"
+#include "sum_selftest.inl"
 
 // ---- the crash record (the "whole app crashes" reports' black box) ----
 // Every death the process cannot survive - an access violation, an uncaught
@@ -197,6 +198,21 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
         std::wstring out;
         for (int a = 2; a < argc; a++) if (wcsncmp(argv[a], L"out=", 4) == 0) out = argv[a] + 4;
         return WxExtTestMain(spec, out);
+    }
+
+    // --sumtest [out=path]: the headless summarizer self-test. It drives the
+    // summary popup's REAL road on a real machine - the real sum webview, the
+    // real embedded page, the real init serialization, the recap's own pass
+    // through the real host handler and the real network. The local batteries
+    // stub the host's JSON, so they were structurally blind to the 113 bug
+    // this test exists to catch: a recapSeat with no member names is invalid
+    // JSON and PostWebMessageAsJson drops the WHOLE init - "the summary popup
+    // no longer functions". This test crosses the boundary the batteries
+    // never do; CI runs it on every build and the verdict rides the release.
+    if (argc >= 2 && !lstrcmpW(argv[1], L"--sumtest")) {
+        std::wstring out2;
+        for (int a = 2; a < argc; a++) if (wcsncmp(argv[a], L"out=", 4) == 0) out2 = argv[a] + 4;
+        return WxSumTestMain(out2);
     }
 
     // One Docsy: when the file association (or a second double-click) starts

@@ -2276,8 +2276,24 @@ static void SumSendInitSeat(int seat) {
                         ry = AiGetSetting("summary.recap.y"),
                         rw = AiGetSetting("summary.recap.w"),
                         rh = AiGetSetting("summary.recap.h");
-            if (!rx.empty() && !ry.empty() && !rw.empty() && !rh.empty())
-                j += ",\"recapSeat\":{" + rx + "," + ry + "," + rw + "," + rh + "}";
+            // named members, VALIDATED: the first cut concatenated the four
+            // bare numbers - "recapSeat":{8,8,240,140} - an object with no
+            // member names, invalid JSON. PostWebMessageAsJson dropped the
+            // WHOLE init (the host's messages are the page's only config
+            // road): no digest restore, no settings, S.full empty, g dead -
+            // "the summary popup no longer functions, could not test
+            // anything" for every reader whose settings carry a saved recap
+            // seat (112 planted one for the user). The seat's own page heals
+            // the 112 artifact separately; this is the road it rides in on.
+            // Any non-numeric or partial seat is skipped entirely - one bad
+            // value must never take the init down again.
+            if (!rx.empty() && !ry.empty() && !rw.empty() && !rh.empty()) {
+                std::string seatJ = "{\"x\":" + rx + ",\"y\":" + ry
+                                   + ",\"w\":" + rw + ",\"h\":" + rh + "}";
+                crxk::J seatChk;
+                if (crxk::JParse(seatJ, seatChk) && seatChk.t == 'o')
+                    j += ",\"recapSeat\":" + seatJ;
+            }
         }
         // the custom range rides its own key ("X-Y" as the page wrote it): the
         // page re-arms its C seat from it when the stretch length still matches
@@ -3454,6 +3470,8 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
         std::string digest = dg && dg->t == 's' ? dg->s : "";
         std::string rkey = rk && rk->t == 's' ? rk->s : "";
         if (digest.empty()) return;
+        // the sumtest's phase 2 gate: the ask crossed the boundary
+        { extern int g_stAsks; g_stAsks++; }
         std::string lang = AiGetSetting("summary.lang", "English");
         // the page mints the key and the host echoes it: ask and answer
         // share one identity, so a replaced digest's late landing dies on

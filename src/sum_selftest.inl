@@ -1,0 +1,242 @@
+// ---------------------------------------------------------------------------
+// Headless summarizer self-test: docsy --sumtest [out=path]
+//
+// Drives the summary popup's REAL road end to end on a real machine - the
+// one road every local battery stubs. The batteries inject the host's JSON
+// by hand, so they are structurally blind to a break in the host's own
+// serialization: build 113 shipped a recapSeat assembled as four bare
+// numbers - "recapSeat":{8,8,240,140}, an object with no member names -
+// invalid JSON. PostWebMessageAsJson dropped the WHOLE init: the page got
+// no digest restore, no settings, S.full stayed empty and g did nothing.
+// "The summary popup no longer functions, could not test anything" was
+// the user's exact report, and every local battery stayed green because
+// none of them ever crossed the host's serialization boundary.
+//
+// This test crosses it. It builds the real window, the real sum webview
+// (SumEnsureSeat), the real embedded page, plants the user's exact state
+// through the app's own settings road (a saved digest + the 112 artifact
+// recap seat), lets the real SumSendInitSeat carry it across, opens the
+// recap with g through the page's own keydown road, and lets the recap's
+// own pass run through the real host handler and the real AiChatBuffered
+// network call. The verdict is read from the live DOM: the init must
+// arrive whole (the digest restored, the artifact seat healed), and the
+// recap must render real prose.
+//
+// exit 0 = pass, 1 = fail, 2 = timeout
+// ---------------------------------------------------------------------------
+int g_stAsks = 0;    // recap-make posts the host handler has run (ai_ui2's
+                     // handler bumps it; the report uses it to prove the ask
+                     // crossed the boundary even when the pass comes back sad)
+
+static struct {
+    HWND w = nullptr;
+    std::wstring outPath, report;
+    bool fin = false;
+    int exitCode = 2;
+    int phase = 0;             // 0 = building, 1 = g sent, 2 = pass running, 3 = verdict
+    int probes = 0;            // phase-1 probes with S.full still empty
+} g_st;
+
+static void WxSumTick();       // the timer's poll - defined below the proc
+
+static void WxSumRep(const wchar_t* fmt, ...) {
+    wchar_t msg[900]; va_list ap; va_start(ap, fmt);
+    _vsnwprintf_s(msg, _TRUNCATE, fmt, ap); va_end(ap);
+    g_st.report += msg; g_st.report += L"\r\n";
+    WxLogf(L"sumtest: %s", msg);
+}
+static void WxSumFinish(int code) {
+    if (g_st.fin) return;
+    g_st.fin = true;
+    g_st.exitCode = code;
+    {   wchar_t n[64]; swprintf_s(n, L"exit code: %d\r\n", g_st.exitCode); g_st.report += n; }
+    std::wstring p = g_st.outPath.empty() ? (WxAppDataDir() + L"\\sumtest.txt") : g_st.outPath;
+    size_t sl = p.find_last_of(L'\\');
+    if (sl != std::wstring::npos) WxMkdirs(p.substr(0, sl));
+    std::string u8 = WxU(g_st.report);
+    std::vector<unsigned char> d; const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
+    d.insert(d.end(), bom, bom + 3); d.insert(d.end(), u8.begin(), u8.end());
+    WxWriteFile(p, d.data(), d.size());
+    if (g_st.w) PostMessageW(g_st.w, WM_CLOSE, 0, 0);
+}
+
+// the final verdict probe, run inside the live page once prose has landed
+static const wchar_t* ST_PROBE =
+    L"(function(){"
+    L"var el=document.getElementById('recapPop');"
+    L"var rb=document.getElementById('recapBody');"
+    L"var r=el.getBoundingClientRect();"
+    L"var dw=document.getElementById('digestWrap').getBoundingClientRect();"
+    L"return JSON.stringify({"
+    L"full:(typeof S!=='undefined'&&S.full)?String(S.full).length:0,"
+    L"shown:el.style.display,"
+    L"seat:{x:Math.round(r.left-dw.left),y:Math.round(r.top-dw.top),"
+    L"w:Math.round(r.width),h:Math.round(r.height)},"
+    L"loading:rb.textContent.indexOf('Writing the recap')>=0,"
+    L"body:rb.textContent.trim().slice(0,120)"
+    L"});})()";
+
+static void WxSumVerdict(const std::string& j) {
+    crxk::J v;
+    if (!crxk::JParse(j, v) || v.t != 'o') { WxSumFinish(1); return; }
+    const crxk::J* full = v.get("full");
+    const crxk::J* shown = v.get("shown");
+    const crxk::J* seat = v.get("seat");
+    const crxk::J* loading = v.get("loading");
+    const crxk::J* body = v.get("body");
+    long long f = full && full->t == 'd' ? (long long)full->d : 0;
+    bool isShown = shown && shown->t == 's' && shown->s == "flex";
+    bool isLoading = loading && loading->t == 'd' && loading->d != 0;
+    std::string b = body && body->t == 's' ? body->s : "";
+    WxSumRep(L"verdict probe: full=%lld shown=%S loading=%S body='%.80S'",
+             f, isShown ? L"flex" : L"none", isLoading ? L"yes" : L"no", b.c_str());
+    if (seat && seat->t == 'o') {
+        const crxk::J* sx = seat->get("x"); const crxk::J* sy = seat->get("y");
+        const crxk::J* sw = seat->get("w"); const crxk::J* sh = seat->get("h");
+        if (sx && sy && sw && sh)
+            WxSumRep(L"healed seat: x=%lld y=%lld w=%lld h=%lld",
+                     (long long)sx->d, (long long)sy->d, (long long)sw->d, (long long)sh->d);
+    }
+    bool ok = f > 100 && isShown && !isLoading && b.size() > 40
+              && !(seat && seat->t == 'o'    // never the two-line box the user lived with
+                   && seat->get("w") && seat->get("w")->d == 240
+                   && seat->get("h") && seat->get("h")->d == 140);
+    WxSumRep(L"host handler ran the pass: %s", g_stAsks > 0 ? L"yes" : L"NO - the ask never crossed");
+    WxSumRep(ok ? L"VERDICT: PASS - the whole road runs: init whole, digest restored, seat healed, recap rendered"
+                : L"VERDICT: FAIL");
+    WxSumFinish(ok ? 0 : 1);
+}
+
+static LRESULT CALLBACK WxSumTestProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_TIMER:
+        if (wp == 1 && !g_st.fin) { WxSumRep(L"TIMEOUT after 150s"); WxSumFinish(2); }
+        if (wp == 3 && !g_st.fin) WxSumTick();
+        return 0;
+    case WM_CLOSE: DestroyWindow(h); return 0;
+    case WM_DESTROY: PostQuitMessage(g_st.exitCode); return 0;
+    }
+    return DefWindowProcW(h, m, wp, lp);
+}
+
+// the poll's state machine, every 500ms
+static void WxSumTick() {
+    if (g_st.fin) return;
+    if (!g_sumWeb[SUM_DOC]) return;              // the seat is still building
+    if (g_st.phase == 0 && g_sumReady[SUM_DOC]) {
+        g_st.phase = 1;   // SumSendInitSeat already ran on "ready"
+        WxSumRep(L"phase 1: the page is ready, init has landed - sending g");
+        g_sumWeb[SUM_DOC]->ExecuteScript(
+            L"window.dispatchEvent(new KeyboardEvent('keydown',{key:'g',bubbles:true}));",
+            nullptr);
+        return;
+    }
+    if (g_st.phase != 1) return;                 // phases 2+ are watched from the page side
+    // phase 1: the ask fired when the loading line stands; the init landed
+    // when S.full holds the planted digest. A broken init serialization
+    // (the 113 bug this test guards) shows itself as full=0 forever.
+    g_sumWeb[SUM_DOC]->ExecuteScript(
+        L"(function(){var rb=document.getElementById('recapBody');"
+        L"return JSON.stringify({"
+        L"full:(typeof S!=='undefined'&&S.full)?String(S.full).length:0,"
+        L"loading:rb.textContent.indexOf('Writing the recap')>=0"
+        L"});})()",
+        Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [](HRESULT hr, LPCWSTR res) -> HRESULT {
+                if (FAILED(hr) || !res || g_st.fin || g_st.phase != 1) return S_OK;
+                std::string j = WxU(res);
+                if (!j.empty() && j.front() == '"') {   // the SDK hands back a JSON string
+                    crxk::J s;
+                    if (crxk::JParse(j, s) && s.t == 's') j = s.s;
+                }
+                crxk::J v;
+                if (!crxk::JParse(j, v) || v.t != 'o') return S_OK;
+                const crxk::J* fu = v.get("full");
+                const crxk::J* ld = v.get("loading");
+                long long full = fu && fu->t == 'd' ? (long long)fu->d : 0;
+                bool loading = ld && ld->t == 'd' && ld->d != 0;
+                if (full == 0) {
+                    if (++g_st.probes >= 12) {   // ~6s with no digest: the init never landed
+                        WxSumRep(L"VERDICT: FAIL - S.full is empty: the init never crossed the "
+                                 L"serialization boundary (the 113 recapSeat bug's signature)");
+                        WxSumFinish(1);
+                    }
+                    return S_OK;
+                }
+                if (full > 0 && g_st.probes < 0) g_st.probes = 0;
+                if (!loading) return S_OK;       // the ask has not fired yet
+                g_st.phase = 2;
+                WxSumRep(L"phase 2: the recap pass is running (host handler saw %d ask(s))", g_stAsks);
+                return S_OK;
+            }).Get());
+    // phase 2: poll until prose replaces the loading line, then the verdict
+    if (g_st.phase == 2) {
+        g_sumWeb[SUM_DOC]->ExecuteScript(ST_PROBE,
+            Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                [](HRESULT hr, LPCWSTR res) -> HRESULT {
+                    if (FAILED(hr) || !res || g_st.fin) return S_OK;
+                    std::string j = WxU(res);
+                    if (!j.empty() && j.front() == '"') {
+                        crxk::J s;
+                        if (crxk::JParse(j, s) && s.t == 's') j = s.s;
+                    }
+                    crxk::J v;
+                    if (crxk::JParse(j, v) && v.t != 'o') {
+                        const crxk::J* ld = v.get("loading");
+                        const crxk::J* bd = v.get("body");
+                        bool loading = ld && ld->t == 'd' && ld->d != 0;
+                        std::string b = bd && bd->t == 's' ? bd->s : "";
+                        if (!loading && b.size() > 40) { WxSumVerdict(j); return S_OK; }
+                        if (!loading && !b.empty() && b.size() <= 40) {
+                            WxSumRep(L"VERDICT: FAIL - the body is not prose: '%.80S'", b.c_str());
+                            WxSumFinish(1);
+                        }
+                    }
+                    return S_OK;
+                }).Get());
+    }
+}
+
+static int WxSumTestMain(const std::wstring& out) {
+    g_st.outPath = out;
+    WNDCLASSEXW wc{ sizeof wc };
+    wc.lpfnWndProc = WxSumTestProc; wc.hInstance = g.hinst; wc.lpszClassName = L"DocsySumTest";
+    RegisterClassExW(&wc);
+    g_st.w = CreateWindowExW(WS_EX_TOOLWINDOW, L"DocsySumTest", L"", WS_POPUP,
+                             0, 0, 1000, 700, nullptr, nullptr, g.hinst, nullptr);
+    g.main = g_st.w;                     // the overlay seats ride the main frame
+    SetTimer(g_st.w, 1, 150000, nullptr);
+    SetTimer(g_st.w, 3, 500, nullptr);
+    SYSTEMTIME st; GetLocalTime(&st);
+    WxSumRep(L"Docsy summarizer self-test  %04u-%02u-%02u %02u:%02u:%02u",
+             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    WxCleanWebViewEnvVars();
+    // plant the user's exact state through the app's own settings road: a
+    // saved digest for this run's doc, plus the 112 artifact recap seat.
+    // The settings road - not a hand-built JSON - carries it across, so a
+    // serialization break in SumSendInitSeat fails this test honestly.
+    {
+        g.d.n = 3; g.d.path = L"C:\\sumtest-doc.pdf"; g.d.name = L"sumtest-doc.pdf";
+        std::string docId = AiDocSessionKey(g.d.path);
+        AiSetSetting("summary.digest." + docId,
+            "The mill dominates the town. The river turns its wheel, and the arc closes with the flood. "
+            "Three sentences so the recap pass has a real digest to distill, long enough to count as a "
+            "digest for every gate the page runs on S.full.");
+        AiSetSetting("summary.digest." + docId + ".model", "test-model");
+        // the 112 artifact, exactly as 112 persisted it: the heal must turn
+        // this into the centered default at the first open
+        AiSetSetting("summary.recap.x", "8");
+        AiSetSetting("summary.recap.y", "8");
+        AiSetSetting("summary.recap.w", "240");
+        AiSetSetting("summary.recap.h", "140");
+        AiSetSetting("summary.recap.enabled", "1");
+        WxSumRep(L"planted: digest + 112 artifact seat (8,8,240,140) via the settings road");
+    }
+    // the real chain: the seat builds, the page loads from the embedded
+    // resource, "ready" fires, SumSendInitSeat runs, g opens, the recap's
+    // own pass runs through the real host handler
+    SumEnsureSeat(SUM_DOC);
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    return g_st.exitCode;
+}
