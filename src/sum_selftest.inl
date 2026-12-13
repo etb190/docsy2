@@ -113,7 +113,12 @@ static void WxSumVerdict(const std::string& j) {
 static LRESULT CALLBACK WxSumTestProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_TIMER:
-        if (wp == 1 && !g_st.fin) { WxSumRep(L"TIMEOUT after 540s - the pass never came home within its own 8-minute budget"); WxSumFinish(2); }
+        if (wp == 1 && !g_st.fin) {
+            WxSumRep(L"TIMEOUT after 540s - the pass never came home within its own 8-minute "
+                     L"budget (the host handler ran %d ask(s); the pass's own log follows)",
+                     g_stAsks);
+            WxSumFinish(2);
+        }
         if (wp == 3 && !g_st.fin) WxSumTick();
         return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
@@ -183,7 +188,8 @@ static void WxSumTick() {
                 // lead to the same verdict below)
                 if (g_st.phase == 1) {
                     g_st.phase = 2;
-                    WxSumRep(L"phase 2: the init landed (full=%lld) and g opened the recap", full);
+                    WxSumRep(L"phase 2: the init landed (full=%lld) and g opened the recap "
+                             L"(host handler has run %d ask(s))", full, g_stAsks);
                 }
                 if (loading) return S_OK;   // the pass is running - poll again
                 if (b.size() > 40) { WxSumVerdict(j); return S_OK; }   // prose (or a long error)

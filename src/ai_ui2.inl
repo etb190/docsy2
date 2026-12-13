@@ -3513,8 +3513,11 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
                         && !content.empty()) ok = true;
                     else ok = false;
                 }
-                { extern std::wstring g_stPassLog;    // the sumtest rides along
-                  if (!g_stPassLog.empty()) {
+                {   // the pass's own log, ALWAYS written: the first cut gated
+                    // on a non-empty g_stPassLog that nothing ever wrote, so
+                    // the instrument was dead by construction and build 119's
+                    // report carried silence instead of the pass's timing.
+                    extern std::wstring g_stPassLog;
                     g_stPassLog += L"\r\nrecap pass: ";
                     g_stPassLog += std::to_wstring(GetTickCount64() - passT0);
                     g_stPassLog += L"ms, ";
@@ -3525,7 +3528,7 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
                     }
                     WxLogf(L"recap pass: %ums, %s", (unsigned)(GetTickCount64() - passT0),
                            ok ? L"ok" : (err.Friendly().empty() ? L"failed" : err.Friendly().c_str()));
-                  } }
+                }
                 AiEv* ev = AiEvMake(AIEV_RECAP_OUT);
                 ev->key = rkey;
                 ev->b = std::to_string(seat);
