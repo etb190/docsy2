@@ -3515,11 +3515,16 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
                 }
                 { extern std::wstring g_stPassLog;    // the sumtest rides along
                   if (!g_stPassLog.empty()) {
-                    g_stPassLog += L"
-recap pass: " + std::to_wstring(GetTickCount64() - passT0)
-                                 + L"ms, " + (ok ? L"ok" : L"failed: " + err.Friendly());
-                    WxLogf(L"recap: %ums %s", (unsigned)(GetTickCount64() - passT0),
-                           ok ? L"ok" : err.Friendly().c_str());
+                    g_stPassLog += L"\r\nrecap pass: ";
+                    g_stPassLog += std::to_wstring(GetTickCount64() - passT0);
+                    g_stPassLog += L"ms, ";
+                    g_stPassLog += ok ? L"ok" : L"failed";
+                    if (!ok && !err.Friendly().empty()) {
+                        g_stPassLog += L": ";
+                        g_stPassLog += err.Friendly();
+                    }
+                    WxLogf(L"recap pass: %ums, %s", (unsigned)(GetTickCount64() - passT0),
+                           ok ? L"ok" : (err.Friendly().empty() ? L"failed" : err.Friendly().c_str()));
                   } }
                 AiEv* ev = AiEvMake(AIEV_RECAP_OUT);
                 ev->key = rkey;
