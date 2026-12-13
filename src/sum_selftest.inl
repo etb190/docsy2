@@ -121,6 +121,16 @@ static LRESULT CALLBACK WxSumTestProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         if (wp == 3 && !g_st.fin) WxSumTick();
         return 0;
+    case WM_APP + 71:   // the AI workers' event pump - the real frame owns it
+                        // (main_window.inl); this window IS g.main for the
+                        // test's life, so the recap answer's last leg lands
+                        // HERE. Build 120's report proved the pass itself
+                        // ran (4109ms, ok) and the answer died on this floor:
+                        // the case was missing, DefWindowProcW swallowed it,
+                        // and the page held the loading line for 540s over an
+                        // answer that had already come home.
+        AiHandleEvent((AiEv*)lp);
+        return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
     case WM_DESTROY: PostQuitMessage(g_st.exitCode); return 0;
     }
