@@ -1391,14 +1391,33 @@ function openRecap(){
   var el0=$("recapPop");
   var seat=(el0.style.left!=="" && el0.style.top!=="") ? el0 : null;
   $("recapPop").style.display="flex";
-  if(!seat){   // truly no seat yet: center inside the column, the word
-    var wb=$("digestWrap").getBoundingClientRect();
-    var w=Math.min(460, Math.max(240, wb.width-16));
-    var hgt=Math.min(300, Math.max(140, wb.height-24));
-    el0.style.width=w+"px";
-    el0.style.height=hgt+"px";
-    el0.style.left=Math.max(8, Math.round((wb.width-w)/2))+"px";
-    el0.style.top=Math.max(8, Math.round((wb.height-hgt)/2))+"px";
+  var wb=$("digestWrap").getBoundingClientRect();
+  var dw=Math.min(460, Math.max(240, wb.width-16));   // the design's own
+  var dh=Math.min(300, Math.max(140, wb.height-24));  // default, column-clamped
+  var sx=parseFloat(el0.style.left), sy=parseFloat(el0.style.top),
+      sw=parseFloat(el0.style.width), sh=parseFloat(el0.style.height);
+  // 112's confession, carried in the reader's settings: its open-time
+  // clamp crushed the window to 240x140 at the column's corner, and the
+  // reader's first grab-release PERSISTED that as their seat. 113 honored
+  // it faithfully - a 240x140 box shows two lines of a 250-word recap,
+  // "no longer functions, could not test anything". No human hand ever
+  // wrote that exact signature: a real drag lands wherever the reader
+  // dropped it, a real resize opens from the standing size. The pure
+  // signature - exactly (8,8,240,140) - is 112's artifact alone: the
+  // reader never got to test anything, so nothing of theirs stands. Heal
+  // the whole seat to the centered default. A seat that carries any real
+  // hand at all (a drag's place, a resize's size) keeps what that hand
+  // wrote - only a size below the design's own default is healed, and a
+  // drag-written place always stands.
+  if(seat && sx===8 && sy===8 && sw===240 && sh===140) seat=null;
+  if(!seat){   // no seat that deserves the name: center inside the column
+    el0.style.width=dw+"px";
+    el0.style.height=dh+"px";
+    el0.style.left=Math.max(8, Math.round((wb.width-dw)/2))+"px";
+    el0.style.top=Math.max(8, Math.round((wb.height-dh)/2))+"px";
+  } else if(sw<460 || sh<300){   // a real hand's place, 112's size: heal the size only
+    el0.style.width=dw+"px";
+    el0.style.height=dh+"px";
   }
   var c=recapClampSeat();   // real geometry now: the window stands
   recapPlace(c.x, c.y, c.w, c.h);
