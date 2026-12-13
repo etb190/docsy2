@@ -86,7 +86,7 @@ static void WxSumVerdict(const std::string& j) {
     const crxk::J* body = v.get("body");
     long long f = full && full->t == 'd' ? (long long)full->d : 0;
     bool isShown = shown && shown->t == 's' && shown->s == "flex";
-    bool isLoading = loading && loading->t == 'd' && loading->d != 0;
+    bool isLoading = loading && loading->t == 'b' && loading->b;   // t=='b' for booleans
     std::string b = body && body->t == 's' ? body->s : "";
     WxSumRep(L"verdict probe: full=%lld shown=%S loading=%S body='%.80S'",
              f, isShown ? L"flex" : L"none", isLoading ? L"yes" : L"no", b.c_str());
@@ -160,7 +160,7 @@ static void WxSumTick() {
                 const crxk::J* ld = v.get("loading");
                 const crxk::J* bd = v.get("body");
                 long long full = fu && fu->t == 'd' ? (long long)fu->d : 0;
-                bool loading = ld && ld->t == 'd' && ld->d != 0;
+                bool loading = ld && ld->t == 'b' && ld->b;   // crxk::J: booleans are t=='b', not 'd'
                 std::string b = bd && bd->t == 's' ? bd->s : "";
                 g_st.probes++;
                 if (g_st.probes <= 10 || (g_st.probes % 20) == 0)
