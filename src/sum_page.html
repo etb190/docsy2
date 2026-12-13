@@ -1464,12 +1464,6 @@ function openRecap(){
     renderRecapBody(S.recapCache[asked]);
   }
 }
-/* the rendered recap: plain flowing prose - no headings, no lists, no
-   markdown markers. The prompt forbids them; the page enforces it anyway
-   (a model that slips a "## Road" or a "- item" must never break the
-   digest's face): headings demote to sentence breaks, list markers drop,
-   bold/italic fences strip, and the whole body trims to 250 words so the
-   promise the prompt makes is the promise the reader sees. */
 /* the rendered recap: flowing prose with the digest's own rich text - no
    headings, no lists, but bold and italic LIVE (the model emphasizes key
    concepts; a "*word*" the reader sees as raw stars is emphasis the
