@@ -3442,6 +3442,65 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
                 AiPost(ev);
             }
         }).detach();
+    } else if (t == "recap-make") {
+        // the recap's own pass: a summary of the summary, its own prompt
+        // (recap_standard), no headers - the model distills the whole
+        // digest into <=250 words of plain prose. A detached worker on
+        // the word-action road: buffered, temperature 0, the answer rides
+        // an event home (AIEV_RECAP_OUT) so the post crosses on the UI
+        // thread - the page drops stale keys itself.
+        const crxk::J* dg = m.get("digest");
+        const crxk::J* rk = m.get("rkey");
+        std::string digest = dg && dg->t == 's' ? dg->s : "";
+        std::string rkey = rk && rk->t == 's' ? rk->s : "";
+        if (digest.empty()) return;
+        std::string lang = AiGetSetting("summary.lang", "English");
+        // the page mints the key and the host echoes it: ask and answer
+        // share one identity, so a replaced digest's late landing dies on
+        // the page's own floor
+        std::thread([seat, digest, lang, rkey]() {
+            // the worker's guard: an uncaught exception on a detached
+            // thread is std::terminate - the recap never takes the app down
+            try {
+                AiLoadSettings();
+                AiCfg cfg = g_aiCfg;
+                std::string sys = PromptBodyOf("recap_standard");
+                if (sys.empty())
+                    sys = "You are writing the recap of a summary. Distill the "
+                          "ENTIRE summary into 250 words or fewer of plain flowing "
+                          "prose - no headings, no lists, no markdown. Respond in "
+                          "{language} only.";
+                size_t q;
+                while ((q = sys.find("{language}")) != std::string::npos)
+                    sys.replace(q, 10, lang);
+                std::string content;
+                AiError err;
+                bool ok = AiChatBuffered(cfg, sys, {}, digest, 2048,
+                                         nullptr, true, content, err, nullptr);
+                if (!ok || content.empty()) {
+                    AiError e2;
+                    if (AiChatBuffered(cfg, sys, {}, digest, 4096,
+                                       nullptr, true, content, e2, nullptr)
+                        && !content.empty()) ok = true;
+                    else ok = false;
+                }
+                AiEv* ev = AiEvMake(AIEV_RECAP_OUT);
+                ev->key = rkey;
+                ev->b = std::to_string(seat);
+                ev->a = ok ? content : WxU(err.Friendly().empty()
+                     ? std::wstring(L"The recap could not be written - check the AI settings.")
+                     : err.Friendly());
+                ev->flag = ok;
+                AiPost(ev);
+            } catch (...) {
+                AiEv* ev = AiEvMake(AIEV_RECAP_OUT);
+                ev->key = rkey;
+                ev->b = std::to_string(seat);
+                ev->flag = false;
+                ev->a = "The recap stopped after an internal error.";
+                AiPost(ev);
+            }
+        }).detach();
     } else if (t == "word-search") {
         // the word plate's Search (Avalanche's system-browser road, made the
         // app's own): one dedicated browser tab carries every lookup, and the

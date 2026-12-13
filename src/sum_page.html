@@ -231,9 +231,13 @@ body.ctrlhover #digest{cursor:pointer;}
    a drag titlebar, a resize grip, font buttons, a saved seat. It opens
    on g and on a Next step, and an outside mousedown or Esc folds it. */
 #recapPop{position:absolute; display:none; flex-direction:column; z-index:30;
-  left:50%; top:10%; width:460px; height:300px; margin-left:-230px;
+  width:460px; height:300px;
   background:#141414; border:1px solid var(--cardborder);
   border-radius:8px; box-shadow:0 6px 22px rgba(0,0,0,.55); overflow:hidden;}
+/* the default place is JS-owned: openRecap centers the window inside the
+   column when no seat stands. A CSS left:50% + margin-left trick fought
+   every drag - the margin was never cleared by a JS left, so every grab
+   landed 230px off and the drag read as broken. One owner: JS. */
 #recapTitle{flex:0 0 auto; display:flex; align-items:center; gap:8px; height:30px;
   padding:0 8px 0 12px; border-bottom:1px solid var(--line);
   font-size:12.5px; font-weight:700; color:var(--primary); letter-spacing:.2px;
@@ -262,6 +266,8 @@ body.ctrlhover #digest{cursor:pointer;}
 #recapGrip{position:absolute; right:2px; bottom:2px; width:18px; height:18px; z-index:99;
   cursor:nwse-resize;
   background:linear-gradient(135deg, transparent 0 50%, rgba(160,160,160,.45) 50%);}
+.recap-loading{color:var(--muted); font-size:var(--recap); padding:2px 0;}
+.recap-err{color:var(--muted);}
 #recapPop .rz{position:absolute; z-index:95;}
 
 /* The Bookmark Plate (the reader's gold keeper): one per summary, planted by
@@ -1333,21 +1339,123 @@ function recapSaveSeat(){
   post({type:"set-setting", key:"summary.recap.w", val:String(c.w)});
   post({type:"set-setting", key:"summary.recap.h", val:String(c.h)});
 }
-function openRecap(){
-  var body=recapCondense(S.full, 250);
-  if(!body) return;                 // nothing summarized: no recap to read
+/* the recap's distilled prose: the model's answer for THIS digest, cached
+   per digest in-page (S.recapCache) so a re-open of the same recap reads
+   from the page's own memory, never a second pass. The ask rides the host
+   (recap-make): its own prompt (recap_standard), no headers, <=250 words. */
+S.recapCache = S.recapCache || {};
+function recapAsk(){
   var el=$("recapBody");
-  el.innerHTML="";                  // a fresh md container per open - the
-                                    // digest's own law, so renderMd's dir and
-                                    // node maps never carry over
-  renderMd(body, el);
+  el.innerHTML='<div class="recap-loading">Writing the recap\u2026</div>';
+  // the page mints the key and the host echoes it: ask and answer share one
+  // identity, so a late landing from a replaced digest dies on this floor
+  var key=String(S.full).substr(0,24)+"|"+(S.model||"")+"|"+Date.now();
+  S.recapKey=key;
+  S.recapAsked=key;
+  post({type:"recap-make", digest:S.full, rkey:key});
+}
+function recapPlace(x,y,w,h){
+  var el=$("recapPop");
+  el.style.left=x+"px"; el.style.top=y+"px";
+  if(w) el.style.width=w+"px";
+  if(h) el.style.height=h+"px";
+}
+function openRecap(){
+  if(!S.full) return;               // nothing summarized: no recap to read
+  var el=$("recapBody");
+  el.innerHTML="";                  // a fresh container per open
+  // cached prose for this digest (stamp-agnostic probe: any past pass for
+  // this digest+model serves): instant, no second pass
+  var key=String(S.full).substr(0,24)+"|"+(S.model||"")+"|";
+  var cached=null;
+  for(var ck in S.recapCache) if(ck.indexOf(key)===0){ cached=S.recapCache[ck]; break; }
+  if(cached){ renderRecapBody(cached); }
+  else recapAsk();
+  // the ask this open fired (null on a cache hit): the flip below re-probes
+  // the cache with it, so an answer racing home inside this same open
+  // paints the moment the window stands
+  var asked=cached? null : S.recapAsked;
   el.scrollTop=0;
   // the range the recap recaps: the digest's own stretch, spoken once in
   // the recap's titlebar - the reader always knows what they are reading
   var end=fmtRange();
   $("recapRange").textContent=S.mode==="doc" ? ("Pages "+S.start+"-"+end) : "";
+  // the seat: a saved one (init) stands; otherwise center inside the
+  // column, the word the reader expects. Then CLAMP and APPLY - the old
+  // code computed the clamp and threw it away, so a saved place near the
+  // column's edge could stand half outside it after a frame resize.
+  var wb=$("digestWrap").getBoundingClientRect();
+  var cur=$("recapPop").getBoundingClientRect();
+  if(!cur.left && !cur.top && !cur.width){    // no inline place at all yet
+    var w=Math.min(460, wb.width-16), hgt=Math.min(300, wb.height-24);
+    $("recapPop").style.width=w+"px";
+    $("recapPop").style.height=hgt+"px";
+    $("recapPop").style.left=Math.max(8, Math.round((wb.width-w)/2))+"px";
+    $("recapPop").style.top=Math.max(8, Math.round((wb.height-hgt)/2))+"px";
+  }
+  var c=recapClampSeat();
+  recapPlace(c.x, c.y, c.w, c.h);
   $("recapPop").style.display="flex";
-  recapClampSeat();                 // clamp inside the column after paint
+  // the window stands NOW: an answer that landed while display was none
+  // (the ask fired, the pass raced home within this same open) paints
+  // here, from the same cache a reopen reads
+  if(!cached && asked && S.recapCache[asked]){
+    renderRecapBody(S.recapCache[asked]);
+  }
+}
+/* the rendered recap: plain flowing prose - no headings, no lists, no
+   markdown markers. The prompt forbids them; the page enforces it anyway
+   (a model that slips a "## Road" or a "- item" must never break the
+   digest's face): headings demote to sentence breaks, list markers drop,
+   bold/italic fences strip, and the whole body trims to 250 words so the
+   promise the prompt makes is the promise the reader sees. */
+function recapSanitize(text){
+  var t=String(text||"").replace(/\r\n?/g,"\n");
+  // fences and headings become paragraph breaks - a heading names nothing
+  // the prose cannot say in its own sentence
+  t=t.replace(/^```.*$/gm,"").replace(/^#{1,6}\s+(.*)$/gm,"$1");
+  // list markers drop; the item's words stand as their own sentence
+  t=t.replace(/^\s*[-*+]\s+/gm,"").replace(/^\s*\d+[.)]\s+/gm,"");
+  // bold/italic fences strip to the words they carried
+  t=t.replace(/\*\*([^*\n]+)\*\*/g,"$1").replace(/(^|\s)\*([^*\n]+)\*/g,"$1$2");
+  // blank runs collapse to single breaks; each line a paragraph
+  t=t.replace(/\n{3,}/g,"\n\n").replace(/^\s+|\s+$/g,"");
+  // the 250-word trim: the last kept sentence ends with . ? ! or the cut
+  // lands at a word - never mid-word
+  var words=(t.match(/\S+/g)||[]);
+  if(words.length>250){
+    var cut=t.split(/\s+/).slice(0,250).join(" ");
+    var lastEnd=Math.max(cut.lastIndexOf("."),cut.lastIndexOf("?"),cut.lastIndexOf("!"));
+    if(lastEnd>cut.length*0.5) cut=cut.slice(0,lastEnd+1);
+    t=cut;
+  }
+  return t;
+}
+function renderRecapBody(text){
+  var el=$("recapBody");
+  el.innerHTML="";
+  var t=recapSanitize(text);
+  if(!t){ renderRecapBodyError("The recap came back empty - ask again."); return; }
+  // plain paragraphs, the digest's own justified face: renderMd paints the
+  // container, every block a p
+  var html="";
+  var paras=t.split(/\n\s*\n/);
+  for(var i=0;i<paras.length;i++){
+    var pn=paras[i].replace(/\s+/g," ").trim();
+    if(pn) html+="<p>"+esc(pn)+"</p>";
+  }
+  var md=document.createElement("div");
+  md.className="md";
+  md.innerHTML=html;
+  el.appendChild(md);
+}
+function renderRecapBodyError(text){
+  var el=$("recapBody");
+  el.innerHTML="";
+  var md=document.createElement("div");
+  md.className="md";
+  md.innerHTML='<p class="recap-err">'+esc(text)+"</p>";
+  el.appendChild(md);
 }
 function closeRecap(){
   $("recapPop").style.display="none";
@@ -1360,7 +1468,14 @@ function closeRecap(){
 (function(){
   var drag=null, rz=null;
   var wrap=$("digestWrap");
-  $("recapTitle").addEventListener("mousedown", function(e){
+  /* pointerdown, not mousedown: the capture needs e.pointerId, which a
+     MouseEvent does not carry - set in the mousedown era the call threw
+     silently every time, no capture stood, and the drag froze the moment
+     the cursor left the 30px bar. The same law the card's own rim strips
+     follow (wireResize). The grab is anchor-true: the window NEVER jumps
+     - the cursor's offset from the card's corner at grab stays the offset
+     until release. */
+  $("recapTitle").addEventListener("pointerdown", function(e){
     if(e.button!==0 || e.target.closest(".tbtn")) return;
     e.preventDefault();
     var wb=wrap.getBoundingClientRect(), rb=$("recapPop").getBoundingClientRect();
@@ -1393,8 +1508,13 @@ function closeRecap(){
   });
   $("recapGrip").addEventListener("pointermove", function(e){
     if(!rz) return;
+    var wb=wrap.getBoundingClientRect();
     var w=Math.max(240, rz.sw+(e.clientX-rz.sx));
     var h=Math.max(140, rz.sh+(e.clientY-rz.sy));
+    // the column's own bounds: a window wider than its column is a pane,
+    // not a companion - and the column's height is the ceiling
+    w=Math.min(w, Math.max(240, wb.width-16));
+    h=Math.min(h, Math.max(140, wb.height-16));
     $("recapPop").style.width=Math.round(w)+"px";
     $("recapPop").style.height=Math.round(h)+"px";
   });
@@ -2023,7 +2143,7 @@ function handleHostMessage(m){
         el.style.height=Math.max(140,rs.h)+"px";
         el.style.left=Math.max(8,rs.x)+"px";
         el.style.top=Math.max(8,rs.y)+"px";
-        el.style.marginLeft="0";   // a saved seat replaces the centered default
+        // (no margin to clear: the default place is JS-owned now)
       }
     }
 
@@ -2252,6 +2372,26 @@ function handleHostMessage(m){
     popAns.style.display="block";
     break;
 
+  case "recap-answer":   // the recap's distilled prose, home from its pass.
+                         // The key names the digest it was asked for; a stale
+                         // pass's late landing (the digest replaced while the
+                         // pass ran) dies on this floor - the window shows
+                         // what the CURRENT digest recaps, nothing older
+    if(m.ok && m.text){
+      if(S.recapAsked && m.key && m.key!==S.recapAsked){
+        // stale: the digest moved on while the pass ran - the window shows
+        // what the CURRENT digest recaps, nothing older. Keep the cache
+        // clean of it too.
+        break;
+      }
+      S.recapCache=S.recapCache||{};
+      S.recapCache[m.key||S.recapAsked]=m.text;
+      if($("recapPop").style.display==="flex") renderRecapBody(m.text);
+    } else if($("recapPop").style.display==="flex"){
+      if(S.recapAsked && m.key && m.key!==S.recapAsked) break;  // stale error too
+      renderRecapBodyError(m.text||"The recap could not be written - try again.");
+    }
+    break;
   case "tts-ack":        // the host's receipt of OUR play: the session's epoch
                          // is bound to the map HERE, before any state or
                          // position tick can race it - the first play's light

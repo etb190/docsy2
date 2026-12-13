@@ -31,6 +31,9 @@ enum AiEvKind {
     AIEV_WORD_OUT,        // the word plate's Define/Explain answer: a: text;
                           // b: action ("define"/"explain"); key: the seat id;
                           // flag: ok
+    AIEV_RECAP_OUT,       // the recap window's own pass: a: text; key: the
+                          // digest it recaps (docId|model|stamp) - the page
+                          // drops stale answers itself; flag: ok
     AIEV_TTS_STATE,       // flag: playing; gen: the text session's epoch; d: done
                           // (the read finished to the end) - the summary card's
                           // reader voice state + its walking light's rebase id

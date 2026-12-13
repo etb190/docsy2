@@ -965,6 +965,16 @@ static void AiHandleEvent(AiEv* e) {
                 ",\"ok\":" + (e->flag ? "true" : "false") + "}");
         break;
     }
+    case AIEV_RECAP_OUT: {   // the recap's own distilled answer: the key names
+                             // the digest it recaps, so the page can drop a
+                             // stale pass's late landing itself
+        int rseat = e->b.empty() ? SUM_DOC : atoi(e->b.c_str());
+        if (rseat < 0 || rseat >= SUM_SEATS) rseat = SUM_DOC;
+        SumPostSeat(rseat, "{\"cmd\":\"recap-answer\",\"key\":" + WxJsonStr(e->key) +
+                ",\"text\":" + WxJsonStr(e->a) +
+                ",\"ok\":" + (e->flag ? "true" : "false") + "}");
+        break;
+    }
     case AIEV_SUM_PREFETCH: {   // the buffer's fill: the thread's word comes
                                 // home here, on the UI thread, before any
                                 // webview hears it. Empty = the fill failed

@@ -85,10 +85,10 @@
   },
   {
     "Id": "recap_standard",
-    "Title": "",
+    "Title": "Recap: summary of the summary",
     "TitleKey": "Str_AiModelRecaller",
     "Category": "recap",
-    "Body": "Condense the following text into a single short paragraph of 3-4 sentences.\nCapture only the essential points — the most important facts, findings, events, or takeaways.\nDrop all detail, examples, and elaboration.\nWrite it as flowing prose, not bullets.\n\nRespond in {language} only."
+    "Body": "You are writing the recap of a page-range summary the reader just read. The input is the summary itself (it may carry markdown headings and lists). Distill the ENTIRE summary into plain flowing prose that a reader who has never seen the original can read as one self-contained digest.\n\nRules:\n- 250 words or fewer, as few as the content honestly allows.\n- NO headings, NO subheadings, NO bullet or numbered lists, NO bold or italic markers - flowing paragraphs only, 2-4 of them.\n- Encapsulate the entire summary: every stage of the range's arc, the turning points, and the close - not just the opening.\n- Plain text out: no markdown symbols, no meta-talk, no \"In this summary\".\n\nRespond in {language} only."
   },
   {
     "Id": "notes_standard",
