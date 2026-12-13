@@ -125,76 +125,81 @@ static void WxSumTick() {
     if (!g_sumWeb[SUM_DOC]) return;              // the seat is still building
     if (g_st.phase == 0 && g_sumReady[SUM_DOC]) {
         g_st.phase = 1;   // SumSendInitSeat already ran on "ready"
-        WxSumRep(L"phase 1: the page is ready, init has landed - sending g");
+        WxSumRep(L"phase 1: the page posted ready, init sent - sending g, polling state");
         g_sumWeb[SUM_DOC]->ExecuteScript(
             L"window.dispatchEvent(new KeyboardEvent('keydown',{key:'g',bubbles:true}));",
             nullptr);
         return;
     }
-    if (g_st.phase != 1) return;                 // phases 2+ are watched from the page side
-    // phase 1: the ask fired when the loading line stands; the init landed
-    // when S.full holds the planted digest. A broken init serialization
-    // (the 113 bug this test guards) shows itself as full=0 forever.
-    g_sumWeb[SUM_DOC]->ExecuteScript(
-        L"(function(){var rb=document.getElementById('recapBody');"
-        L"return JSON.stringify({"
-        L"full:(typeof S!=='undefined'&&S.full)?String(S.full).length:0,"
-        L"loading:rb.textContent.indexOf('Writing the recap')>=0"
-        L"});})()",
+    if (g_st.phase < 1) return;
+    // one poll for every state after g: the init's landing, the ask's firing,
+    // the pass's landing. Build 115's lesson: a real pass on a short digest
+    // can finish between two 500ms probes - the loading line comes and goes
+    // unobserved, and a state machine that waits to SEE loading waits forever
+    // in silence. So this poll handles every state it finds, and logs a
+    // one-liner per probe: silence is impossible.
+    g_sumWeb[SUM_DOC]->ExecuteScript(ST_PROBE,
         Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
             [](HRESULT hr, LPCWSTR res) -> HRESULT {
-                if (FAILED(hr) || !res || g_st.fin || g_st.phase != 1) return S_OK;
+                if (g_st.fin) return S_OK;
+                if (FAILED(hr) || !res) {
+                    WxSumRep(L"probe: ExecuteScript refused 0x%08lX", (unsigned long)hr);
+                    return S_OK;
+                }
                 std::string j = WxU(res);
                 if (!j.empty() && j.front() == '"') {   // the SDK hands back a JSON string
                     crxk::J s;
                     if (crxk::JParse(j, s) && s.t == 's') j = s.s;
                 }
                 crxk::J v;
-                if (!crxk::JParse(j, v) || v.t != 'o') return S_OK;
+                if (!crxk::JParse(j, v) || v.t != 'o') {
+                    WxSumRep(L"probe: unparseable result");
+                    return S_OK;
+                }
                 const crxk::J* fu = v.get("full");
                 const crxk::J* ld = v.get("loading");
+                const crxk::J* bd = v.get("body");
                 long long full = fu && fu->t == 'd' ? (long long)fu->d : 0;
                 bool loading = ld && ld->t == 'd' && ld->d != 0;
+                std::string b = bd && bd->t == 's' ? bd->s : "";
+                g_st.probes++;
+                if (g_st.probes <= 10 || (g_st.probes % 20) == 0)
+                    WxSumRep(L"probe #%d: full=%lld loading=%s body='%.60S'",
+                             g_st.probes, full, loading ? L"yes" : L"no", b.c_str());
+                // the 113 signature: the init never landed - S.full stays empty
                 if (full == 0) {
-                    if (++g_st.probes >= 12) {   // ~6s with no digest: the init never landed
-                        WxSumRep(L"VERDICT: FAIL - S.full is empty: the init never crossed the "
-                                 L"serialization boundary (the 113 recapSeat bug's signature)");
+                    if (g_st.probes >= 12) {
+                        WxSumRep(L"VERDICT: FAIL - S.full is empty after 12 probes: the init "
+                                 L"never crossed the serialization boundary");
                         WxSumFinish(1);
                     }
                     return S_OK;
                 }
-                if (full > 0 && g_st.probes < 0) g_st.probes = 0;
-                if (!loading) return S_OK;       // the ask has not fired yet
-                g_st.phase = 2;
-                WxSumRep(L"phase 2: the recap pass is running (host handler saw %d ask(s))", g_stAsks);
+                // the digest landed: the ask fires now (or already finished -
+                // a short digest's pass can beat the next probe; both roads
+                // lead to the same verdict below)
+                if (g_st.phase == 1) {
+                    g_st.phase = 2;
+                    WxSumRep(L"phase 2: the init landed (full=%lld) and g opened the recap", full);
+                }
+                if (loading) return S_OK;   // the pass is running - poll again
+                if (b.size() > 40) { WxSumVerdict(j); return S_OK; }   // prose (or a long error)
+                if (!b.empty()) {           // a short body: an error the pass wrote
+                    WxSumRep(L"VERDICT: FAIL - the body is not prose: '%.80S'", b.c_str());
+                    WxSumFinish(1);
+                }
+                // empty body, not loading: either the ask has not fired yet
+                // (openRecap races the probe) or g never opened the recap.
+                // Ten quiet probes (~5s) past the init's landing is the line:
+                // the host handler counter says which of the two it was.
+                if (g_st.probes > 10 && g_st.phase == 2) {
+                    WxSumRep(g_stAsks > 0
+                        ? L"VERDICT: FAIL - the ask fired but the page shows no loading line"
+                        : L"VERDICT: FAIL - g never opened the recap (or the ask never fired)");
+                    WxSumFinish(1);
+                }
                 return S_OK;
             }).Get());
-    // phase 2: poll until prose replaces the loading line, then the verdict
-    if (g_st.phase == 2) {
-        g_sumWeb[SUM_DOC]->ExecuteScript(ST_PROBE,
-            Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-                [](HRESULT hr, LPCWSTR res) -> HRESULT {
-                    if (FAILED(hr) || !res || g_st.fin) return S_OK;
-                    std::string j = WxU(res);
-                    if (!j.empty() && j.front() == '"') {
-                        crxk::J s;
-                        if (crxk::JParse(j, s) && s.t == 's') j = s.s;
-                    }
-                    crxk::J v;
-                    if (crxk::JParse(j, v) && v.t != 'o') {
-                        const crxk::J* ld = v.get("loading");
-                        const crxk::J* bd = v.get("body");
-                        bool loading = ld && ld->t == 'd' && ld->d != 0;
-                        std::string b = bd && bd->t == 's' ? bd->s : "";
-                        if (!loading && b.size() > 40) { WxSumVerdict(j); return S_OK; }
-                        if (!loading && !b.empty() && b.size() <= 40) {
-                            WxSumRep(L"VERDICT: FAIL - the body is not prose: '%.80S'", b.c_str());
-                            WxSumFinish(1);
-                        }
-                    }
-                    return S_OK;
-                }).Get());
-    }
 }
 
 static int WxSumTestMain(const std::wstring& out) {
