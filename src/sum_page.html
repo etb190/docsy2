@@ -1380,22 +1380,28 @@ function openRecap(){
   // the recap's titlebar - the reader always knows what they are reading
   var end=fmtRange();
   $("recapRange").textContent=S.mode==="doc" ? ("Pages "+S.start+"-"+end) : "";
-  // the seat: a saved one (init) stands; otherwise center inside the
-  // column, the word the reader expects. Then CLAMP and APPLY - the old
-  // code computed the clamp and threw it away, so a saved place near the
-  // column's edge could stand half outside it after a frame resize.
-  var wb=$("digestWrap").getBoundingClientRect();
-  var cur=$("recapPop").getBoundingClientRect();
-  if(!cur.left && !cur.top && !cur.width){    // no inline place at all yet
-    var w=Math.min(460, wb.width-16), hgt=Math.min(300, wb.height-24);
-    $("recapPop").style.width=w+"px";
-    $("recapPop").style.height=hgt+"px";
-    $("recapPop").style.left=Math.max(8, Math.round((wb.width-w)/2))+"px";
-    $("recapPop").style.top=Math.max(8, Math.round((wb.height-hgt)/2))+"px";
-  }
-  var c=recapClampSeat();
-  recapPlace(c.x, c.y, c.w, c.h);
+  // the seat, honored the only way an invisible window can be read: by its
+  // INLINE STYLES (init's restore writes them; a drag/resize writes them).
+  // getBoundingClientRect of a display:none element is all zeros in a real
+  // browser - 112 read that as "no seat" on EVERY open, re-centered, then
+  // the same zero-read clamp crushed the window to 240x140 at (8,8) and
+  // clobbered the user's saved seat. The rect is honest ONLY after the
+  // window stands: flip the display first, then clamp against real
+  // geometry, then apply.
+  var el0=$("recapPop");
+  var seat=(el0.style.left!=="" && el0.style.top!=="") ? el0 : null;
   $("recapPop").style.display="flex";
+  if(!seat){   // truly no seat yet: center inside the column, the word
+    var wb=$("digestWrap").getBoundingClientRect();
+    var w=Math.min(460, Math.max(240, wb.width-16));
+    var hgt=Math.min(300, Math.max(140, wb.height-24));
+    el0.style.width=w+"px";
+    el0.style.height=hgt+"px";
+    el0.style.left=Math.max(8, Math.round((wb.width-w)/2))+"px";
+    el0.style.top=Math.max(8, Math.round((wb.height-hgt)/2))+"px";
+  }
+  var c=recapClampSeat();   // real geometry now: the window stands
+  recapPlace(c.x, c.y, c.w, c.h);
   // the window stands NOW: an answer that landed while display was none
   // (the ask fired, the pass raced home within this same open) paints
   // here, from the same cache a reopen reads
