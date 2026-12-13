@@ -3493,15 +3493,34 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
                     sys.replace(q, 10, lang);
                 std::string content;
                 AiError err;
+                // a distillation of an ALREADY-WRITTEN digest wants a direct
+                // answer, not a thinking template: summary=true drops the
+                // enable_thinking:false kw, so a thinking-default model burns
+                // its whole budget reasoning about a 250-word paraphrase -
+                // the CI sumtest watched one stand at the loading line for
+                // nine minutes with no answer and no error. wantJson=false
+                // rides the same logic as the sidechat's prose roads: no
+                // json grammar fighting the prompt, no thinking by default.
+                // Temperature 0: the same digest recaps the same way twice.
+                double t0 = 0.0;
+                ULONGLONG passT0 = GetTickCount64();
                 bool ok = AiChatBuffered(cfg, sys, {}, digest, 2048,
-                                         nullptr, true, content, err, nullptr);
+                                         &t0, false, content, err, nullptr, false);
                 if (!ok || content.empty()) {
                     AiError e2;
                     if (AiChatBuffered(cfg, sys, {}, digest, 4096,
-                                       nullptr, true, content, e2, nullptr)
+                                       &t0, false, content, e2, nullptr, false)
                         && !content.empty()) ok = true;
                     else ok = false;
                 }
+                { extern std::wstring g_stPassLog;    // the sumtest rides along
+                  if (!g_stPassLog.empty()) {
+                    g_stPassLog += L"
+recap pass: " + std::to_wstring(GetTickCount64() - passT0)
+                                 + L"ms, " + (ok ? L"ok" : L"failed: " + err.Friendly());
+                    WxLogf(L"recap: %ums %s", (unsigned)(GetTickCount64() - passT0),
+                           ok ? L"ok" : err.Friendly().c_str());
+                  } }
                 AiEv* ev = AiEvMake(AIEV_RECAP_OUT);
                 ev->key = rkey;
                 ev->b = std::to_string(seat);

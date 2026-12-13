@@ -27,6 +27,8 @@
 int g_stAsks = 0;    // recap-make posts the host handler has run (ai_ui2's
                      // handler bumps it; the report uses it to prove the ask
                      // crossed the boundary even when the pass comes back sad)
+std::wstring g_stPassLog;   // the recap worker's own timing/verdict, appended
+                            // to the report so a slow or failed pass names itself
 
 static struct {
     HWND w = nullptr;
@@ -50,6 +52,7 @@ static void WxSumFinish(int code) {
     g_st.fin = true;
     g_st.exitCode = code;
     {   wchar_t n[64]; swprintf_s(n, L"exit code: %d\r\n", g_st.exitCode); g_st.report += n; }
+    if (!g_stPassLog.empty()) { g_st.report += L"\r\n---- the pass's own log ----\r\n" + g_stPassLog + L"\r\n"; }
     std::wstring p = g_st.outPath.empty() ? (WxAppDataDir() + L"\\sumtest.txt") : g_st.outPath;
     size_t sl = p.find_last_of(L'\\');
     if (sl != std::wstring::npos) WxMkdirs(p.substr(0, sl));
