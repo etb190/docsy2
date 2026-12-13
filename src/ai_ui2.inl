@@ -2327,6 +2327,19 @@ static void SumSendInitSeat(int seat) {
             crxk::J pinChk;
             if (!savedPinSeat.empty() && crxk::JParse(savedPinSeat, pinChk) && pinChk.t == 'o')
                 j += ",\"pinSeat\":" + savedPinSeat;
+            // a recap the reader already paid for rides its digest home: the
+            // saved text plus the stamp naming the digest it recaps. The page
+            // re-seeds its cache only when the stamp still matches - a digest
+            // that changed while the app was away never resurrects a stale
+            // recap, and the reader never pays for the same recap twice.
+            std::string savedRecap = AiGetSetting("summary.recap." + docId);
+            if (!savedRecap.empty()) {
+                std::string savedStamp = AiGetSetting("summary.recap." + docId + ".stamp");
+                if (!savedStamp.empty()) {
+                    j += ",\"recapText\":" + WxJsonStr(savedRecap);
+                    j += ",\"recapStamp\":" + WxJsonStr(savedStamp);
+                }
+            }
         }
         g_sumInitDoc[SUM_DOC] = AiDocSessionKey(DVF().path);
     } else {
@@ -2360,6 +2373,15 @@ static void SumSendInitSeat(int seat) {
             crxk::J pinChk;
             if (!savedPinSeat.empty() && crxk::JParse(savedPinSeat, pinChk) && pinChk.t == 'o')
                 j += ",\"pinSeat\":" + savedPinSeat;
+            // the web seat's saved recap rides the same law as the document's
+            std::string savedRecap = AiGetSetting("summary.recap." + g_sumWebDocId);
+            if (!savedRecap.empty()) {
+                std::string savedStamp = AiGetSetting("summary.recap." + g_sumWebDocId + ".stamp");
+                if (!savedStamp.empty()) {
+                    j += ",\"recapText\":" + WxJsonStr(savedRecap);
+                    j += ",\"recapStamp\":" + WxJsonStr(savedStamp);
+                }
+            }
         }
         g_sumInitDoc[SUM_WEB] = g_sumWebDocId;
     }
@@ -3267,6 +3289,13 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
                 // the digest the user just wiped - their seats go with it
                 AiSetSetting("summary.book." + docId, "");
                 AiSetSetting("summary.pin." + docId, "");
+                // and so does the recap: its text recapped the digest that
+                // just died. A fresh Start on this stretch writes a fresh
+                // recap - never a saved one over a new digest
+                AiSetSetting("summary.recap." + docId, "");
+                AiSetSetting("summary.recap." + docId + ".stamp", "");
+                AiSetSetting("summary.recap." + docId + ".first", "");
+                AiSetSetting("summary.recap." + docId + ".last", "");
             }
         }
     } else if (t == "save-scroll") {   // the digest's reader seat, per subject
@@ -3486,8 +3515,8 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
                 if (sys.empty())
                     sys = "You are writing the recap of a summary. Distill the "
                           "ENTIRE summary into 250 words or fewer of plain flowing "
-                          "prose - no headings, no lists, no markdown. Respond in "
-                          "{language} only.";
+                          "prose - no headings, no lists. You may **bold** a few "
+                          "key concepts. Respond in {language} only.";
                 size_t q;
                 while ((q = sys.find("{language}")) != std::string::npos)
                     sys.replace(q, 10, lang);
@@ -3616,6 +3645,28 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
             if (txt && txt->t == 's') AiSetSetting("summary.digest." + g_sumWebDocId, txt->s);
             if (mdl && mdl->t == 's') AiSetSetting("summary.digest." + g_sumWebDocId + ".model", mdl->s);
         }
+    } else if (t == "save-recap") {
+        // the recap outlives the app: its text rides the settings road against
+        // the subject the digest itself keys by (the document's own id on the
+        // doc seat, the page's address id on the web seat). The stamp names
+        // the digest it recaps - the boot re-seeds only when they still
+        // match, so a digest that changed while the app was away never
+        // resurrects a stale recap.
+        const crxk::J* rtx = m.get("text"), * fst = m.get("first"),
+            * lst = m.get("last"), * stmp = m.get("stamp");
+        if (!rtx || rtx->t != 's' || rtx->s.empty()) return;
+        std::string stamp = stmp && stmp->t == 's' ? stmp->s : "";
+        if (stamp.empty()) return;
+        std::string docId = (seat == SUM_DOC)
+            ? (DVF().path.empty() ? std::string() : AiDocSessionKey(DVF().path))
+            : g_sumWebDocId;
+        if (docId.empty()) return;
+        AiSetSetting("summary.recap." + docId, rtx->s);
+        AiSetSetting("summary.recap." + docId + ".stamp", stamp);
+        if (fst && fst->t == 'd') AiSetSetting("summary.recap." + docId + ".first",
+                                               std::to_string((int)fst->d));
+        if (lst && lst->t == 'd') AiSetSetting("summary.recap." + docId + ".last",
+                                               std::to_string((int)lst->d));
     } else if (t == "test-range") {
         // the title bar's beaker (Avalanche's TestRangeRequested -> OpenAiTestForRange):
         // the tester_standard probe reads the current stretch and reports the first

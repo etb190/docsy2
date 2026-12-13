@@ -1341,18 +1341,48 @@ function recapSaveSeat(){
 }
 /* the recap's distilled prose: the model's answer for THIS digest, cached
    per digest in-page (S.recapCache) so a re-open of the same recap reads
-   from the page's own memory, never a second pass. The ask rides the host
-   (recap-make): its own prompt (recap_standard), no headers, <=250 words. */
+   from the page's own memory, never a second pass - and carried across
+   restarts on the host's disk (save-recap / the boot's recapText), so a
+   relaunch serves the recap the reader already paid for. The ask rides the
+   host (recap-make): its own prompt (recap_standard), no headers, <=250
+   words. */
 S.recapCache = S.recapCache || {};
-function recapAsk(){
-  var el=$("recapBody");
-  el.innerHTML='<div class="recap-loading">Writing the recap\u2026</div>';
+/* the digest's own identity, the prefix every recap key for this digest
+   rides: the first 24 chars of the text + the model. The background pre-gen,
+   a g-press and the receiver all speak this one identity, so an answer is
+   matched to the digest it recaps no matter which road fired the ask. */
+function recapDgKey(){
+  return String(S.full).substr(0,24)+"|"+(S.model||"")+"|";
+}
+function recapCacheGet(pfx){
+  for(var ck in S.recapCache) if(ck.indexOf(pfx)===0) return S.recapCache[ck];
+  return null;
+}
+function recapInFlight(pfx){
+  return (S.recapAsked && String(S.recapAsked).indexOf(pfx)===0) ? S.recapAsked : null;
+}
+function recapAsk(pfx){
   // the page mints the key and the host echoes it: ask and answer share one
-  // identity, so a late landing from a replaced digest dies on this floor
-  var key=String(S.full).substr(0,24)+"|"+(S.model||"")+"|"+Date.now();
+  // identity, so a late landing from a replaced digest dies on the receiver's floor
+  var key=pfx+Date.now();
   S.recapKey=key;
   S.recapAsked=key;
   post({type:"recap-make", digest:S.full, rkey:key});
+}
+/* the recap's background pass: fired the moment a summary stands (done, or
+   a buffered fill adopted on arrival) BEFORE the buffer rolls the next
+   stretch - the formula is summary, then recap, then buffer. No window
+   opens here: the answer lands in the cache, and g (or a Next step's
+   maybeRecap) reads it standing. A pass already in flight for this digest
+   is never re-asked, and a saved one (the boot's restore) never re-asked
+   either - the reader does not pay for the same recap twice. */
+function recapPregen(){
+  if(!S.recapEnabled) return;          // the Recap toggle owns the automatic animal
+  if(!S.full) return;                  // no digest stands: nothing to recap
+  var pfx=recapDgKey();
+  if(recapCacheGet(pfx)) return;       // this digest's recap already stands
+  if(recapInFlight(pfx)) return;      // ...or is already on the wing
+  recapAsk(pfx);
 }
 function recapPlace(x,y,w,h){
   var el=$("recapPop");
@@ -1365,12 +1395,18 @@ function openRecap(){
   var el=$("recapBody");
   el.innerHTML="";                  // a fresh container per open
   // cached prose for this digest (stamp-agnostic probe: any past pass for
-  // this digest+model serves): instant, no second pass
-  var key=String(S.full).substr(0,24)+"|"+(S.model||"")+"|";
-  var cached=null;
-  for(var ck in S.recapCache) if(ck.indexOf(key)===0){ cached=S.recapCache[ck]; break; }
+  // this digest+model serves): instant, no second pass. The boot's saved
+  // recap (a relaunch's restore) already seeded this cache, so a restart
+  // serves the recap the reader paid for - never regenerates it.
+  var key=recapDgKey();
+  var cached=recapCacheGet(key);
   if(cached){ renderRecapBody(cached); }
-  else recapAsk();
+  else{
+    el.innerHTML='<div class="recap-loading">Writing the recap\u2026</div>';
+    // a pass already on the wing for this digest serves this open - the
+    // background pre-gen and a g-press share one ask, never two
+    if(!recapInFlight(key)) recapAsk(key);
+  }
   // the ask this open fired (null on a cache hit): the flip below re-probes
   // the cache with it, so an answer racing home inside this same open
   // paints the moment the window stands
@@ -1434,6 +1470,13 @@ function openRecap(){
    digest's face): headings demote to sentence breaks, list markers drop,
    bold/italic fences strip, and the whole body trims to 250 words so the
    promise the prompt makes is the promise the reader sees. */
+/* the rendered recap: flowing prose with the digest's own rich text - no
+   headings, no lists, but bold and italic LIVE (the model emphasizes key
+   concepts; a "*word*" the reader sees as raw stars is emphasis the
+   renderer dropped, not prose). The page still enforces the face: headings
+   demote to sentence breaks, list markers drop, fences strip, and the
+   whole body trims to 250 words so the promise the prompt makes is the
+   promise the reader sees. */
 function recapSanitize(text){
   var t=String(text||"").replace(/\r\n?/g,"\n");
   // fences and headings become paragraph breaks - a heading names nothing
@@ -1441,8 +1484,8 @@ function recapSanitize(text){
   t=t.replace(/^```.*$/gm,"").replace(/^#{1,6}\s+(.*)$/gm,"$1");
   // list markers drop; the item's words stand as their own sentence
   t=t.replace(/^\s*[-*+]\s+/gm,"").replace(/^\s*\d+[.)]\s+/gm,"");
-  // bold/italic fences strip to the words they carried
-  t=t.replace(/\*\*([^*\n]+)\*\*/g,"$1").replace(/(^|\s)\*([^*\n]+)\*/g,"$1$2");
+  // bold/italic KEEP their markers: recapInline renders them below (a stray
+  // single star inside a word is left alone - half a fence is not emphasis)
   // blank runs collapse to single breaks; each line a paragraph
   t=t.replace(/\n{3,}/g,"\n\n").replace(/^\s+|\s+$/g,"");
   // the 250-word trim: the last kept sentence ends with . ? ! or the cut
@@ -1456,18 +1499,34 @@ function recapSanitize(text){
   }
   return t;
 }
+/* the recap's own inline renderer - the digest's inline() with the link road
+   dropped (a recap cites nothing): code, bold, italic. EVERY plain segment
+   is escaped first and the emphasis tags are added AFTER the escape,
+   wrapping already-safe text - only the tags this renderer itself adds
+   ever cross into the HTML, never a character the model wrote. */
+function recapInline(t){
+  var r=/(`[^`\n]+`)|(\*\*([^*\n]+?)\*\*)|(\*([^*\n]+?)\*)/g;
+  var out="", li=0, m;
+  while((m=r.exec(t))){ out+=esc(t.slice(li,m.index));
+    if(m[1]) out+="<code>"+esc(m[1].slice(1,-1))+"</code>";
+    else if(m[3]!==undefined) out+="<strong>"+esc(m[3])+"</strong>";
+    else if(m[5]!==undefined) out+="<em>"+esc(m[5])+"</em>";
+    li=m.index+m[0].length; }
+  return out+esc(t.slice(li));
+}
 function renderRecapBody(text){
   var el=$("recapBody");
   el.innerHTML="";
   var t=recapSanitize(text);
   if(!t){ renderRecapBodyError("The recap came back empty - ask again."); return; }
-  // plain paragraphs, the digest's own justified face: renderMd paints the
-  // container, every block a p
+  // paragraphs, the digest's own justified face, with live bold/italic -
+  // the raw text is escaped first (esc inside recapInline), so only the
+  // emphasis tags this renderer itself adds ever cross into the HTML
   var html="";
   var paras=t.split(/\n\s*\n/);
   for(var i=0;i<paras.length;i++){
     var pn=paras[i].replace(/\s+/g," ").trim();
-    if(pn) html+="<p>"+esc(pn)+"</p>";
+    if(pn) html+="<p>"+recapInline(pn)+"</p>";
   }
   var md=document.createElement("div");
   md.className="md";
@@ -2216,6 +2275,16 @@ function handleHostMessage(m){
     if(m.digest){
       emptyState(false,false);   // the empty card folds before the digest paints
       S.full=m.digest; S.shown=S.full.length; paint();
+      // a recap the reader already paid for rides the boot with its digest:
+      // re-seeded ONLY when the stamp still names this digest (the digest
+      // changed while the app was away = the reader moved on = a fresh
+      // pass next time). Served from the page's own cache, g renders it
+      // instantly and no second pass is ever asked.
+      if(m.recapText && m.recapStamp
+         && String(S.full).substr(0,24)===m.recapStamp){
+        S.recapCache=S.recapCache||{};
+        S.recapCache[m.recapStamp+"|"+(m.model||S.model||"")+"|saved"]=m.recapText;
+      }
       restorePin();   // the saved pin rides the reopen: fold, restart, reboot -
                       // the green comes back over the same words, popup folded
       restoreBook();  // the keeper rides its own digest's seat: same words,
@@ -2296,6 +2365,11 @@ function handleHostMessage(m){
     // tells us through "ping":false - play here only when the room is ours
     if(m.ping!==false) playPing();
     saveCurrentDigest();
+    // the formula: summary, then recap, then buffer. The recap's background
+    // pass fires the moment the summary stands - BEFORE the buffer rolls the
+    // next stretch - so the companion is ready before the reader moves on.
+    // No window opens here; g reads the answer standing.
+    recapPregen();
     checkPrefetchBuffer();
     break;
 
@@ -2359,6 +2433,10 @@ function handleHostMessage(m){
         $("stModel").textContent=S.model?("Model: "+S.model):"";
         saveCurrentDigest();
         prefetch.adopted=false;
+        recapPregen();    // the adopted fill's arrival is the buffered
+                          // section's own moment: its recap is made NOW,
+                          // before the next buffer rolls - same formula as
+                          // the main run's done
         checkPrefetchBuffer();   // the adopted fill landing rolls the next
       }                          // stretch, same as a done
     }
@@ -2411,6 +2489,12 @@ function handleHostMessage(m){
       }
       S.recapCache=S.recapCache||{};
       S.recapCache[m.key||S.recapAsked]=m.text;
+      // the answer outlives the app: save it against the digest it recaps,
+      // so a relaunch serves this recap without a second pass - the reader
+      // paid for it once. The stamp rides along; the boot re-seeds only if
+      // it still names this digest.
+      post({type:"save-recap", text:m.text, first:S.start, last:fmtRange(),
+            stamp:String(S.full).substr(0,24)});
       if($("recapPop").style.display==="flex") renderRecapBody(m.text);
     } else if($("recapPop").style.display==="flex"){
       if(S.recapAsked && m.key && m.key!==S.recapAsked) break;  // stale error too
@@ -2689,6 +2773,8 @@ $("bNext").onclick=function(){
     navStepSeatTop();
     updateDoneStatus();
     saveCurrentDigest();
+    recapPregen();         // arrival on the buffered section: its recap is
+                           // made now, same formula as a done
     checkPrefetchBuffer();               // the buffer rolls the next stretch
     maybeRecap();
     return;
