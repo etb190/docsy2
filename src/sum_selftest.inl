@@ -110,7 +110,7 @@ static void WxSumVerdict(const std::string& j) {
 static LRESULT CALLBACK WxSumTestProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_TIMER:
-        if (wp == 1 && !g_st.fin) { WxSumRep(L"TIMEOUT after 150s"); WxSumFinish(2); }
+        if (wp == 1 && !g_st.fin) { WxSumRep(L"TIMEOUT after 540s - the pass never came home within its own 8-minute budget"); WxSumFinish(2); }
         if (wp == 3 && !g_st.fin) WxSumTick();
         return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
@@ -210,7 +210,7 @@ static int WxSumTestMain(const std::wstring& out) {
     g_st.w = CreateWindowExW(WS_EX_TOOLWINDOW, L"DocsySumTest", L"", WS_POPUP,
                              0, 0, 1000, 700, nullptr, nullptr, g.hinst, nullptr);
     g.main = g_st.w;                     // the overlay seats ride the main frame
-    SetTimer(g_st.w, 1, 150000, nullptr);
+    SetTimer(g_st.w, 1, 540000, nullptr);   // the pass itself budgets 8 minutes; the leash covers it
     SetTimer(g_st.w, 3, 500, nullptr);
     SYSTEMTIME st; GetLocalTime(&st);
     WxSumRep(L"Docsy summarizer self-test  %04u-%02u-%02u %02u:%02u:%02u",

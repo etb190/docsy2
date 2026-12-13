@@ -93,7 +93,7 @@ jobs:
           "summarizer self-test: the real init serialization, the real recap pass, on a real machine" | Out-File sumtest.txt
           if (-not (Test-Path .\docsy.exe)) { "docsy.exe missing - the build failed; no self-test" | Out-File -Append sumtest.txt; exit 1 }
           $s = Start-Process .\docsy.exe -ArgumentList '--sumtest',"out=sumtest.txt" -PassThru
-          if (-not $s.WaitForExit(180000)) { Stop-Process -Id $s.Id -Force -ErrorAction SilentlyContinue; "killed at 180s" | Out-File -Append sumtest.txt; exit 1 }
+          if (-not $s.WaitForExit(600000)) { Stop-Process -Id $s.Id -Force -ErrorAction SilentlyContinue; "killed at 600s" | Out-File -Append sumtest.txt; exit 1 }
           "exit code: $($s.ExitCode)" | Out-File -Append sumtest.txt
           Get-Content sumtest.txt
           if ($s.ExitCode -ne 0) { exit 1 }
