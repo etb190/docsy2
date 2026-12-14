@@ -617,6 +617,10 @@ var S = {
   full: "",
   shown: 0,
   incoming: [],
+  dgFirst: 0,        // the stretch the STANDING digest was written at: kept as
+  dgLast: 0,         // its own truth (the range moved on without it), so the
+                     // recap's target and titlebar speak the digest's range,
+                     // never wherever the navigator happens to sit
   typeTimer: null,
   lastPaint: 0,
   busy: false,
@@ -1339,35 +1343,50 @@ function recapSaveSeat(){
   post({type:"set-setting", key:"summary.recap.w", val:String(c.w)});
   post({type:"set-setting", key:"summary.recap.h", val:String(c.h)});
 }
-/* the recap's distilled prose: the model's answer for THIS digest, cached
-   per digest in-page (S.recapCache) so a re-open of the same recap reads
-   from the page's own memory, never a second pass - and carried across
-   restarts on the host's disk (save-recap / the boot's recapText), so a
-   relaunch serves the recap the reader already paid for. The ask rides the
-   host (recap-make): its own prompt (recap_standard), no headers, <=250
-   words. */
+/* the recap's distilled prose: the model's answer for a digest, cached in-page
+   (S.recapCache) and on the host's disk (save-recap / the boot's recapText)
+   so a digest's recap is only ever paid for once. The ask rides the host
+   (recap-make): its own prompt (recap_standard), no headers, <=250 words. */
 S.recapCache = S.recapCache || {};
-/* the digest's own identity, the prefix every recap key for this digest
-   rides: the first 24 chars of the text + the model. The background pre-gen,
-   a g-press and the receiver all speak this one identity, so an answer is
+/* every ask the page has fired, by its key: the receiver reads the ask's own
+   record (target digest, range) instead of guessing from the standing digest
+   - so a prior range's answer saves into its own cache slot and paints its
+   own window even after the page has moved on. A done ask never flies again. */
+S.recapAsks = S.recapAsks || {};
+/* the digest's own identity, the prefix every recap key for that digest
+   rides: the first 24 chars of its text + the model. Background pre-gens,
+   g/H presses and the receiver all speak this one identity, so an answer is
    matched to the digest it recaps no matter which road fired the ask. */
+function recapDgKeyOf(text){
+  return String(text).substr(0,24)+"|"+(S.model||"")+"|";
+}
 function recapDgKey(){
-  return String(S.full).substr(0,24)+"|"+(S.model||"")+"|";
+  return recapDgKeyOf(S.full);
 }
 function recapCacheGet(pfx){
   for(var ck in S.recapCache) if(ck.indexOf(pfx)===0) return S.recapCache[ck];
   return null;
 }
 function recapInFlight(pfx){
-  return (S.recapAsked && String(S.recapAsked).indexOf(pfx)===0) ? S.recapAsked : null;
+  // any standing ask for this digest, not just the last one fired: a window's
+  // ask and a background pre-gen can both be on the wing at once
+  if(S.recapAsks) for(var k in S.recapAsks){
+    if(k.indexOf(pfx)===0 && !S.recapAsks[k].done) return k;
+  }
+  return null;
 }
-function recapAsk(pfx){
+function recapAsk(pfx, t){
   // the page mints the key and the host echoes it: ask and answer share one
-  // identity, so a late landing from a replaced digest dies on the receiver's floor
+  // identity. The ask's record carries the TARGET's own digest and range -
+  // never wherever the navigator sits - so the answer lands against the
+  // truth it was asked for
   var key=pfx+Date.now();
   S.recapKey=key;
   S.recapAsked=key;
-  post({type:"recap-make", digest:S.full, rkey:key});
+  S.recapAsks[key]={text:(t&&t.text)||S.full,
+                    first:(t&&t.first)||S.dgFirst||S.start,
+                    last:(t&&t.last)||S.dgLast||fmtRange()};
+  post({type:"recap-make", digest:(t&&t.text)||S.full, rkey:key});
 }
 /* the recap's background pass: fired the moment a summary stands (done, or
    a buffered fill adopted on arrival) BEFORE the buffer rolls the next
@@ -1384,38 +1403,79 @@ function recapPregen(){
   if(recapInFlight(pfx)) return;      // ...or is already on the wing
   recapAsk(pfx);
 }
+/* ---- whose recap the window speaks ----
+   The window recaps the LAST RANGE THE READER READ, not whatever range the
+   navigator sits on: move to the next stretch and g speaks for the stretch
+   just left (the digest still standing on screen), H alone speaks for the
+   range you are ON (generating its recap only if none stands). The target is
+   captured at every range move - BEFORE the move replaces anything - as the
+   standing digest plus the exact stretch it was written at, so the
+   titlebar's words match the recap's words even when the buffer has already
+   painted the next stretch's digest. */
+S.recapTarget=null;   // {text, first, last} - null: no move yet, the standing digest serves
+function recapSameTarget(t){
+  return t && S.recapTarget && t.text===S.recapTarget.text
+         && t.first===S.recapTarget.first && t.last===S.recapTarget.last;
+}
+/* capture the standing digest AT ITS OWN RANGE as the move's just-left
+   target. Every road that moves or replaces the digest calls this first. */
+function recapCapturePrior(){
+  if(!S.full) return;
+  var t={text:S.full, first:S.dgFirst||S.start, last:S.dgLast||fmtRange()};
+  if(recapSameTarget(t)) return;   // the same stretch: the target stands
+  S.recapTarget=t;
+}
+function recapTargetNow(){
+  // the honest fallback: no move has captured a target (a fresh boot, a
+  // Start right after one) - the standing digest is the last-read digest
+  return S.recapTarget || (S.full ? {text:S.full, first:S.dgFirst||S.start,
+                                     last:S.dgLast||fmtRange()} : null);
+}
+/* the current range's own digest record: what H pins to */
+function recapCurTarget(){
+  if(!S.full) return null;
+  return {text:S.full, first:S.dgFirst||S.start, last:S.dgLast||fmtRange()};
+}
 function recapPlace(x,y,w,h){
   var el=$("recapPop");
   el.style.left=x+"px"; el.style.top=y+"px";
   if(w) el.style.width=w+"px";
   if(h) el.style.height=h+"px";
 }
-function openRecap(){
+function openRecap(current){
   if(!S.full) return;               // nothing summarized: no recap to read
+  // whose recap this open speaks: the LAST-READ range (default - a g press,
+  // a Next step), or the range you are ON when H pins it. The target is the
+  // standing digest captured at its own stretch, so the recap's words and
+  // the titlebar's range are the same digest's truth.
+  var t=current ? recapCurTarget() : recapTargetNow();
+  if(!t) return;
   var el=$("recapBody");
   el.innerHTML="";                  // a fresh container per open
-  // cached prose for this digest (stamp-agnostic probe: any past pass for
-  // this digest+model serves): instant, no second pass. The boot's saved
+  // cached prose for the TARGET digest (stamp-agnostic probe: any past pass
+  // for this digest+model serves): instant, no second pass. The boot's saved
   // recap (a relaunch's restore) already seeded this cache, so a restart
   // serves the recap the reader paid for - never regenerates it.
-  var key=recapDgKey();
+  var key=recapDgKeyOf(t.text);
   var cached=recapCacheGet(key);
   if(cached){ renderRecapBody(cached); }
   else{
     el.innerHTML='<div class="recap-loading">Writing the recap\u2026</div>';
     // a pass already on the wing for this digest serves this open - the
     // background pre-gen and a g-press share one ask, never two
-    if(!recapInFlight(key)) recapAsk(key);
+    var fly=null;
+    if(!recapInFlight(key)) recapAsk(key, t);
+    else fly=recapInFlight(key);
   }
-  // the ask this open fired (null on a cache hit): the flip below re-probes
-  // the cache with it, so an answer racing home inside this same open
-  // paints the moment the window stands
-  var asked=cached? null : S.recapAsked;
+  // the ask this open shows (null on a cache hit): the receiver paints the
+  // window when THIS ask's answer lands - with two asks on the wing (a
+  // background pre-gen and a window ask) each answer paints its own open
+  var asked=cached? null : (fly||S.recapAsked);
+  S.recapShownAsk=asked;
   el.scrollTop=0;
-  // the range the recap recaps: the digest's own stretch, spoken once in
+  // the range the recap recaps: the TARGET's own stretch, spoken once in
   // the recap's titlebar - the reader always knows what they are reading
-  var end=fmtRange();
-  $("recapRange").textContent=S.mode==="doc" ? ("Pages "+S.start+"-"+end) : "";
+  $("recapRange").textContent=(S.mode==="doc" && t.first) ? ("Pages "+t.first+"-"+t.last) : "";
   // the seat, honored the only way an invisible window can be read: by its
   // INLINE STYLES (init's restore writes them; a drag/resize writes them).
   // getBoundingClientRect of a display:none element is all zeros in a real
@@ -1615,7 +1675,16 @@ window.addEventListener("keydown", function(e){
     var t=e.target;
     if(t && t.tagName && (t.tagName==="INPUT"||t.tagName==="SELECT"||t.tagName==="TEXTAREA")) return;
     if($("recapPop").style.display==="flex"){ closeRecap(); return; }
-    if(S.full) openRecap();
+    if(S.full) openRecap();        // the LAST-READ range's recap (the target law)
+  }else if((e.key==="h"||e.key==="H") && !e.ctrlKey && !e.altKey && !e.metaKey){
+    var th=e.target;
+    if(th && th.tagName && (th.tagName==="INPUT"||th.tagName==="SELECT"||th.tagName==="TEXTAREA")) return;
+    // H is the ONLY road that pins the window to the range you are ON: the
+    // current digest's recap, generated only if none stands for it yet.
+    // After H the move's capture makes THIS digest the just-left target, so
+    // the recap keeps speaking for it until the reader moves again.
+    if($("recapPop").style.display==="flex"){ closeRecap(); return; }
+    if(S.full) openRecap(true);
   }else if(e.key==="Escape" && $("recapPop").style.display==="flex"){
     closeRecap();                    // the recap's Esc is the recap's own: the
     e.stopPropagation();            // card under it keeps standing
@@ -2166,6 +2235,7 @@ function commitStartBox(str){
   var v=parseInt(s.replace(/[^0-9]/g,""),10);
   if(!isNaN(v) && v>=1 && v<=S.pageCount){
     if(v!==S.start){
+      recapCapturePrior();           // the stretch just read becomes the target
       S.start=v;
       refreshNav();
       post({type:"page", page:S.start});
@@ -2262,6 +2332,13 @@ function handleHostMessage(m){
                                  // back - the saved seats stay and re-stand
                                  // below when the digest matches
     S.bmArmed=false; S.bookFlash=null; starPaint();
+    // the re-init's whole recap state goes with the mop: a new subject (or an
+    // empty one) starts with no target and no standing asks - the digest
+    // branch below re-seats what the boot restores, at its own stretch
+    S.recapTarget=null;
+    S.recapAsks={};
+    S.recapAsked=null;
+    S.recapShownAsk=null;
     overlay("",false);
     invalidatePrefetch();   // a new subject drops the old buffer outright - it
                             // never re-asks one behind the user's back
@@ -2269,6 +2346,15 @@ function handleHostMessage(m){
     if(m.digest){
       emptyState(false,false);   // the empty card folds before the digest paints
       S.full=m.digest; S.shown=S.full.length; paint();
+      // the restored digest carries its own written-at stretch: digestFirst/
+      // Last rode the init (the boot's own record of where it was written).
+      // The recap's titlebar and target speak this range, not wherever the
+      // navigator re-seats - and with no record the start stands in.
+      S.dgFirst=parseInt(m.digestFirst,10)||S.start;
+      S.dgLast=parseInt(m.digestLast,10)||fmtRange();
+      // a fresh boot has no move behind it: the target law's "last read" is
+      // the restored digest itself, at its own stretch
+      S.recapTarget=null;
       // a recap the reader already paid for rides the boot with its digest:
       // re-seeded ONLY when the stamp still names this digest (the digest
       // changed while the app was away = the reader moved on = a fresh
@@ -2345,6 +2431,7 @@ function handleHostMessage(m){
     S.incoming=[];
     S.full=m.text||"";
     S.shown=S.full.length;
+    S.dgFirst=S.start; S.dgLast=fmtRange();   // the digest carries its own range
     typeStop();
     paint();
     restorePin();   // a rerun that lands the same words re-stands the saved pin
@@ -2419,6 +2506,7 @@ function handleHostMessage(m){
         S.incoming=[];
         S.full=prefetch.text;
         S.shown=S.full.length;
+        S.dgFirst=S.start; S.dgLast=fmtRange();   // the adopted digest carries its range
         typeStop(); paint();
         setBusy(false);
         emptyState(false,false);
@@ -2470,28 +2558,34 @@ function handleHostMessage(m){
     break;
 
   case "recap-answer":   // the recap's distilled prose, home from its pass.
-                         // The key names the digest it was asked for; a stale
-                         // pass's late landing (the digest replaced while the
-                         // pass ran) dies on this floor - the window shows
-                         // what the CURRENT digest recaps, nothing older
+                         // The ask's own record (S.recapAsks[key]) names the
+                         // digest, range and stamp it was fired for: a prior
+                         // range's answer lands into its own cache slot even
+                         // after the page moved on, but the WINDOW paints it
+                         // only if it is the digest this open shows.
     if(m.ok && m.text){
-      if(S.recapAsked && m.key && m.key!==S.recapAsked){
-        // stale: the digest moved on while the pass ran - the window shows
-        // what the CURRENT digest recaps, nothing older. Keep the cache
-        // clean of it too.
-        break;
-      }
+      var askRec=S.recapAsks && S.recapAsks[m.key];
+      if(!askRec && S.recapAsked && m.key===S.recapAsked)
+        askRec={text:S.full, first:S.dgFirst||S.start, last:S.dgLast||fmtRange()};
+      if(!askRec) break;             // an ask this page never fired: dead on arrival
+      askRec.done=true;              // the ask is answered: never in flight again
       S.recapCache=S.recapCache||{};
-      S.recapCache[m.key||S.recapAsked]=m.text;
-      // the answer outlives the app: save it against the digest it recaps,
-      // so a relaunch serves this recap without a second pass - the reader
-      // paid for it once. The stamp rides along; the boot re-seeds only if
-      // it still names this digest.
-      post({type:"save-recap", text:m.text, first:S.start, last:fmtRange(),
-            stamp:String(S.full).substr(0,24)});
-      if($("recapPop").style.display==="flex") renderRecapBody(m.text);
+      S.recapCache[m.key]=m.text;    // keyed by the ask: its own identity
+      // the disk slot is the CURRENT digest's seat alone: an answer for the
+      // prior range (still standing while its recap generates) caches
+      // in-page; only what recaps the standing digest rides the boot
+      if(askRec.text===S.full){
+        post({type:"save-recap", text:m.text,
+              first:askRec.first!==undefined?askRec.first:S.dgFirst||S.start,
+              last:askRec.last!==undefined?askRec.last:S.dgLast||fmtRange(),
+              stamp:String(S.full).substr(0,24)});
+      }
+      // the open window paints only the ask IT shows: with two asks on the
+      // wing each answer lands in its own open, never another's
+      if($("recapPop").style.display==="flex"
+         && m.key===S.recapShownAsk) renderRecapBody(m.text);
     } else if($("recapPop").style.display==="flex"){
-      if(S.recapAsked && m.key && m.key!==S.recapAsked) break;  // stale error too
+      if(S.recapShownAsk && m.key && m.key!==S.recapShownAsk) break;  // stale error too
       renderRecapBodyError(m.text||"The recap could not be written - try again.");
     }
     break;
@@ -2647,6 +2741,11 @@ function startGen(bypass, startOverride){
   var now=Date.now();
   if(S.lastStart && now-S.lastStart<300) return false;   // a double-click is one intent
   S.lastStart=now;
+  // the digest that stands is the range just left: capture it AT ITS OWN
+  // stretch before the run (and any startOverride) replaces anything - the
+  // recap keeps speaking for it until the new summary lands and the reader
+  // moves again
+  recapCapturePrior();
   if(startOverride!==undefined) S.start=startOverride;
   var c=curSel();
   S.gen++; S.generating=true; S.full=""; S.shown=0; S.incoming=[];
@@ -2697,6 +2796,9 @@ $("bReset").onclick=function(){
   post({type:"pin-seat", op:"clear"});        // the pin's and the keeper's seats
   post({type:"book-seat", op:"clear"});       // die with the digest they rode
   S.bmArmed=false; S.bookFlash=null; starPaint();
+  S.recapTarget=null;   // the board's whole recap state goes with it: no
+  S.recapAsks={};       // target, no standing asks - Reset never resurrects
+  S.recapAsked=null;     // a recap of a digest that no longer stands
   overlay("",false); emptyState(true,false);
   try{ $("digest").scrollTop=0; }catch(e){}
   window.__sumSaveScroll();   // the wiped board also clears the saved seat (C++
@@ -2730,6 +2832,7 @@ $("bPrev").onclick=function(){
   // it never generates. The two generating seats are Start and the right
   // arrow, and this is neither.
   if(S.start<=1) return;
+  recapCapturePrior();               // the stretch just read becomes the recap's target
   navStepSeatSave();                    // where the reader sits rides the seat
   S.start=Math.max(1, S.start-S.rangePages);
   refreshNav();
@@ -2749,12 +2852,15 @@ $("bNext").onclick=function(){
   // and the status line says the word: press Start.
   var end=fmtRange();
   if(end>=S.pageCount) return;
+  recapCapturePrior();       // the stretch just read becomes the recap's target,
+                             // before any branch replaces the standing digest
   var nextStart=end+1;
   // adopt a READY fill: painting standing work, not generating
   if(prefetch.ready && prefetch.start===nextStart && prefetch.text){
     S.start=nextStart;
     S.full=prefetch.text;
     S.shown=S.full.length;
+    S.dgFirst=S.start; S.dgLast=fmtRange();   // the adopted digest carries its range
     typeStop();
     paint();
     setBusy(false);
@@ -2855,6 +2961,7 @@ function commitCustomRange(str){
     return false;
   }
   S.customMode=true;
+  recapCapturePrior();               // the stretch just read becomes the target
   S.start=X; S.rangePages=Y-X+1;
   try{ localStorage.setItem("summary.custom", X+"-"+Y); }catch(e){}
   refreshNav();
