@@ -161,21 +161,11 @@ body{
   resize:none; min-height:38px; max-height:120px; outline:none; user-select:text;}
 #input::placeholder{color:var(--dim);}
 
-/* ---- the panel's left edge: the browser rail's own halo - KillerPDF's
-     PaneShadow (black, blur 16, depth 5, opacity 0.6) factored the way
-     DrawRailShadow lands it: a gaussian whose abutting-edge alpha reads as
-     ~0.30 and falls off over ~20px (2.5 sigma). The old linear 0.6 gradient
-     was twice the ink at the edge and three times at mid-fall - beside the
-     thumbnails rail's halo it read as a black bar, not a shadow. */
-#edgeShadow{position:fixed; left:0; top:0; bottom:0; width:21px; pointer-events:none;
-  z-index:5; background:linear-gradient(to right,
-    rgba(0,0,0,.30), rgba(0,0,0,.16) 5px, rgba(0,0,0,.06) 10px,
-    rgba(0,0,0,.02) 15px, rgba(0,0,0,0) 20px);}
-/* the 1px #484848 border that rode this edge is gone: beside the page card the
-   reader's own #555 ring runs flush against this panel now (the card takes the
-   seam's pixels - CardW), and the line doubled the edge into "wtf is that line
-   between pdf view and sidechat". The halo keeps the depth, the border drew
-   the seam twice. */
+/* ---- no left-edge shadow: the chat pane is a SUBJECT of shadows, never a
+     caster. The old #edgeShadow painted a 21px black halo down the panel's
+     own face - a shadow with no caster, draped over the seam beside the
+     page card. The card casts its own real shadow (the footer's
+     DrawPaneShadow); the panel receives it and paints nothing of its own. */
 .sbtn{width:36px; height:36px; flex:0 0 auto; border:1px solid var(--line); border-radius:4px;
   background:var(--pane); color:var(--text); font-family:"Segoe MDL2 Assets"; font-size:14px;
   display:none; align-items:center; justify-content:center; cursor:pointer;}

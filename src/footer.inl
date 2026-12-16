@@ -493,9 +493,24 @@ static void DrawPaneShadow(HDC dc, int w, int h) {
     int vx0 = ((g_webOn || (g.sideOn && DVF().n)) && !g.full ? SW() : 0) + RW();
     if (g_editOn) vx0 = (g_edSide && !g.full ? SW() : 0) + RW();   // the editor's own sides
     int L = vx0;
-    int R = w - (g_editOn ? (int)(12 * g.dpi) : (int)(8 * g.dpi));  // the editor's card ends at
-                                                                    // the page's scrollbar strip
-    int keyL = vx0 * 4 + (g.split ? g.splitX : -1);
+    // The card's right edge must follow the REAL layout, never the no-dock
+    // habit: with the AI dock open the card runs flush to the panel's border
+    // (the view widens by the card-gutter seam, CardW), so its shadow ends
+    // there too - at w - dockW + seam. The old fixed w-8px put the bottom-
+    // right falloff ~a full panel's width past the card, draping a phantom
+    // dark band over the status bar's build cell under the chat. The docked
+    // strip is also the bake key: a toggled dock would leave the old falloff
+    // baked into the footer's tile forever.
+    int R = w - (g_editOn ? (int)(12 * g.dpi)
+                          : (g_aiDockW > 0
+                             ? g_aiDockW - (int)(8 * g.dpi)   // docked: w-dockW+seam
+                             : (int)(8 * g.dpi)));            // the classic window gutter
+    // the bake key carries the dock too: its WIDTH moves the card's right
+    // edge (a narrow window shrinks the dock), so on/off alone would bake
+    // the old falloff into the footer's tile across a resize. The stride
+    // (100003) sits beyond any real vx0*4+splitX sum, so the dock's levels
+    // can never collide with the sidebar/split terms.
+    int keyL = vx0 * 4 + (g.split ? g.splitX : -1) + (g_aiDockW + 1) * 100003;
     if (!g_shbm || g_shw != w || g_shh != h || g_shdpi != g.dpi || g_shL != keyL) {
         int rad = max(2, (int)(6 * g.dpi));
         BITMAPINFO bi{}; bi.bmiHeader = { sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB };

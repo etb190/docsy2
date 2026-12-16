@@ -1527,5 +1527,9 @@ static void AiChatToggle() {
     // the dock: the view gives the strip its width back and takes it again
     // here - LayoutMain reserves g_aiDockW and lays the panel out last
     LayoutMain();
+    StatusRepaint();   // the footer's pane-shadow follows the card's right edge,
+                       // which the dock just moved: the footer is its own child and
+                       // does not ride the layout's repaints, so the stale falloff
+                       // would drape over the bar until something else painted it
     AiSetSetting("app.aion", g_aiOn ? "1" : "0");   // the session remembers the panel
 }
