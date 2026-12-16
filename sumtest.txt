@@ -1,0 +1,22 @@
+﻿Docsy summarizer self-test  2026-12-16 22:21:48
+planted: digest + 112 artifact seat (8,8,240,140) via the settings road
+phase 1: the page posted ready, init sent - sending g, polling state
+probe #1: full=227 loading=yes body='Writing the recapâ¦'
+phase 2: the init landed (full=227) and g opened the recap (host handler has run 1 ask(s))
+probe #2: full=227 loading=yes body='Writing the recapâ¦'
+probe #3: full=227 loading=yes body='Writing the recapâ¦'
+probe #4: full=227 loading=yes body='Writing the recapâ¦'
+probe #5: full=227 loading=yes body='Writing the recapâ¦'
+probe #6: full=227 loading=yes body='Writing the recapâ¦'
+probe #7: full=227 loading=yes body='Writing the recapâ¦'
+probe #8: full=227 loading=no body='La mulino reÄas la urbon, Äia rado movata de la rivero. La'
+verdict probe: full=227 shown=f loading=n body='La mulino reÄas la urbon, Äia rado movata de la rivero. La rakonto atingas sia'
+healed seat: x=36 y=49 w=460 h=300
+host handler ran the pass: yes
+VERDICT: PASS - the whole road runs: init whole, digest restored, seat healed, recap rendered
+exit code: 0
+
+---- the pass's own log ----
+
+recap pass: 3656ms, ok
+exit code: 0

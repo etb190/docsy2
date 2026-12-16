@@ -1,0 +1,15 @@
+editor reopen self-test: plant a word session, relaunch plain, every tab must come back
+seed exit: 0
+launch alive after 30s (no crash)
+5 1.000000
+6 1.250000
+7 1.750000
+
+word.act: 2
+relaunch 1 OK: 3 tabs (ids 5/6/7, zooms 1.0/1.25/1.75), front = tab 3
+5 1.000000
+6 1.250000
+7 1.750000
+
+word.act: 2
+relaunch 2 OK: 3 tabs (ids 5/6/7, zooms 1.0/1.25/1.75), front = tab 3

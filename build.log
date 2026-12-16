@@ -1,0 +1,22 @@
+main.cpp
+D:\a\docsy2\docsy2\src\tabs.inl(136): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\tabs.inl(140): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\annotations.inl(608): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\annotations.inl(889): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\annotations.inl(979): warning C4805: '!=': unsafe mix of type 'bool' and type 'int' in operation
+D:\a\docsy2\docsy2\src\tab_strip.inl(246): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\tab_strip.inl(249): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\tab_strip.inl(254): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\tab_strip.inl(274): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\tab_strip.inl(295): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\tab_strip.inl(314): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\tab_strip.inl(341): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\tab_strip.inl(368): warning C4805: '==': unsafe mix of type 'int' and type 'bool' in operation
+D:\a\docsy2\docsy2\src\browser.inl(2619): warning C4805: '!=': unsafe mix of type 'bool' and type 'int' in operation
+D:\a\docsy2\docsy2\src\ai_core.inl(114): warning C4473: 'sscanf_s' : not enough arguments passed for format string
+D:\a\docsy2\docsy2\src\ai_core.inl(114): note: placeholders and their parameters expect 6 variadic arguments, but 5 were provided
+D:\a\docsy2\docsy2\src\ai_core.inl(114): note: the missing variadic argument 6 is required by format string '%c'
+D:\a\docsy2\docsy2\src\ai_core.inl(114): note: this argument is used as a buffer size
+word_bridge.cpp
+Generating code
+Finished generating code

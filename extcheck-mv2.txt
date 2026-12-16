@@ -1,0 +1,77 @@
+﻿Docsy extension self-test  2026-12-16 22:21:46
+target: dhdgffkkebhmkfjojejmpbldmpobfkfo
+runtime: 158.0.4370.61
+user data folder: C:\Users\runneradmin\AppData\Local\Docsy\WebView2
+extensions flag: on, mv2 keep-alive + ANGLE d3d11-warp arguments set
+controller: created
+profile: ICoreWebView2Profile7 ok
+profile carries 4 extension(s) already
+  installed: ddkjiahejlhfcafbddmgiahcphecmpfh
+  installed: dgiklkfkllikcanfonkcabmbdfmgleag
+  installed: dhdgffkkebhmkfjojejmpbldmpobfkfo
+  installed: mhjfbmdgcfjbbpaeojofohoefgiehjai
+check: ddkjiahejlhfcafbddmgiahcphecmpfh 'uBlock Origin Lite' - on
+check: dhdgffkkebhmkfjojejmpbldmpobfkfo 'Tampermonkey' - on
+VERDICT: PASS - the restart persists every extension the toolbar draws
+exit code: 0
+
+---- webext.log (tail) ----
+
+[12-16 22:21:45.653] test: profile: ICoreWebView2Profile7 ok
+[12-16 22:21:45.654] test: profile carries 3 extension(s) already
+[12-16 22:21:45.655] test:   installed: ddkjiahejlhfcafbddmgiahcphecmpfh
+[12-16 22:21:45.655] test:   installed: dgiklkfkllikcanfonkcabmbdfmgleag
+[12-16 22:21:45.655] test:   installed: mhjfbmdgcfjbbpaeojofohoefgiehjai
+[12-16 22:21:45.662] fetch: id dhdgffkkebhmkfjojejmpbldmpobfkfo, prodver 158.0.4370.61
+[12-16 22:21:45.784] dl: HTTP 200
+[12-16 22:21:46.025] fetch: unpacked 124 entries -> C:\Users\runneradmin\AppData\Local\Docsy\Extensions\dhdgffkkebhmkfjojejmpbldmpobfkfo
+[12-16 22:21:46.027] test: download/unpack: ok -> C:\Users\runneradmin\AppData\Local\Docsy\Extensions\dhdgffkkebhmkfjojejmpbldmpobfkfo
+[12-16 22:21:46.029] add: no stale registration under dhdgffkkebhmkfjojejmpbldmpobfkfo
+[12-16 22:21:46.158] test: AddBrowserExtension: 0x00000000 S_OK
+[12-16 22:21:46.160] test: VERDICT: PASS - dhdgffkkebhmkfjojejmpbldmpobfkfo is installed and listed
+[12-16 22:21:46.224] test: Docsy extension self-test  2026-12-16 22:21:46
+[12-16 22:21:46.226] test: target: ddkjiahejlhfcafbddmgiahcphecmpfh
+[12-16 22:21:46.232] test: runtime: 158.0.4370.61
+[12-16 22:21:46.232] test: user data folder: C:\Users\runneradmin\AppData\Local\Docsy\WebView2
+[12-16 22:21:46.232] test: extensions flag: on, mv2 keep-alive + ANGLE d3d11-warp arguments set
+[12-16 22:21:46.638] test: controller: created
+[12-16 22:21:46.638] test: profile: ICoreWebView2Profile7 ok
+[12-16 22:21:46.638] test: profile carries 4 extension(s) already
+[12-16 22:21:46.640] test:   installed: ddkjiahejlhfcafbddmgiahcphecmpfh
+[12-16 22:21:46.640] test:   installed: dgiklkfkllikcanfonkcabmbdfmgleag
+[12-16 22:21:46.640] test:   installed: dhdgffkkebhmkfjojejmpbldmpobfkfo
+[12-16 22:21:46.640] test:   installed: mhjfbmdgcfjbbpaeojofohoefgiehjai
+[12-16 22:21:46.647] init: registration ddkjiahejlhfcafbddmgiahcphecmpfh 'uBlock Origin Lite' enabled=1
+[12-16 22:21:46.647] init: registration dgiklkfkllikcanfonkcabmbdfmgleag 'Microsoft Clipboard Extension' enabled=1
+[12-16 22:21:46.647] init: registration dhdgffkkebhmkfjojejmpbldmpobfkfo 'Tampermonkey' enabled=1
+[12-16 22:21:46.648] init: registration mhjfbmdgcfjbbpaeojofohoefgiehjai 'Microsoft Edge PDF Viewer' enabled=1
+[12-16 22:21:46.649] init: registration dgiklkfkllikcanfonkcabmbdfmgleag 'Microsoft Clipboard Extension' has no folder - left alone
+[12-16 22:21:46.649] init: registration mhjfbmdgcfjbbpaeojofohoefgiehjai 'Microsoft Edge PDF Viewer' has no folder - left alone
+[12-16 22:21:46.650] init: GetBrowserExtensions answered 0x00000000, 4 extension(s) registered
+[12-16 22:21:46.650] init: 4 installed, 2 folder(s), 0 to re-add
+[12-16 22:21:46.891] test: check: ddkjiahejlhfcafbddmgiahcphecmpfh 'uBlock Origin Lite' - on
+[12-16 22:21:46.893] test: check: dhdgffkkebhmkfjojejmpbldmpobfkfo 'Tampermonkey' - on
+[12-16 22:21:46.893] test: VERDICT: PASS - the restart persists every extension the toolbar draws
+[12-16 22:21:46.940] test: Docsy extension self-test  2026-12-16 22:21:46
+[12-16 22:21:46.942] test: target: dhdgffkkebhmkfjojejmpbldmpobfkfo
+[12-16 22:21:46.946] test: runtime: 158.0.4370.61
+[12-16 22:21:46.946] test: user data folder: C:\Users\runneradmin\AppData\Local\Docsy\WebView2
+[12-16 22:21:46.948] test: extensions flag: on, mv2 keep-alive + ANGLE d3d11-warp arguments set
+[12-16 22:21:47.409] test: controller: created
+[12-16 22:21:47.410] test: profile: ICoreWebView2Profile7 ok
+[12-16 22:21:47.410] test: profile carries 4 extension(s) already
+[12-16 22:21:47.411] test:   installed: ddkjiahejlhfcafbddmgiahcphecmpfh
+[12-16 22:21:47.411] test:   installed: dgiklkfkllikcanfonkcabmbdfmgleag
+[12-16 22:21:47.412] test:   installed: dhdgffkkebhmkfjojejmpbldmpobfkfo
+[12-16 22:21:47.412] test:   installed: mhjfbmdgcfjbbpaeojofohoefgiehjai
+[12-16 22:21:47.420] init: registration ddkjiahejlhfcafbddmgiahcphecmpfh 'uBlock Origin Lite' enabled=1
+[12-16 22:21:47.420] init: registration dgiklkfkllikcanfonkcabmbdfmgleag 'Microsoft Clipboard Extension' enabled=1
+[12-16 22:21:47.420] init: registration dhdgffkkebhmkfjojejmpbldmpobfkfo 'Tampermonkey' enabled=1
+[12-16 22:21:47.421] init: registration mhjfbmdgcfjbbpaeojofohoefgiehjai 'Microsoft Edge PDF Viewer' enabled=1
+[12-16 22:21:47.422] init: registration dgiklkfkllikcanfonkcabmbdfmgleag 'Microsoft Clipboard Extension' has no folder - left alone
+[12-16 22:21:47.422] init: registration mhjfbmdgcfjbbpaeojofohoefgiehjai 'Microsoft Edge PDF Viewer' has no folder - left alone
+[12-16 22:21:47.423] init: GetBrowserExtensions answered 0x00000000, 4 extension(s) registered
+[12-16 22:21:47.423] init: 4 installed, 2 folder(s), 0 to re-add
+[12-16 22:21:47.663] test: check: ddkjiahejlhfcafbddmgiahcphecmpfh 'uBlock Origin Lite' - on
+[12-16 22:21:47.665] test: check: dhdgffkkebhmkfjojejmpbldmpobfkfo 'Tampermonkey' - on
+[12-16 22:21:47.665] test: VERDICT: PASS - the restart persists every extension the toolbar draws
