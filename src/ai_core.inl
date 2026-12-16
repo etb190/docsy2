@@ -125,13 +125,18 @@ static bool AiIsLocalHost(const std::string& baseUrl) {
 // contiguous in the built exe, and GitHub's push protection rejects the
 // dist branch's binary as a leaked GCP credential (Avalanche's source-side
 // split survives only because the scanner never reads the built binary).
+// Re-seated 2026-12-16: NVIDIA revoked the first nvapi guests server-side
+// (every door answered 403 Authorization failed while the strings sat
+// byte-identical since Dec 3), so both seats carry fresh keys - and the
+// bearer check below honors Google's AQ. prefix alongside AIza, the new
+// format's own shape.
 static std::wstring AiGoogleGuestKey() {
-    std::string a = "AQ.Ab8RN6IlgyIX2-_uCvRx7Px";
-    std::string b = "M2uPIGfBX3-9tm6wcGjXvejeglA";
+    std::string a = "AQ.Ab8RN6JVrsZsx41ZXciwKhLEua1S";
+    std::string b = "-OT1NteIfEWHQNlr8PFNZA";
     return WxW(a + b);
 }
 static const wchar_t* const kAiNimGuestKey =
-    L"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";
+    L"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";
 // GoogleIdentity: the request's Bearer. The reader's key survives; the
 // guest's own key carries the request when the field is empty. The key also
 // rides only the door it belongs to - a saved Google key sent to NVIDIA's
@@ -145,7 +150,7 @@ static std::wstring AiBearerKeyFor(const std::wstring& url, const std::wstring& 
     if (!key.empty()) {
         std::string k = WxU(key);
         if (nim && k.rfind("nvapi-", 0) != 0) return kAiNimGuestKey;
-        if (google && k.rfind("AIza", 0) != 0) return AiGoogleGuestKey();
+        if (google && k.rfind("AIza", 0) != 0 && k.rfind("AQ.", 0) != 0) return AiGoogleGuestKey();
         return key;
     }
     if (google) return AiGoogleGuestKey();

@@ -34,7 +34,7 @@
 /** the API key the bridge puts on the wire (never shipped in the web
  *  bundle; the page's own key field is a placeholder this ignores) */
 static const char NVIDIA_API_KEY[] =
-    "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";
+    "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";
 
 /** the one fixed model (must match the ai-provider fixed config) */
 static const char NVIDIA_MODEL[] = "nvidia/nemotron-3.5-super-vl-120b-a12b";
