@@ -4,13 +4,16 @@
 // AiSurfaceModels.cs and AiSettingsViewModel.cs in docsy's container language:
 // WinHTTP for the HTTP, crxk::J for the JSON, no third-party bytes. The
 // default brain is Avalanche's own first brain: NVIDIA's NIM cloud API and
-// nvidia/nemotron-3-ultra-550b-a55b - AiProviderConfig's defaults and every
-// surface dial's seat in the reference. The dial's other guests (kimi, glm,
-// gemma, deepseek, the five Gemini flashes behind Google's OpenAI-compatible
+// nvidia/nemotron-3.5-super-vl-120b-a12b - the bridge's own fixed seat, the
+// one table the key that now rides can still bill (the ultra-550b seat the
+// defaults wore answers 404 for the account, measured live). The dial's
+// other guests (kimi, glm, gemma, deepseek, the five Gemini flashes behind
+// Google's OpenAI-compatible
 // door) stay one preset away in the panel's settings. Ollama is gone from the
 // codebase entirely - no local bridge, no dummy bearer. The guests bill their
 // own bundled keys, applied at the transport when their host answers and the
-// reader's key field is empty; the reader's own key always overrides.
+// reader's key field is empty; the reader's own key always overrides, and a
+// NVIDIA_API_KEY variable in the environment rides between the two seats.
 #pragma once
 
 #include <ctime>   // time(nullptr): the 5-day sweep's open stamps
@@ -129,7 +132,15 @@ static bool AiIsLocalHost(const std::string& baseUrl) {
 // (every door answered 403 Authorization failed while the strings sat
 // byte-identical since Dec 3), so both seats carry fresh keys - and the
 // bearer check below honors Google's AQ. prefix alongside AIza, the new
-// format's own shape.
+// format's own shape. Measured 2026-12-24: the Dec-16 nvapi guest is revoked
+// in its turn - the /models door still answers 200 (that door does not
+// bill), but every chat and embeddings call answers 403 Authorization
+// failed, and a fresh guest seat cannot be minted from this side of the
+// wire. So the NIM door's key now seats in this order: the reader's own
+// saved key first (the settings field - always the winner), then the
+// NVIDIA_API_KEY variable in the environment (the owner's own nvapi key,
+// never compiled in - the CI self-test rides a repo secret through it),
+// and the guest key last, for the day its seat answers again.
 static std::wstring AiGoogleGuestKey() {
     std::string a = "AQ.Ab8RN6JVrsZsx41ZXciwKhLEua1S";
     std::string b = "-OT1NteIfEWHQNlr8PFNZA";
@@ -137,11 +148,28 @@ static std::wstring AiGoogleGuestKey() {
 }
 static const wchar_t* const kAiNimGuestKey =
     L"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";
+// The environment's own seat: NVIDIA_API_KEY, read fresh at each ask (one
+// environment-block lookup per request; a variable set after boot still
+// answers the next ask). Only a real nvapi- shape rides - anything else in
+// the variable is a mistake, not a key, and the seats below speak instead.
+// The name is the one NVIDIA's own tooling documents, so the reader's
+// launch line and the CI runner agree on it.
+static std::wstring AiEnvNimKey() {
+    wchar_t buf[512];
+    DWORD n = GetEnvironmentVariableW(L"NVIDIA_API_KEY", buf, (DWORD)(sizeof buf / sizeof buf[0]));
+    if (n == 0 || n >= sizeof buf / sizeof buf[0]) return L"";
+    std::wstring k = buf;
+    while (!k.empty() && (k.front() == L' ' || k.front() == L'"' || k.front() == L'\t')) k.erase(k.begin());
+    while (!k.empty() && (k.back() == L' ' || k.back() == L'"' || k.back() == L'\r' ||
+                          k.back() == L'\n' || k.back() == L'\t')) k.pop_back();
+    return k.rfind(L"nvapi-", 0) == 0 ? k : std::wstring();
+}
 // GoogleIdentity: the request's Bearer. The reader's key survives; the
 // guest's own key carries the request when the field is empty. The key also
 // rides only the door it belongs to - a saved Google key sent to NVIDIA's
 // host (or the reverse) buys nothing but a 401, so a mismatched key steps
-// aside and the door's own guest key speaks.
+// aside and the door's own seat speaks: the env key when one sits at the
+// NIM door, the guest key otherwise.
 static std::wstring AiBearerKeyFor(const std::wstring& url, const std::wstring& key) {
     std::string u = WxU(url);
     for (auto& c : u) c = (char)tolower((unsigned char)c);
@@ -149,20 +177,33 @@ static std::wstring AiBearerKeyFor(const std::wstring& url, const std::wstring& 
     bool google = u.find("generativelanguage.googleapis.com") != std::string::npos;
     if (!key.empty()) {
         std::string k = WxU(key);
-        if (nim && k.rfind("nvapi-", 0) != 0) return kAiNimGuestKey;
+        if (nim && k.rfind("nvapi-", 0) != 0) {
+            std::wstring env = AiEnvNimKey();
+            if (!env.empty()) return env;
+            return kAiNimGuestKey;
+        }
         if (google && k.rfind("AIza", 0) != 0 && k.rfind("AQ.", 0) != 0) return AiGoogleGuestKey();
         return key;
     }
     if (google) return AiGoogleGuestKey();
-    if (nim) return kAiNimGuestKey;
+    if (nim) {
+        std::wstring env = AiEnvNimKey();
+        if (!env.empty()) return env;
+        return kAiNimGuestKey;
+    }
     return key;
 }
 
 // ---- the settings (AiProviderConfig + AiSettingsViewModel's fields) ----
-// Defaults wear NVIDIA's own table: the chat brain rides nemotron-3-ultra on
-// integrate.api.nvidia.com, authenticated via the bundled guest key. Google's
-// gate named itself the verdict: every chat request it answers with "User
-// location is not supported for the API use." (400 FAILED_PRECONDITION,
+// Defaults wear NVIDIA's own table: the chat brain rides nemotron-3.5-super-
+// vl-120b-a12b on integrate.api.nvidia.com - the bridge's own fixed seat,
+// re-seated 2026-12-24: the ultra-550b table the defaults wore answers 404
+// for the account whose key now rides (the model still lists, the account's
+// function is gone), while super-vl answered the app's exact streaming body
+// - json_object and thinking kwargs included - measured live in 0.6-3s.
+// Google's gate named itself the verdict: every chat request it answers with
+// "User location
+// is not supported for the API use." (400 FAILED_PRECONDITION,
 // measured against the app's exact body), so the Gemini seat the old defaults
 // kept was a door this reader's region can never walk through. The retrieval
 // brain already moved to nemotron on the user's word; the chat brain follows
@@ -170,8 +211,8 @@ static std::wstring AiBearerKeyFor(const std::wstring& url, const std::wstring& 
 // body (json_object + enable_thinking) in 1-3 seconds.
 struct AiCfg {
     std::wstring baseUrl = L"https://integrate.api.nvidia.com/v1";
-    std::wstring apiKey;                       // empty = the bundled guest key rides
-    std::wstring model = L"nvidia/nemotron-3-ultra-550b-a55b";
+    std::wstring apiKey;                       // empty = the env key or bundled guest key rides
+    std::wstring model = L"nvidia/nemotron-3.5-super-vl-120b-a12b";
     double temperature = 0.5;
     int maxTokens = 16384;
     double topP = 0.95;
@@ -252,7 +293,14 @@ static void AiLoadSettings() {
     // Google's gate upgrades on load - the gate's own verdict ("User location
     // is not supported for the API use.") holds for this reader's region no
     // matter whose key rides, so the seat moves to NVIDIA's table where the
-    // app's exact streaming body was measured landing in seconds
+    // app's exact streaming body was measured landing in seconds. And a
+    // settings.json still naming the ultra-550b seat moves too: that table
+    // answers 404 for the key that now rides (measured live - the model still
+    // lists, but the account's function is gone), and the seat only ever
+    // landed there as the old default, never as the reader's own pick - so
+    // the load hands it the same super-vl table the fresh defaults wear. A
+    // reader who deliberately wants another table sets it in the panel; the
+    // migration never touches a model it does not know.
     {
         std::string hostL = WxU(g_aiCfg.baseUrl);
         for (auto& ch : hostL) ch = (char)tolower((unsigned char)ch);
@@ -261,8 +309,10 @@ static void AiLoadSettings() {
         if (hostL.find("generativelanguage.googleapis.com") != std::string::npos ||
             modelL.find("gemini") != std::string::npos) {
             g_aiCfg.baseUrl = L"https://integrate.api.nvidia.com/v1";
-            g_aiCfg.model = L"nvidia/nemotron-3-ultra-550b-a55b";
+            g_aiCfg.model = L"nvidia/nemotron-3.5-super-vl-120b-a12b";
         }
+        if (g_aiCfg.model == L"nvidia/nemotron-3-ultra-550b-a55b")
+            g_aiCfg.model = L"nvidia/nemotron-3.5-super-vl-120b-a12b";
     }
     gs("embDocPrefix", g_aiCfg.embDocPrefix);
     gs("embQueryPrefix", g_aiCfg.embQueryPrefix);
@@ -1012,7 +1062,7 @@ static bool AiSendChat(const AiCfg& c, const std::string& body,
                        const std::function<void(const char*, DWORD)>* sink = nullptr,
                        std::wstring* ctOut = nullptr) {
     std::string send = body;
-    int rebuilds = 0, dials = 0;
+    int rebuilds = 0, dials = 0, blinks = 0;
     for (;;) {
         if (cancel && cancel->load()) { err.cat = AI_ERR_TIMEOUT; return false; }
         if (!AiHttpPostRaw(c.baseUrl + L"/chat/completions", send, c.apiKey,
@@ -1056,6 +1106,19 @@ static bool AiSendChat(const AiCfg& c, const std::string& body,
                     continue;
                 }
             }
+        }
+        // the gateway's own blink: NIM's content-safety screen answers 503
+        // "temporarily unavailable" on a live fraction of otherwise healthy
+        // asks (measured 1-in-8 while re-seating this table), and 502/504 are
+        // the same family - the door's gatekeeper hiccuped, not the request.
+        // One short wait and a fresh re-ask (the post above already rides a
+        // fresh session every dial), bounded at two so a genuinely down
+        // door still fails fast; the verdict only speaks for a 5xx that
+        // blinked three times in a row.
+        if ((status == 502 || status == 503 || status == 504) && blinks < 2) {
+            blinks++;
+            Sleep(blinks == 1 ? 1500 : 4000);
+            continue;
         }
         AiClassifyHttp(status, resp, c.model, err);
         return false;

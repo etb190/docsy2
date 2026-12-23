@@ -8,7 +8,10 @@
 // (http://127.0.0.1:8791/v1/chat/completions, ports 8791-8799):
 //
 //   - the relay injects the API key (compiled in here, never shipped in the
-//     web bundle) and streams the upstream response straight through
+//     web bundle; the NVIDIA_API_KEY environment variable overrides it at
+//     startup, so the owner's own nvapi key can carry the bridge without
+//     ever being written into a binary) and streams the upstream response
+//     straight through
 //   - the page probes /ai/health once and routes AI traffic to the bridge;
 //     the health answer must say "bridge":"word" - that literal is what the
 //     Word web app checks for (it is Word's own relay protocol)
@@ -32,9 +35,42 @@
 #include <string.h>
 
 /** the API key the bridge puts on the wire (never shipped in the web
- *  bundle; the page's own key field is a placeholder this ignores) */
+ *  bundle; the page's own key field is a placeholder this ignores). The
+ *  compiled-in guest key sat here alone until NVIDIA revoked it server-side
+ *  (measured 2026-12-24: every call 403 Authorization failed while the
+ *  string sat byte-identical - the second such revocation, and a fresh
+ *  guest cannot be minted from this side of the wire), so the door now
+ *  takes the owner's own key first: a NVIDIA_API_KEY variable in the
+ *  environment, resolved once at StartWordBridge - before any connection
+ *  thread can exist, so the cache is written once and only ever read after
+ *  - and never compiled in (CI's self-test rides a repo secret through
+ *  it). The guest key stays the fallback for the day its seat answers
+ *  again. */
 static const char NVIDIA_API_KEY[] =
     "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";
+
+/** the environment's seat, folded once at startup; empty = guest rides */
+static char g_bridgeKey[512];
+
+static const char *bridgeApiKey(void) {
+    return g_bridgeKey[0] ? g_bridgeKey : NVIDIA_API_KEY;
+}
+
+/** fold NVIDIA_API_KEY into the bridge's key seat - called once from
+ *  StartWordBridge, before the first connection thread can read it */
+static void bridgeResolveEnvKey(void) {
+    wchar_t w[512];
+    DWORD n = GetEnvironmentVariableW(L"NVIDIA_API_KEY", w, (DWORD)(sizeof w / sizeof w[0]));
+    if (n == 0 || n >= sizeof w / sizeof w[0]) return;
+    char u8[sizeof g_bridgeKey];
+    int m = WideCharToMultiByte(CP_UTF8, 0, w, -1, u8, (int)sizeof u8, NULL, NULL);
+    if (m <= 6 || strncmp(u8, "nvapi-", 6) != 0) return;   /* not a NIM key shape */
+    int len = m - 1;                                        /* m counts the NUL */
+    while (len > 6 && (u8[len - 1] == ' ' || u8[len - 1] == '"' || u8[len - 1] == '\r' ||
+                       u8[len - 1] == '\n' || u8[len - 1] == '\t'))
+        u8[--len] = '\0';                                   /* trim launcher quoting */
+    memcpy(g_bridgeKey, u8, (size_t)len + 1);
+}
 
 /** the one fixed model (must match the ai-provider fixed config) */
 static const char NVIDIA_MODEL[] = "nvidia/nemotron-3.5-super-vl-120b-a12b";
@@ -218,7 +254,7 @@ static void proxyChat(SOCKET s, const char *body, size_t bodyLen) {
     snprintf(asciiHeaders, sizeof asciiHeaders,
              "Content-Type: application/json\r\n"
              "Authorization: Bearer %s\r\n",
-             NVIDIA_API_KEY);
+             bridgeApiKey());
     MultiByteToWideChar(CP_UTF8, 0, asciiHeaders, -1, wHeaders, (int)(sizeof wHeaders / sizeof(wchar_t)));
 
     /* honor the user's proxy setup when one is configured */
@@ -389,6 +425,8 @@ static DWORD WINAPI bridgeThread(LPVOID arg) {
 
 /** start the relay once, for the whole process lifetime (fire and forget) */
 void StartWordBridge(void) {
+    /* the env seat takes the bridge's key before any thread can read it */
+    bridgeResolveEnvKey();
     HANDLE thread = CreateThread(NULL, 0, bridgeThread, NULL, 0, NULL);
     if (thread != NULL) CloseHandle(thread);
 }

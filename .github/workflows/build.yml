@@ -89,6 +89,11 @@ jobs:
       - name: Summarizer self-test (the summary popup's real road, end to end)
         if: always()
         shell: pwsh
+        env:
+          # the AI self-test's real recap pass bills a live NIM key; the
+          # bundled guest seat answers 403 since NVIDIA's second revocation,
+          # so the runner rides the repo's own secret (never source-side)
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
           "summarizer self-test: the real init serialization, the real recap pass, on a real machine" | Out-File sumtest.txt
           if (-not (Test-Path .\docsy.exe)) { "docsy.exe missing - the build failed; no self-test" | Out-File -Append sumtest.txt; exit 1 }

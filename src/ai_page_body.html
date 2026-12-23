@@ -80,8 +80,8 @@
           <option value="gemma-4">Google Gemma 4 31B (NIM)</option>
           <option value="deepseek">DeepSeek V4.1 Flash (NIM)</option>
         </select>
-        <div class="flabel" style="margin-top:10px;">Custom API Key <span style="font-weight:normal; font-size:10px; color:var(--muted);">(optional - built-in Google & NIM guest keys included)</span></div>
-        <input class="fbox" id="sKey" type="password" placeholder="Using built-in guest key">
+        <div class="flabel" style="margin-top:10px;">Custom API Key <span style="font-weight:normal; font-size:10px; color:var(--muted);">(optional - NVIDIA_API_KEY env var, or built-in guest keys)</span></div>
+        <input class="fbox" id="sKey" type="password" placeholder="Empty = NVIDIA_API_KEY env var / built-in guest key">
         
         <details style="margin-top:14px; font-size:11.5px; color:var(--muted); cursor:pointer;">
           <summary style="font-weight:600; color:var(--text); padding:4px 0; outline:none;">Advanced Settings</summary>
@@ -89,7 +89,7 @@
             <div class="flabel">Base URL</div>
             <input class="fbox" id="sUrl" placeholder="https://integrate.api.nvidia.com/v1">
             <div class="flabel">Model ID</div>
-            <input class="fbox" id="sModel" placeholder="nvidia/nemotron-3-ultra-550b-a55b">
+            <input class="fbox" id="sModel" placeholder="nvidia/nemotron-3.5-super-vl-120b-a12b">
             <div style="display:flex; gap:8px;">
               <div style="flex:1;">
                 <div class="flabel">Temperature</div>
@@ -611,7 +611,7 @@ var PRESETS={
   "gemini-3.5-lite":["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.5-flash-lite"],
   "gemini-3.7":["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.7-flash"],
   "gemini":["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.8-flash"],
-  "nemotron":["https://integrate.api.nvidia.com/v1","nvidia/nemotron-3-ultra-550b-a55b"],
+  "nemotron":["https://integrate.api.nvidia.com/v1","nvidia/nemotron-3.5-super-vl-120b-a12b"],
   "kimi":["https://integrate.api.nvidia.com/v1","moonshotai/kimi-k3"],
   "kimi-k3.1":["https://integrate.api.nvidia.com/v1","moonshotai/kimi-k3.1-pro"],
   "inkling":["https://integrate.api.nvidia.com/v1","thinkingmachines/inkling-2-mini"],
@@ -726,7 +726,7 @@ $("setOvl").addEventListener("mousedown", function(e){
 function fillSettings(s){
   $("sUrl").value=s.baseUrl||"https://integrate.api.nvidia.com/v1";
   $("sKey").value=s.apiKey||"";
-  $("sModel").value=s.model||"nvidia/nemotron-3-ultra-550b-a55b";
+  $("sModel").value=s.model||"nvidia/nemotron-3.5-super-vl-120b-a12b";
   $("sTemp").value=s.temperature!=null?s.temperature:0.5;
   $("sTok").value=s.maxTokens!=null?s.maxTokens:16384;
   $("sTopP").value=s.topP!=null?s.topP:0.95;
@@ -767,7 +767,7 @@ function readSettings(){
   var dialVal = $("sModelDial") ? $("sModelDial").value : "nemotron";
   var preset = PRESETS[dialVal];
   var url = $("sUrl").value.trim() || (preset ? preset[0] : "https://integrate.api.nvidia.com/v1");
-  var mod = $("sModel").value.trim() || (preset ? preset[1] : "nvidia/nemotron-3-ultra-550b-a55b");
+  var mod = $("sModel").value.trim() || (preset ? preset[1] : "nvidia/nemotron-3.5-super-vl-120b-a12b");
   return {
     baseUrl: url,
     apiKey: $("sKey").value,

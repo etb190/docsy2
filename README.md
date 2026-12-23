@@ -52,10 +52,16 @@ strip: every Word document is a tab with its own title and close x, the + opens 
 one, and a tab lives until you close it.
 
 The AI is built in, nothing to configure: the exe runs Word's fixed backend relay
-(one NVIDIA Nemotron model, key compiled in) on `127.0.0.1:8791-8799` for the whole process
+(one NVIDIA Nemotron model) on `127.0.0.1:8791-8799` for the whole process
 lifetime, and the page probes that loopback bridge once and routes its AI traffic there - the
 same protocol Word.exe speaks, so the standalone Word and Docsy2's editor share the exact
-same fixed AI. The editor starts from the web: offline, the window shows Word's own
+same fixed AI. The relay's key rides the environment first: set `NVIDIA_API_KEY` to your own
+`nvapi-` key (build.nvidia.com hands them out free) and it carries every AI call - the reader's
+sidechat, the recaps and the Word relay all - while the compiled-in guest key stays the
+fallback (NVIDIA has revoked it server-side twice now, and a fresh guest cannot be minted
+from this side of the wire, so out of the box the AI answers until the env key or the AI
+settings' key field carries a working one; CI rides a repo secret through the same variable).
+The editor starts from the web: offline, the window shows Word's own
 "could not reach the internet" card with Try again - no browser is ever opened.
 
 Docsy2 and Word.exe live side by side without getting in each other's way: different
