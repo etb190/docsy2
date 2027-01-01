@@ -2232,6 +2232,23 @@ static std::string SumWebDocKey() {
 static std::string SumStandKey(int seat) {
     return (seat == SUM_DOC) ? AiDocSessionKey(DVF().path) : SumWebDocKey();
 }
+// the document's own seat at a popup control: the per-doc twin the document
+// last stamped (the same doc_ id the digest, the start page and the recap
+// ride), with the app-wide key as the fresh document's fallback. An empty
+// docId - no document stands, or the web seat asking - means the app-wide
+// key alone, exactly as it always was.
+static std::string SumDocSetting(const char* base, const std::string& docId) {
+    if (!docId.empty()) {
+        std::string per = AiGetSetting(std::string(base) + "." + docId);
+        if (!per.empty()) return per;
+    }
+    return AiGetSetting(base);
+}
+// the doc seat's open document id, or empty when none stands: the twin
+// writers' guard
+static std::string SumDocId() {
+    return DVF().path.empty() ? std::string() : AiDocSessionKey(DVF().path);
+}
 static void SumSendInitSeat(int seat) {
     AiLoadSettings();
     int words = max(100, atoi(AiGetSetting("summary.words", "1000").c_str()));
@@ -2239,9 +2256,6 @@ static void SumSendInitSeat(int seat) {
     int font = max(10, min(24, atoi(AiGetSetting("summary.font", "13").c_str())));
     std::string j;
     if (seat == SUM_DOC) {
-        std::string sRange = AiGetSetting("summary.range", "20");
-        int range = max(1, atoi(sRange.c_str()));
-        g_sumRange = range;
         bool ping = AiGetSetting("summary.ping.enabled", "1") != "0";
         bool buffer = AiGetSetting("summary.buffer.enabled", "1") != "0";
         bool recap = AiGetSetting("summary.recap.enabled", "0") == "1";
@@ -2249,6 +2263,24 @@ static void SumSendInitSeat(int seat) {
         j = "{\"cmd\":\"init\",\"mode\":\"doc\"";
         DocState& D = DVF();
         std::string docId = AiDocSessionKey(D.path);
+        // the document's own seat at the content controls. The range, the
+        // custom pair, the word ceiling, the language and the genre persona
+        // rode the app-wide keys alone, so a 60-page stretch picked on one
+        // PDF walked into every other PDF's popup - "if i select 60 pages in
+        // one pdf and go to another and select all then come back to the old
+        // pdf and see all". They ride the document's own doc_ key now, so
+        // each PDF reopens at the stretch and treatment it last stood; a
+        // document that never made a choice still starts from the app-wide
+        // key (the fresh document's default), so an old settings.json walks
+        // in without a migration step.
+        std::string perId = D.path.empty() ? std::string() : docId;
+        std::string sRange = SumDocSetting("summary.range", perId);
+        if (sRange.empty()) sRange = "20";
+        g_sumRange = max(1, atoi(sRange.c_str()));
+        std::string sWords = SumDocSetting("summary.words", perId);
+        if (!sWords.empty()) words = max(100, atoi(sWords.c_str()));
+        std::string sLang = SumDocSetting("summary.lang", perId);
+        if (!sLang.empty()) lang = sLang;
         std::string sStart = AiGetSetting("summary.start." + docId);
         if (!sStart.empty()) {
             int st = atoi(sStart.c_str());
@@ -2259,7 +2291,9 @@ static void SumSendInitSeat(int seat) {
         j += ",\"rangePages\":" + std::to_string(g_sumRange);
         j += ",\"words\":" + std::to_string(words);
         j += ",\"lang\":" + WxJsonStr(lang);
-        j += ",\"genre\":" + WxJsonStr(AiGetSetting("summary.default_genre", "nonfiction_classic"));
+        std::string genre = SumDocSetting("summary.default_genre", perId);
+        if (genre.empty()) genre = "nonfiction_classic";
+        j += ",\"genre\":" + WxJsonStr(genre);
         j += ",\"font\":" + std::to_string(font);
         j += ",\"ping\":" + std::string(ping ? "true" : "false");
         j += ",\"buffer\":" + std::string(buffer ? "true" : "false");
@@ -2297,8 +2331,14 @@ static void SumSendInitSeat(int seat) {
         }
         // the custom range rides its own key ("X-Y" as the page wrote it): the
         // page re-arms its C seat from it when the stretch length still matches
-        // summary.range, so a free-typed 12-45 survives a close and a reopen
-        std::string custom = AiGetSetting("summary.custom.range");
+        // summary.range, so a free-typed 12-45 survives a close and a reopen.
+        //
+        // the custom pair's sentinel: the per-doc twin is "-" when this
+        // document DROPPED its custom range (the chip mode leaving custom
+        // writes the empty pair) - a pair must never come back as another
+        // document's pair through the app-wide fallback
+        std::string custom = SumDocSetting("summary.custom.range", perId);
+        if (custom == "-") custom.clear();
         if (!custom.empty()) j += ",\"customRange\":" + WxJsonStr(custom);
         std::string savedDigest = AiGetSetting("summary.digest." + docId);
         if (!savedDigest.empty()) {
@@ -3424,7 +3464,13 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
         std::string word = wd && wd->t == 's' ? wd->s : "";
         std::string context = cx && cx->t == 's' ? cx->s : "";
         if (word.empty() || (action != "define" && action != "explain")) return;
+        // the plate speaks the document's own tongue - the per-doc language
+        // its popup stamped - falling to the app-wide key as ever
         std::string lang = AiGetSetting("summary.lang", "English");
+        if (seat == SUM_DOC) {
+            std::string per = SumDocSetting("summary.lang", SumDocId());
+            if (!per.empty()) lang = per;
+        }
         std::thread([seat, action, word, context, lang]() {
             // the worker's guard: an uncaught exception on a detached thread
             // is std::terminate - the plate would take the app down with it
@@ -3501,7 +3547,13 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
         if (digest.empty()) return;
         // the sumtest's phase 2 gate: the ask crossed the boundary
         { extern int g_stAsks; g_stAsks++; }
+        // the recap speaks the document's own tongue - the per-doc language
+        // its popup stamped - falling to the app-wide key as ever
         std::string lang = AiGetSetting("summary.lang", "English");
+        if (seat == SUM_DOC) {
+            std::string per = SumDocSetting("summary.lang", SumDocId());
+            if (!per.empty()) lang = per;
+        }
         // the page mints the key and the host echoes it: ask and answer
         // share one identity, so a replaced digest's late landing dies on
         // the page's own floor
@@ -3611,11 +3663,39 @@ static void SumPanelMessage(const wchar_t* json, int seat) {
         if (p && p->t == 'd') {
             g_sumRange = max(1, (int)p->d);
             AiSetSetting("summary.range", std::to_string(g_sumRange));
+            // the stretch a document runs is that document's own: the twin
+            // rides the doc_ key so this PDF's popup reopens at this stretch
+            // (SumSendInitSeat reads it back per document)
+            if (seat == SUM_DOC) {
+                std::string docId = SumDocId();
+                if (!docId.empty())
+                    AiSetSetting("summary.range." + docId, std::to_string(g_sumRange));
+            }
         }
     } else if (t == "set-setting") {
         const crxk::J* k = m.get("key"), * v = m.get("val");
         if (k && k->t == 's' && v && v->t == 's') {
             AiSetSetting(k->s, v->s);
+            // the doc seat's controls also ride the open document's own doc_
+            // key, so a choice made on one PDF never speaks for another
+            // ("each pdf should have specific settings in range, genre and
+            // everything else"). The app-wide key keeps its write - it is the
+            // fresh document's default and the web seat's own seat. The
+            // custom pair's empty write is the chip mode LEAVING custom: "-"
+            // plants this document's own "no custom", so another document's
+            // pair cannot ride the app-wide fallback back in (the init honors
+            // the sentinel).
+            if (seat == SUM_DOC) {
+                std::string docId = SumDocId();
+                if (!docId.empty()) {
+                    if (k->s == "summary.range" || k->s == "summary.words" ||
+                        k->s == "summary.lang" || k->s == "summary.default_genre")
+                        AiSetSetting(k->s + "." + docId, v->s);
+                    else if (k->s == "summary.custom.range")
+                        AiSetSetting(k->s + "." + docId,
+                                     v->s.empty() ? std::string("-") : v->s);
+                }
+            }
             if (k->s == "summary.range") {
                 int r = atoi(v->s.c_str());
                 if (r > 0) g_sumRange = r;

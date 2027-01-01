@@ -27,6 +27,11 @@
 int g_stAsks = 0;    // recap-make posts the host handler has run (ai_ui2's
                      // handler bumps it; the report uses it to prove the ask
                      // crossed the boundary even when the pass comes back sad)
+bool g_stCtlOk = false;   // the per-doc controls verdict: the live DOM wore
+                          // THIS document's own stretch, ceiling, tongue and
+                          // persona (and no custom pair), never the app-wide
+                          // row another document left - read once, the moment
+                          // the init lands, and the final verdict rides it
 std::wstring g_stPassLog;   // the recap worker's own timing/verdict, appended
                             // to the report so a slow or failed pass names itself
 
@@ -72,6 +77,11 @@ static const wchar_t* ST_PROBE =
     L"var dw=document.getElementById('digestWrap').getBoundingClientRect();"
     L"return JSON.stringify({"
     L"full:(typeof S!=='undefined'&&S.full)?String(S.full).length:0,"
+    L"range:(typeof S!=='undefined'&&S.rangePages)||0,"
+    L"words:(function(){var w=document.getElementById('words');return w?(parseInt(w.value,10)||0):0;})(),"
+    L"lang:((document.getElementById('lang')||{}).value||''),"
+    L"genre:((document.getElementById('genre')||{}).value||''),"
+    L"custom:(typeof S!=='undefined'&&S.customMode)?1:0,"
     L"shown:el.style.display,"
     L"seat:{x:Math.round(r.left-dw.left),y:Math.round(r.top-dw.top),"
     L"w:Math.round(r.width),h:Math.round(r.height)},"
@@ -101,10 +111,14 @@ static void WxSumVerdict(const std::string& j) {
                      (long long)sx->d, (long long)sy->d, (long long)sw->d, (long long)sh->d);
     }
     bool ok = f > 100 && isShown && !isLoading && b.size() > 40
+              && g_stCtlOk      // the popup's controls wear the document's own
+                               // row, not another document's (the leak this
+                               // build buries)
               && !(seat && seat->t == 'o'    // never the two-line box the user lived with
                    && seat->get("w") && seat->get("w")->d == 240
                    && seat->get("h") && seat->get("h")->d == 140);
     WxSumRep(L"host handler ran the pass: %s", g_stAsks > 0 ? L"yes" : L"NO - the ask never crossed");
+    WxSumRep(L"per-doc controls row: %s", g_stCtlOk ? L"the document's own" : L"FAILED - the app-wide row rode in");
     WxSumRep(ok ? L"VERDICT: PASS - the whole road runs: init whole, digest restored, seat healed, recap rendered"
                 : L"VERDICT: FAIL");
     WxSumFinish(ok ? 0 : 1);
@@ -200,6 +214,25 @@ static void WxSumTick() {
                     g_st.phase = 2;
                     WxSumRep(L"phase 2: the init landed (full=%lld) and g opened the recap "
                              L"(host handler has run %d ask(s))", full, g_stAsks);
+                    // the per-doc road's own verdict, read off the live DOM
+                    // the moment the init lands: the stretch, the word
+                    // ceiling, the language, the genre persona and the custom
+                    // pair must be THIS document's (40 / 1500 / French / law /
+                    // none), never the app-wide row another document left
+                    // (60 / 2000 / German / history / 1-40)
+                    const crxk::J* pr = v.get("range"), * pw = v.get("words"),
+                        * pl = v.get("lang"), * pg = v.get("genre"), * pc = v.get("custom");
+                    int rr = pr && pr->t == 'd' ? (int)pr->d : -1;
+                    int ww = pw && pw->t == 'd' ? (int)pw->d : -1;
+                    int cc = pc && pc->t == 'd' ? (int)pc->d : -1;
+                    std::string ll = pl && pl->t == 's' ? pl->s : "";
+                    std::string gg = pg && pg->t == 's' ? pg->s : "";
+                    g_stCtlOk = (rr == 40 && ww == 1500 && cc == 0 &&
+                                 ll == "French" && gg == "law");
+                    WxSumRep(L"per-doc controls: range=%d words=%d lang=%S genre=%S custom=%d - %s",
+                             rr, ww, ll.c_str(), gg.c_str(), cc,
+                             g_stCtlOk ? L"the document's own seat"
+                                       : L"LEAKED - another document's row rode in");
                 }
                 if (loading) return S_OK;   // the pass is running - poll again
                 if (b.size() > 40) { WxSumVerdict(j); return S_OK; }   // prose (or a long error)
@@ -254,7 +287,26 @@ static int WxSumTestMain(const std::wstring& out) {
         AiSetSetting("summary.recap.w", "240");
         AiSetSetting("summary.recap.h", "140");
         AiSetSetting("summary.recap.enabled", "1");
+        // the per-document controls, planted through the same road: this
+        // document's own 40-page stretch, 1500 words, French tongue and law
+        // persona, and NO custom pair - while the app-wide keys hold another
+        // document's row (60 pages, 2000 words, German, history, the custom
+        // 1-40 whose length matches this doc's own 40, so a fallback leak
+        // would re-arm the C seat on top of it). The phase-2 probe asserts
+        // the live DOM wears the document's own row, not the app-wide one.
+        AiSetSetting("summary.range." + docId, "40");
+        AiSetSetting("summary.words." + docId, "1500");
+        AiSetSetting("summary.lang." + docId, "French");
+        AiSetSetting("summary.default_genre." + docId, "law");
+        AiSetSetting("summary.custom.range." + docId, "-");
+        AiSetSetting("summary.range", "60");
+        AiSetSetting("summary.words", "2000");
+        AiSetSetting("summary.lang", "German");
+        AiSetSetting("summary.default_genre", "history");
+        AiSetSetting("summary.custom.range", "1-40");
         WxSumRep(L"planted: digest + 112 artifact seat (8,8,240,140) via the settings road");
+        WxSumRep(L"planted: the document's own controls (40/1500/French/law/no custom) "
+                 L"against the app-wide row (60/2000/German/history/custom 1-40)");
     }
     // the real chain: the seat builds, the page loads from the embedded
     // resource, "ready" fires, SumSendInitSeat runs, g opens, the recap's
