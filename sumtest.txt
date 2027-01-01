@@ -1,0 +1,20 @@
+﻿Docsy summarizer self-test  2027-01-01 16:10:48
+planted: digest + 112 artifact seat (8,8,240,140) via the settings road
+planted: the document's own controls (40/1500/French/law/no custom) against the app-wide row (60/2000/German/history/custom 1-40)
+phase 1: the page posted ready, init sent - sending g, polling state
+probe #1: full=227 loading=yes body='Writing the recapâ¦'
+phase 2: the init landed (full=227) and g opened the recap (host handler has run 1 ask(s))
+per-doc controls: range=40 words=1500 lang=French genre=law custom=0 - the document's own seat
+probe #2: full=227 loading=yes body='Writing the recapâ¦'
+probe #3: full=227 loading=no body='Le moulin domine la ville, sa roue Ã©tant actionnÃ©e par le '
+verdict probe: full=227 shown=f loading=n body='Le moulin domine la ville, sa roue Ã©tant actionnÃ©e par le cours de la riviÃ¨re'
+healed seat: x=36 y=49 w=460 h=300
+host handler ran the pass: yes
+per-doc controls row: the document's own
+VERDICT: PASS - the whole road runs: init whole, digest restored, seat healed, recap rendered
+exit code: 0
+
+---- the pass's own log ----
+
+recap pass: 1015ms, ok
+exit code: 0
